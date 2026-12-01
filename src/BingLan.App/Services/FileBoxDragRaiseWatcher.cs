@@ -6,11 +6,12 @@ using BingLan.Core.Desktop;
 namespace BingLan.App.Services;
 
 /// <summary>
-/// Lifts the visible file boxes above ordinary windows only while the user is dragging a file
-/// or folder out of Explorer or off the desktop, so a maximised Explorer window can no longer
-/// hide the drop target. The boost ends the moment the mouse button comes up, which puts the
-/// boxes straight back into the desktop layer; outside a drag the boxes keep their normal
-/// z-order and never float over other applications.
+/// Keeps a visible file box lifted above ordinary windows in exactly two situations: while the
+/// pointer is on the box itself, and while the user is dragging a file or folder out of Explorer
+/// or off the desktop, so a maximised Explorer window can no longer hide the drop target. Both
+/// boosts end as soon as the condition goes away, which puts the box straight back into the
+/// desktop layer; outside them the boxes keep their normal z-order and never float over other
+/// applications.
 /// </summary>
 internal sealed class FileBoxDragRaiseWatcher : IDisposable
 {
@@ -25,8 +26,6 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
     private const long IdleSampleWindowMs = 400;
     private const int IdleSampleMaxDistance = 160;
     private const int IdleSampleMovePixels = 3;
-    // 拖动期间每 200 ms 复核一次置顶是否还成立。
-    private const long VerifyIntervalMs = 200;
     // 浮层下面往下探几层窗口，够穿过工具提示/拖影就够了。
     private const int OverlayProbeDepth = 4;
 
@@ -35,7 +34,7 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
     private readonly Action<FileBoxWindow> _restore;
     private readonly Func<bool> _suppressed;
     private readonly DispatcherTimer _timer;
-    private readonly List<FileBoxWindow> _raised = [];
+    private readonly Dictionary<nint, FileBoxWindow> _boosted = [];
     private bool _buttonWasDown;
     private bool _pressCanDrag;
     private int _pressX;
@@ -46,7 +45,6 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
     private int _idleX;
     private int _idleY;
     private long _idleTick;
-    private long _lastVerifyTick;
     private bool _started;
     private bool _disposed;
 
@@ -68,7 +66,7 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
         _timer.Stop();
     }
 
-    internal bool IsRaising => _raised.Count > 0;
+    internal bool IsRaising => _boosted.Count > 0;
 
     internal void Start()
     {
@@ -97,21 +95,20 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
     /// </summary>
     internal void Lower()
     {
-        if (_raised.Count == 0)
+        if (_boosted.Count == 0)
         {
             return;
         }
 
-        var raised = _raised.ToArray();
-        _raised.Clear();
-        Diag($"lower {raised.Length} boxes suppressed={_suppressed()}");
+        var boosted = _boosted.Values.ToArray();
+        _boosted.Clear();
         if (_suppressed())
         {
             // 临时浮起（托盘“浮起文件收纳盒”）或游戏模式接手了层叠关系，这里不能再把它们压回去。
             return;
         }
 
-        foreach (var box in raised)
+        foreach (var box in boosted)
         {
             if (box.WindowHandle == 0)
             {
@@ -134,66 +131,31 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
             return;
         }
 
+        var dragging = false;
         // 资源管理器左右键都能拖文件，两个键按住期间都算拖动。
-        if (!ShellSurfaceNativeMethods.IsDragButtonPressed())
+        if (ShellSurfaceNativeMethods.IsDragButtonPressed())
+        {
+            if (!_buttonWasDown)
+            {
+                BeginPress(point);
+            }
+            else if (_pressCanDrag || RetryPress())
+            {
+                if (FileDragRules.IsDragDistanceReached(point.X - _pressX, point.Y - _pressY, DragThresholdPixels))
+                {
+                    dragging = true;
+                }
+            }
+        }
+        else
         {
             _buttonWasDown = false;
             _pressCanDrag = false;
             _pressRetries = 0;
-            Lower();
             SampleIdle(point);
-            return;
         }
 
-        if (!_buttonWasDown)
-        {
-            BeginPress(point);
-            return;
-        }
-
-        if (!_pressCanDrag)
-        {
-            // 按下那一刻命中的可能是临时窗口（拖动残影、输入法气泡等），同一坐标重试几次。
-            var retryChain = string.Empty;
-            if (_pressRetries < PressRetryLimit && IsFileItemPress(_pressX, _pressY, out retryChain))
-            {
-                _pressCanDrag = true;
-                Diag($"press retry ok at {_pressX},{_pressY} chain={retryChain}");
-            }
-            else
-            {
-                _pressRetries++;
-                return;
-            }
-        }
-
-        if (_raised.Count > 0)
-        {
-            // 拖动期间持续确认置顶没被别的东西顶下去（资源管理器自身重排、新窗口插入等）。
-            var tick = Environment.TickCount64;
-            if (tick - _lastVerifyTick < VerifyIntervalMs)
-            {
-                return;
-            }
-
-            _lastVerifyTick = tick;
-            foreach (var box in _raised)
-            {
-                if (box.WindowHandle == 0 || !NativeMethods.IsTopmostWindow(box.WindowHandle))
-                {
-                    _raise(box);
-                }
-            }
-
-            return;
-        }
-
-        if (!FileDragRules.IsDragDistanceReached(point.X - _pressX, point.Y - _pressY, DragThresholdPixels))
-        {
-            return;
-        }
-
-        Raise();
+        Sync(dragging, point);
     }
 
     private void BeginPress(DockNativeMethods.NativePoint point)
@@ -222,7 +184,6 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
             _pressCanDrag = !_suppressed() && IsFileItemPress(point.X, point.Y, out chain);
             if (_pressCanDrag)
             {
-                Diag($"press at {point.X},{point.Y} chain={chain}");
             }
             else
             {
@@ -235,8 +196,29 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
             // 采样命中直接放下也不行时，再按当前坐标判定一次。
             var retryChain = string.Empty;
             _pressCanDrag = !_suppressed() && IsFileItemPress(_pressX, _pressY, out retryChain);
-            Diag($"press fallback at {_pressX},{_pressY} canDrag={_pressCanDrag} chain={retryChain}");
         }
+    }
+
+    /// <summary>
+    /// Press hit a transient window the first time (drag ghost, IME bubble). Keep asking at the
+    /// same coordinate for a few ticks before giving up.
+    /// </summary>
+    private bool RetryPress()
+    {
+        if (_pressRetries >= PressRetryLimit)
+        {
+            return false;
+        }
+
+        var retryChain = string.Empty;
+        if (IsFileItemPress(_pressX, _pressY, out retryChain))
+        {
+            _pressCanDrag = true;
+            return true;
+        }
+
+        _pressRetries++;
+        return false;
     }
 
     private void SampleIdle(DockNativeMethods.NativePoint point)
@@ -253,6 +235,131 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
         _idleTick = Environment.TickCount64;
         _idleCanDrag = IsFileItemPress(point.X, point.Y, out _);
         _hasIdleSample = true;
+    }
+
+    /// <summary>
+    /// Applies the boost set for this tick: everything visible while a file drag is running,
+    /// plus the box the pointer is actually on. Boxes that no longer qualify drop straight back.
+    /// </summary>
+    private void Sync(bool dragging, DockNativeMethods.NativePoint point)
+    {
+        var desired = new Dictionary<nint, FileBoxWindow>();
+        if (!_suppressed())
+        {
+            var candidates = _candidates();
+            var hovered = HoveredBox(candidates, point);
+            var needAll = dragging;
+            foreach (var box in candidates)
+            {
+                var handle = box.WindowHandle;
+                // 按真实窗口可见性判断：收纳盒刷新时 WPF 层的 IsVisible 可能短暂为 false，
+                // 用 IsWindowVisible 才不会漏掉屏幕上看得见的盒子。
+                if (handle == 0 || !DockNativeMethods.IsWindowVisible(handle))
+                {
+                    continue;
+                }
+
+                if (needAll || handle == hovered)
+                {
+                    desired[handle] = box;
+                }
+            }
+        }
+
+        // 先收回落空的，再抬起需要的：避免中间出现两个盒子叠在一起闪一下。
+        foreach (var (handle, box) in _boosted.ToArray())
+        {
+            if (desired.ContainsKey(handle))
+            {
+                continue;
+            }
+
+            _boosted.Remove(handle);
+            if (!_suppressed() && handle != 0)
+            {
+                _restore(box);
+            }
+        }
+
+        var added = new List<FileBoxWindow>();
+        foreach (var (handle, box) in desired)
+        {
+            if (_boosted.ContainsKey(handle))
+            {
+                continue;
+            }
+
+            _raise(box);
+            _boosted[handle] = box;
+            added.Add(box);
+        }
+
+        if (added.Count > 0)
+        {
+        }
+
+        if (dragging && added.Count == 0)
+        {
+            // 拖动期间每 tick 都确认盒子还在置顶层（资源管理器重排、别的程序抢置顶都会把它挤掉）。
+            foreach (var box in _boosted.Values.ToArray())
+            {
+                if (!IsBoostedIntoView(box))
+                {
+                    _raise(box);
+                }
+            }
+        }
+        else if (added.Count == 0 && _boosted.Count > 0)
+        {
+            // 悬停期间同样守住，避免鼠标停在盒子上但盒子被新弹出的窗口盖住。
+            foreach (var box in _boosted.Values.ToArray())
+            {
+                if (!IsBoostedIntoView(box))
+                {
+                    _raise(box);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the boost still shows: the box must still be in the topmost band, which is what
+    /// lifts it over a maximised Explorer. A card in the ordinary band is only repainted when the
+    /// desktop surface is exposed, so it stayed blank in front of a maximised window.
+    /// </summary>
+    private static bool IsBoostedIntoView(FileBoxWindow box)
+    {
+        var handle = box.WindowHandle;
+        return handle != 0 && NativeMethods.IsTopmostWindow(handle);
+    }
+
+    /// <summary>
+    /// Handle of the box the pointer is literally over — decided by hit testing, so a box hidden
+    /// behind another window is not treated as hovered and can never steal its clicks.
+    /// </summary>
+    private static nint HoveredBox(IReadOnlyList<FileBoxWindow> candidates, DockNativeMethods.NativePoint point)
+    {
+        if (candidates.Count == 0)
+        {
+            return 0;
+        }
+
+        var hit = DesktopDoubleClickNativeMethods.WindowFromPoint(point);
+        if (hit == 0)
+        {
+            return 0;
+        }
+
+        var root = DockNativeMethods.GetAncestor(hit, DockNativeMethods.GaRoot);
+        foreach (var box in candidates)
+        {
+            if (box.WindowHandle != 0 && box.WindowHandle == root)
+            {
+                return root;
+            }
+        }
+
+        return 0;
     }
 
     private static bool IsFileItemPress(int x, int y, out string chain)
@@ -314,46 +421,6 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
         }
 
         return classes;
-    }
-
-    private void Raise()
-    {
-        var candidates = _candidates();
-        var visible = new List<FileBoxWindow>();
-        foreach (var box in candidates)
-        {
-            // 按真实窗口可见性判断：收纳盒刷新时 WPF 层的 IsVisible 可能短暂为 false，
-            // 用 IsWindowVisible 才不会漏掉屏幕上看得见的盒子。
-            if (box.WindowHandle != 0 && DockNativeMethods.IsWindowVisible(box.WindowHandle))
-            {
-                visible.Add(box);
-            }
-        }
-
-        foreach (var box in visible)
-        {
-            _raise(box);
-            _raised.Add(box);
-        }
-
-        Diag($"raise {_raised.Count} boxes of {candidates.Count} candidates topmost=[{string.Join(",", _raised.Select(box => NativeMethods.IsTopmostWindow(box.WindowHandle)))}]");
-    }
-
-    // TEMP-DIAG: 记录判定过程，定位“第二次拖动不生效”的问题，验证后删除。
-    private static void Diag(string message)
-    {
-        try
-        {
-            var dir = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BingLanWidgets");
-            System.IO.Directory.CreateDirectory(dir);
-            System.IO.File.AppendAllText(
-                System.IO.Path.Combine(dir, "drag-raise.log"),
-                $"{DateTime.Now:HH:mm:ss.fff} {message}\n");
-        }
-        catch
-        {
-        }
     }
 
     public void Dispose()

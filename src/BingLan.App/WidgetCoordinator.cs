@@ -150,8 +150,8 @@ public sealed partial class WidgetCoordinator : IDisposable
         _peek = new DesktopPeekController(ReturnPeekedFileBoxes, ReturnSingleFileBoxToDesktop);
         _dragRaise = new FileBoxDragRaiseWatcher(
             () => _windows.OfType<FileBoxWindow>().ToList(),
-            _peek.RaiseSingleBoxTemporarily,
-            _peek.ReturnSingleBox,
+            RaiseBoxAboveForeground,
+            RestoreBoxFromForegroundBoost,
             () => _peek.IsActive || _gameModeActive || _isExiting || _exitRequested);
         _dragRaise.Start();
         _edgeDock = new FileBoxEdgeDockController(_peek, _windows, ScheduleSave, GetFileBoxOwnerDeviceName);
@@ -1522,7 +1522,7 @@ public sealed partial class WidgetCoordinator : IDisposable
     {
         // Start directly above the wallpaper, then stack the cards in their layout order.
         var slot = FindCardRaiseSlot();
-        foreach (var window in _windows.Where(window => window.IsVisible))
+        foreach (var window in _windows.Where(window => window.IsVisible && !window.IsForegroundBoosted))
         {
             window.RaiseAboveDesktop(slot, _desktopSurfaceWatcher.IsTopmostLayerRequired, keepDesktopOrder: true);
             var handle = window.WindowHandle;
@@ -2540,6 +2540,26 @@ public sealed partial class WidgetCoordinator : IDisposable
             return;
         }
         WidgetWindowBase.ReturnBelowOrdinaryWindows(boxes);
+    }
+
+    /// <summary>
+    /// Lifts a box above everything, including a maximised Explorer, while the pointer is on it or
+    /// a file drag is running. The ordinary band is not enough here: cards in that band are
+    /// repainted only when the desktop surface is exposed, so a card lifted to the ordinary band
+    /// stayed blank in front of a maximised window. The boost is flagged as a raised desktop
+    /// position so <see cref="WidgetWindowBase.KeepOnDesktopLayer"/> lets the move through.
+    /// </summary>
+    private static void RaiseBoxAboveForeground(FileBoxWindow box)
+    {
+        box.SetForegroundBoost(true);
+        box.RaiseAboveDesktop(DockNativeMethods.HwndTopmost, topmost: true);
+    }
+
+    /// <summary>Ends a temporary boost and hands the box back to the normal desktop stacking.</summary>
+    private void RestoreBoxFromForegroundBoost(FileBoxWindow box)
+    {
+        box.SetForegroundBoost(false);
+        _peek.ReturnSingleBox(box);
     }
 
     private void ReturnSingleFileBoxToDesktop(FileBoxWindow box)

@@ -1973,6 +1973,19 @@ public class WidgetWindowBase : Window
     private bool _raisedAboveDesktop;
     // Shell desktop cards keep their relative position while they receive input.
     private bool _keepRaisedDesktopOrder;
+    // 临时浮起（鼠标悬停 / 正在拖文件进来）：期间不接受“沉回桌面层”的指令，
+    // 否则资源管理器的每次重排都会把它按回去，浮起只能闪一下。
+    private bool _foregroundBoost;
+
+    /// <summary>
+    /// Starts or ends the temporary "float above everything" state owned by
+    /// <c>FileBoxDragRaiseWatcher</c>. While it is on, the desktop-layer stacking rules leave the
+    /// card alone; turning it off lets the caller drop the card back as usual.
+    /// </summary>
+    internal void SetForegroundBoost(bool boosted) => _foregroundBoost = boosted;
+
+    /// <summary>Whether the card is currently floated above every window by the drag watcher.</summary>
+    internal bool IsForegroundBoosted => _foregroundBoost;
 
     /// <summary>
     /// Puts the card behind all ordinary windows without activating it. Does nothing
@@ -1996,6 +2009,10 @@ public class WidgetWindowBase : Window
     /// </summary>
     internal void ReturnBelowOrdinaryWindows()
     {
+        if (_foregroundBoost)
+        {
+            return;
+        }
         _raisedAboveDesktop = false;
         SendToBackCore();
     }
@@ -2007,15 +2024,34 @@ public class WidgetWindowBase : Window
             return;
         }
 
+        // 临时浮起的卡片不受“沉回桌面层”影响：watcher 会在指针离开时自己把它收回去。
+        var restack = windows.Where(window => !window._foregroundBoost).ToList();
+        if (restack.Count == 0)
+        {
+            return;
+        }
+
         // Clear the desktop-layer flags before Win32 applies the shared Z-order change.
-        foreach (var window in windows)
+        foreach (var window in restack)
         {
             window._raisedAboveDesktop = false;
         }
 
         const uint flags = NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate;
-        var batch = NativeMethods.BeginDeferWindowPos(windows.Count);
-        foreach (var window in windows)
+        // A temporary boost can leave the window in the topmost band; sending that window to the
+        // bottom of the topmost band would keep it above every ordinary window, so drop the band
+        // first. Not part of the deferred batch: that one only changes Z-order within a band.
+        foreach (var window in restack)
+        {
+            var handle = window.WindowHandle;
+            if (handle != 0 && NativeMethods.IsTopmostWindow(handle))
+            {
+                NativeMethods.SetWindowPos(handle, DockNativeMethods.HwndNoTopmost, 0, 0, 0, 0, flags);
+            }
+        }
+
+        var batch = NativeMethods.BeginDeferWindowPos(restack.Count);
+        foreach (var window in restack)
         {
             if (batch == 0)
             {
@@ -2031,7 +2067,7 @@ public class WidgetWindowBase : Window
             return;
         }
 
-        foreach (var window in windows)
+        foreach (var window in restack)
         {
             window.SendToBackCore();
         }
@@ -2041,14 +2077,13 @@ public class WidgetWindowBase : Window
     {
         if (_source is { IsDisposed: false } source)
         {
-            NativeMethods.SetWindowPos(
-                source.Handle,
-                DockNativeMethods.HwndBottom,
-                0,
-                0,
-                0,
-                0,
-                NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate);
+            const uint flags = NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate;
+            if (NativeMethods.IsTopmostWindow(source.Handle))
+            {
+                NativeMethods.SetWindowPos(source.Handle, DockNativeMethods.HwndNoTopmost, 0, 0, 0, 0, flags);
+            }
+
+            NativeMethods.SetWindowPos(source.Handle, DockNativeMethods.HwndBottom, 0, 0, 0, 0, flags);
         }
     }
 

@@ -183,6 +183,28 @@ internal static class NativeMethods
     internal static bool IsTopmostWindow(nint window) =>
         (GetExStyleOf(window) & WsExTopmost) != 0;
 
+    /// <summary>Whether <paramref name="window"/> sits above <paramref name="reference"/> in the Z order.</summary>
+    internal static bool IsWindowAbove(nint window, nint reference)
+    {
+        if (window == 0 || reference == 0)
+        {
+            return false;
+        }
+
+        var cursor = window;
+        for (var depth = 0; depth < 128 && cursor != 0; depth++)
+        {
+            if (cursor == reference)
+            {
+                return true;
+            }
+
+            cursor = GetWindow(cursor, GwHwndPrev);
+        }
+
+        return false;
+    }
+
     internal static void PutAboveDesktop(nint window, nint insertAfter, bool topmost)
     {
         const uint flags = SwpNoMove | SwpNoSize | SwpNoActivate;

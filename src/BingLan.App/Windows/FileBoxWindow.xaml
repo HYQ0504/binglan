@@ -170,7 +170,7 @@
 
         <!-- 图标视图：大图标在上、名称在下，按宽度折行。 -->
         <DataTemplate x:Key="FileTileTemplate">
-            <Button Height="82"
+            <Button MinHeight="82"
                     Margin="1.5"
                     Padding="0"
                     AutomationProperties.Name="{Binding Name}"
@@ -186,7 +186,7 @@
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="TileSurface"
                                 Tag="Interactive"
-                                Height="82"
+                                MinHeight="82"
                                 Padding="4,3,4,2"
                                 Background="Transparent"
                                 BorderBrush="{DynamicResource WidgetControlBorderBrush}"
@@ -214,7 +214,7 @@
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="45"/>
-                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <!-- 选中高亮垫在内容之下，与悬停/焦点背景互不争用同一属性。 -->
                     <Border x:Name="SelectionHighlight"
@@ -232,11 +232,12 @@
                            Source="{Binding Icon}"
                            Stretch="Uniform"/>
                     <StackPanel Grid.Row="1" Margin="1,2,1,0">
+                        <!-- 名称不截断，按磁贴宽度整段折行显示，和资源管理器里看到的一致。 -->
                         <TextBlock HorizontalAlignment="Center"
                                    Style="{StaticResource FramelessIconNameTextStyle}"
                                    FontSize="{StaticResource CardFont.Body}"
                                    TextAlignment="Center"
-                                   TextTrimming="CharacterEllipsis"
+                                   TextWrapping="Wrap"
                                    Text="{Binding Name}">
                             <TextBlock.ToolTip>
                                 <TextBlock>
