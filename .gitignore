@@ -1,0 +1,18 @@
+**/bin/
+**/obj/
+.vs/
+.idea/
+*.user
+artifacts/
+browse/
+upstream/
+
+# Local AI / editor tool state
+.aicross/
+.claude/
+.codex/
+.dispatch/
+.gemini/
+.kimi-code/
+.pi/
+.zcode/

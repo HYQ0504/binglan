@@ -1,0 +1,783 @@
+<local:WidgetWindowBase x:Class="BingLan.App.Windows.FileBoxWindow"
+                        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                        xmlns:local="clr-namespace:BingLan.App.Windows"
+                        Title="文件收纳盒"
+                        Width="366"
+                        Height="306"
+                        MinWidth="226"
+                        MinHeight="166"
+                        WindowStyle="None"
+                        ResizeMode="CanResize"
+                        AllowsTransparency="True"
+                        Background="Transparent"
+                        ShowInTaskbar="False"
+                        AllowDrop="True"
+                        DragOver="Window_DragOver"
+                        Drop="Window_Drop"
+                        FontFamily="{StaticResource UiFont}"
+                        Foreground="{DynamicResource PrimaryTextBrush}">
+    <local:WidgetWindowBase.Resources>
+        <ItemsPanelTemplate x:Key="FileTilePanelTemplate">
+            <local:TileGridPanel/>
+        </ItemsPanelTemplate>
+        <ItemsPanelTemplate x:Key="FileListPanelTemplate">
+            <StackPanel Orientation="Vertical"/>
+        </ItemsPanelTemplate>
+
+        <!-- 无底纹纯图标态下的图标文字投影，确保在亮色和花哨壁纸上保持可读。 -->
+        <DropShadowEffect x:Key="FramelessIconTextShadow"
+                          BlurRadius="3"
+                          ShadowDepth="1"
+                          Direction="270"
+                          Opacity="0.88"
+                          Color="#FF000000"/>
+
+        <Style x:Key="FramelessIconNameTextStyle" TargetType="TextBlock">
+            <Setter Property="Foreground"
+                    Value="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsFramelessVisual, RelativeSource={RelativeSource AncestorType={x:Type local:FileBoxWindow}}}" Value="True">
+                    <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                    <Setter Property="Effect" Value="{StaticResource FramelessIconTextShadow}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Shared by every tile; the menu targets whichever tile right-clicked it, and a
+             right click inside a multi-selection swaps in the batch menu instead. -->
+        <ContextMenu x:Key="FileTileContextMenu"
+                     DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"
+                     Opened="FileTileContextMenu_Opened">
+            <MenuItem Header="打开" Click="OpenFile_Click"/>
+            <MenuItem Header="打开所在位置" Click="OpenFileLocation_Click"/>
+            <MenuItem Header="复制" InputGestureText="Ctrl+C" Click="CopyFile_Click"/>
+            <MenuItem Header="刷新图标" Click="RefreshIcon_Click"/>
+            <Separator/>
+            <MenuItem Header="上移" Click="MoveMappingUp_Click"/>
+            <MenuItem Header="下移" Click="MoveMappingDown_Click"/>
+            <Separator/>
+            <MenuItem Header="修改显示名称…" InputGestureText="F2" Click="RenameMapping_Click"/>
+            <MenuItem Header="转移到其他文件收纳盒"/>
+            <MenuItem Header="重新定位…">
+                <MenuItem Header="选择文件…" Click="RelinkFile_Click"/>
+                <MenuItem Header="选择文件夹…" Click="RelinkFolder_Click"/>
+            </MenuItem>
+            <MenuItem Header="移除映射" Click="RemoveMapping_Click"/>
+            <Separator Tag="DeleteOriginal"/>
+            <MenuItem Header="删除到回收站…" Tag="DeleteOriginal" Click="DeleteOriginal_Click"/>
+        </ContextMenu>
+
+        <!-- Acts on the whole selection; headers are filled in when the menu opens. -->
+        <ContextMenu x:Key="FileTileBatchContextMenu"
+                     Opened="FileTileBatchContextMenu_Opened">
+            <MenuItem Header="复制" InputGestureText="Ctrl+C" Click="BatchCopyFiles_Click"/>
+            <MenuItem Header="移除映射" Tag="BatchRemove" Click="BatchRemoveMappings_Click"/>
+            <MenuItem Header="转移到其他文件收纳盒" Tag="BatchTransfer"/>
+            <Separator Tag="DeleteOriginal"/>
+            <MenuItem Header="删除到回收站…" Tag="DeleteOriginal" Click="BatchDeleteOriginals_Click"/>
+            <Separator/>
+            <MenuItem Header="取消选中" Click="ClearSelection_Click"/>
+        </ContextMenu>
+
+        <ContextMenu x:Key="FileBoxTabContextMenu"
+                     DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"
+                     Opened="FileBoxTabContextMenu_Opened">
+            <MenuItem Header="重命名标签" Click="TabRename_Click"/>
+            <MenuItem Header="上移" Tag="TabMoveUp" Click="TabMoveUp_Click"/>
+            <MenuItem Header="下移" Tag="TabMoveDown" Click="TabMoveDown_Click"/>
+            <Separator/>
+            <MenuItem Header="移出此标签" Click="TabDetach_Click"/>
+            <MenuItem Header="拆分为独立收纳盒" Click="TabSplitAll_Click"/>
+            <Separator/>
+            <MenuItem Header="删除此标签…" Click="TabDelete_Click"/>
+        </ContextMenu>
+
+        <!-- 组合收纳盒左侧竖排标签模板：竖向显示 2-4 字短名，右侧带当前页指示条。 -->
+        <DataTemplate x:Key="FileBoxTabTemplate">
+            <Button Tag="Interactive"
+                    AllowDrop="True"
+                    Margin="2,2,2,2"
+                    Padding="0"
+                    MinHeight="40"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    AutomationProperties.Name="{Binding Title}"
+                    ToolTip="{Binding ToolTipText}"
+                    ContextMenu="{StaticResource FileBoxTabContextMenu}"
+                    Click="TabButton_Click"
+                    MouseEnter="TabButton_MouseEnter"
+                    MouseLeave="TabButton_MouseLeave"
+                    DragEnter="TabButton_DragEnter"
+                    DragOver="TabButton_DragOver"
+                    DragLeave="TabButton_DragLeave"
+                    Drop="TabButton_Drop">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="TabSurface"
+                                Tag="Interactive"
+                                Padding="2,6,3,6"
+                                Background="Transparent"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                CornerRadius="{Binding ControlCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
+                            <Grid>
+                                <TextBlock x:Name="TabLabel"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           TextAlignment="Center"
+                                           LineHeight="15"
+                                           LineStackingStrategy="BlockLineHeight"
+                                           FontSize="12"
+                                           Opacity="0.72"
+                                           Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                           Text="{Binding VerticalLabel}"/>
+                                <Border x:Name="ActiveIndicator"
+                                        Width="2.5"
+                                        Height="22"
+                                        Margin="0,0,-1,0"
+                                        HorizontalAlignment="Right"
+                                        VerticalAlignment="Center"
+                                        CornerRadius="1.25"
+                                        IsHitTestVisible="False"
+                                        Visibility="Collapsed"
+                                        Background="{Binding WidgetHeaderBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                <Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource CardInteractiveSelectedBrush}"/>
+                                <Setter TargetName="TabLabel" Property="Opacity" Value="1"/>
+                                <Setter TargetName="TabLabel" Property="FontWeight" Value="SemiBold"/>
+                                <Setter TargetName="ActiveIndicator" Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsDragTarget}" Value="True">
+                                <Setter TargetName="TabSurface" Property="BorderBrush" Value="{DynamicResource CardSelectionBorderBrush}"/>
+                                <Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource CardInteractiveHoverBrush}"/>
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource CardInteractiveHoverBrush}"/>
+                                <Setter TargetName="TabLabel" Property="Opacity" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="TabSurface" Property="BorderBrush" Value="{DynamicResource CardFocusBorderBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+        </DataTemplate>
+
+        <!-- 图标视图：大图标在上、名称在下，按宽度折行。 -->
+        <DataTemplate x:Key="FileTileTemplate">
+            <Button Height="82"
+                    Margin="1.5"
+                    Padding="0"
+                    AutomationProperties.Name="{Binding Name}"
+                    AutomationProperties.HelpText="{Binding Path}"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    PreviewMouseLeftButtonDown="FileTile_PreviewMouseLeftButtonDown"
+                    PreviewMouseRightButtonDown="FileTile_PreviewMouseRightButtonDown"
+                    PreviewMouseMove="FileTile_PreviewMouseMove"
+                    Click="FileTile_Click"
+                    ContextMenu="{StaticResource FileTileContextMenu}">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="TileSurface"
+                                Tag="Interactive"
+                                Height="82"
+                                Padding="4,3,4,2"
+                                Background="Transparent"
+                                BorderBrush="{DynamicResource WidgetControlBorderBrush}"
+                                BorderThickness="{DynamicResource WidgetTileBorderThickness}"
+                                CornerRadius="{Binding ItemCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsFramelessVisual, RelativeSource={RelativeSource AncestorType={x:Type local:FileBoxWindow}}}" Value="True">
+                                <Setter TargetName="TileSurface" Property="Background" Value="#01FFFFFF"/>
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="TileSurface" Property="Background" Value="{DynamicResource CardInteractiveHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="TileSurface" Property="Background" Value="{DynamicResource CardInteractivePressedBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="TileSurface" Property="BorderBrush" Value="{DynamicResource CardFocusBorderBrush}"/>
+                                <Setter TargetName="TileSurface" Property="BorderThickness" Value="1.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="45"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <!-- 选中高亮垫在内容之下，与悬停/焦点背景互不争用同一属性。 -->
+                    <Border x:Name="SelectionHighlight"
+                            Grid.RowSpan="2"
+                            Background="{DynamicResource CardInteractiveSelectedBrush}"
+                            BorderBrush="{DynamicResource CardSelectionBorderBrush}"
+                            BorderThickness="1.5"
+                            CornerRadius="{Binding ItemCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            IsHitTestVisible="False"
+                            Visibility="Collapsed"/>
+                    <Image x:Name="TileIcon"
+                           Width="43"
+                           Height="43"
+                           RenderOptions.BitmapScalingMode="HighQuality"
+                           Source="{Binding Icon}"
+                           Stretch="Uniform"/>
+                    <StackPanel Grid.Row="1" Margin="1,2,1,0">
+                        <TextBlock HorizontalAlignment="Center"
+                                   Style="{StaticResource FramelessIconNameTextStyle}"
+                                   FontSize="{StaticResource CardFont.Body}"
+                                   TextAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
+                                   Text="{Binding Name}">
+                            <TextBlock.ToolTip>
+                                <TextBlock>
+                                    <TextBlock.Text>
+                                        <MultiBinding StringFormat="{}{0}&#x0a;{1}">
+                                            <Binding Path="Name"/>
+                                            <Binding Path="Path"/>
+                                        </MultiBinding>
+                                    </TextBlock.Text>
+                                </TextBlock>
+                            </TextBlock.ToolTip>
+                        </TextBlock>
+                        <TextBlock x:Name="InvalidLabel"
+                                   HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource WidgetSecondaryTextBrush}"
+                                   FontSize="{StaticResource CardFont.Caption}"
+                                   Text="已失效"
+                                   Visibility="Collapsed"/>
+                    </StackPanel>
+                </Grid>
+            </Button>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsMissing}" Value="True">
+                    <Setter TargetName="TileIcon" Property="Opacity" Value="0.4"/>
+                    <Setter TargetName="InvalidLabel" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsNewUnclaimedItem}" Value="True">
+                    <Setter TargetName="SelectionHighlight" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="SelectionHighlight" Property="BorderBrush" Value="{DynamicResource CardFocusBorderBrush}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                    <Setter TargetName="SelectionHighlight" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- 列表视图：小图标与名称同行，每行一个映射，纵向占用更小。 -->
+        <DataTemplate x:Key="FileRowTemplate">
+            <Button Height="28"
+                    Margin="3,1"
+                    Padding="0"
+                    AutomationProperties.Name="{Binding Name}"
+                    AutomationProperties.HelpText="{Binding Path}"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    PreviewMouseLeftButtonDown="FileTile_PreviewMouseLeftButtonDown"
+                    PreviewMouseRightButtonDown="FileTile_PreviewMouseRightButtonDown"
+                    PreviewMouseMove="FileTile_PreviewMouseMove"
+                    Click="FileTile_Click"
+                    ContextMenu="{StaticResource FileTileContextMenu}">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="RowSurface"
+                                Tag="Interactive"
+                                Height="28"
+                                Padding="8,0"
+                                Background="Transparent"
+                                BorderBrush="{DynamicResource WidgetControlBorderBrush}"
+                                BorderThickness="{DynamicResource WidgetTileBorderThickness}"
+                                CornerRadius="{Binding ItemCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsFramelessVisual, RelativeSource={RelativeSource AncestorType={x:Type local:FileBoxWindow}}}" Value="True">
+                                <Setter TargetName="RowSurface" Property="Background" Value="#01FFFFFF"/>
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource CardInteractiveHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource CardInteractivePressedBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="RowSurface" Property="BorderBrush" Value="{DynamicResource CardFocusBorderBrush}"/>
+                                <Setter TargetName="RowSurface" Property="BorderThickness" Value="1.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+                <Grid>
+                    <!-- 选中高亮垫在内容之下，与悬停/焦点背景互不争用同一属性。 -->
+                    <Border x:Name="SelectionHighlight"
+                            Background="{DynamicResource CardInteractiveSelectedBrush}"
+                            BorderBrush="{DynamicResource CardSelectionBorderBrush}"
+                            BorderThickness="1.5"
+                            CornerRadius="{Binding ItemCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            IsHitTestVisible="False"
+                            Visibility="Collapsed"/>
+                    <DockPanel>
+                        <Image x:Name="RowIcon"
+                               DockPanel.Dock="Left"
+                               Width="18"
+                               Height="18"
+                               Margin="0,0,8,0"
+                               VerticalAlignment="Center"
+                               RenderOptions.BitmapScalingMode="HighQuality"
+                               Source="{Binding Icon}"
+                               Stretch="Uniform"/>
+                        <TextBlock x:Name="RowInvalidLabel"
+                                   DockPanel.Dock="Right"
+                                   Foreground="{DynamicResource WidgetSecondaryTextBrush}"
+                                   FontSize="{StaticResource CardFont.Caption}"
+                                   Text="已失效"
+                                   VerticalAlignment="Center"
+                                   Margin="8,0,0,0"
+                                   Visibility="Collapsed"/>
+                        <TextBlock x:Name="RowSourceLabel"
+                                   DockPanel.Dock="Right"
+                                   MaxWidth="136"
+                                   Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                   FontSize="{StaticResource CardFont.Caption}"
+                                   Text="{Binding SourceLabel}"
+                                   TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Center"
+                                   Margin="8,0,0,0"/>
+                        <TextBlock VerticalAlignment="Center"
+                                   Style="{StaticResource FramelessIconNameTextStyle}"
+                                   FontSize="{StaticResource CardFont.Body}"
+                                   TextTrimming="CharacterEllipsis"
+                                   Text="{Binding Name}">
+                            <TextBlock.ToolTip>
+                                <TextBlock>
+                                    <TextBlock.Text>
+                                        <MultiBinding StringFormat="{}{0}&#x0a;{1}">
+                                            <Binding Path="Name"/>
+                                            <Binding Path="Path"/>
+                                        </MultiBinding>
+                                    </TextBlock.Text>
+                                </TextBlock>
+                            </TextBlock.ToolTip>
+                        </TextBlock>
+                    </DockPanel>
+                </Grid>
+            </Button>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding SourceLabel}" Value="">
+                    <Setter TargetName="RowSourceLabel" Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsFramelessVisual, RelativeSource={RelativeSource AncestorType={x:Type local:FileBoxWindow}}}" Value="True">
+                    <Setter TargetName="RowSourceLabel" Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsMissing}" Value="True">
+                    <Setter TargetName="RowIcon" Property="Opacity" Value="0.4"/>
+                    <Setter TargetName="RowInvalidLabel" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="RowSourceLabel" Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsNewUnclaimedItem}" Value="True">
+                    <Setter TargetName="SelectionHighlight" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="SelectionHighlight" Property="BorderBrush" Value="{DynamicResource CardFocusBorderBrush}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                    <Setter TargetName="SelectionHighlight" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </local:WidgetWindowBase.Resources>
+
+    <Grid Background="Transparent">
+        <Border x:Name="EdgeDockTab"
+                Width="6"
+                HorizontalAlignment="Left"
+                Visibility="Collapsed"
+                CornerRadius="0,3,3,0">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="Background"
+                            Value="{Binding WidgetHeaderBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                    <Style.Triggers>
+                        <Trigger Property="Tag" Value="PendingUnclaimedItems">
+                            <Setter Property="Background" Value="{DynamicResource EdgeDockNoticeBrush}"/>
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+        </Border>
+        <!-- 平时全透明模式下的不可见命中层（Alpha=1/255），保证鼠标移入和拖入文件时窗口不被系统点击穿透。 -->
+        <Border x:Name="IdleHitSurface"
+                Background="#01FFFFFF"
+                CornerRadius="{Binding SurfaceCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                Visibility="Collapsed"/>
+        <Grid x:Name="BodySurface"
+              ClipToBounds="True">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Setter Property="Background"
+                            Value="{Binding WidgetBackgroundBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsFramelessVisual, RelativeSource={RelativeSource AncestorType={x:Type local:FileBoxWindow}}}" Value="True">
+                            <Setter Property="Background" Value="Transparent"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
+            <Grid.RenderTransform>
+                <TranslateTransform x:Name="EdgeDockSlideTransform"/>
+            </Grid.RenderTransform>
+            <Grid x:Name="BodyContentHost">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border x:Name="TabStripHost"
+                        Grid.Column="0"
+                        Width="40"
+                        Visibility="Collapsed"
+                        BorderThickness="0,0,1,0"
+                        BorderBrush="{Binding WidgetDividerBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
+                    <ScrollViewer VerticalScrollBarVisibility="Hidden"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  Margin="0,8,0,8">
+                        <ItemsControl x:Name="TabStripList"
+                                      Focusable="False"
+                                      IsTabStop="False"
+                                      ItemTemplate="{StaticResource FileBoxTabTemplate}"/>
+                    </ScrollViewer>
+                </Border>
+                <Grid x:Name="BoxLayout" Grid.Column="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="48"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <Border x:Name="TitleBarSurface"
+                    Height="48"
+                    Margin="0"
+                    VerticalAlignment="Top"
+                    Background="Transparent"
+                    CornerRadius="{Binding HeaderCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Opacity" Value="1"/>
+                        <Setter Property="IsHitTestVisible" Value="True"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsFramelessVisual, RelativeSource={RelativeSource AncestorType={x:Type local:FileBoxWindow}}}" Value="True">
+                                <Setter Property="Opacity" Value="0"/>
+                                <Setter Property="IsHitTestVisible" Value="False"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <Grid>
+                    <Grid Margin="16,0,12,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid Grid.Column="0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="TitleAccentTag"
+                                    Width="4"
+                                    Height="16"
+                                    Margin="0,0,8,0"
+                                    VerticalAlignment="Center"
+                                    CornerRadius="2"
+                                    Background="{Binding WidgetHeaderBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                            <TextBox x:Name="TitleEditor"
+                                     Grid.Column="1"
+                                     AutomationProperties.Name="文件收纳盒标题"
+                                     Style="{StaticResource DesktopContentTitleStyle}"
+                                     Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                     FontFamily="{Binding WidgetTitleFontFamily, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                     FontWeight="{Binding WidgetTitleFontWeight, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                     FontStyle="{Binding WidgetTitleFontStyle, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                     Text="{Binding Title, Mode=OneTime}"/>
+                        </Grid>
+                    <TextBlock x:Name="CollapsedSummaryText"
+                               Grid.Column="1"
+                               Margin="8,0,4,0"
+                               VerticalAlignment="Center"
+                               IsHitTestVisible="False"
+                               Visibility="Collapsed"
+                               FontSize="{StaticResource CardFont.Meta}"
+                               Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                    <Button x:Name="SettingsButton"
+                            Grid.Column="2"
+                            AutomationProperties.Name="打开文件收纳盒设置"
+                            Style="{StaticResource WidgetSettingsButtonStyle}"
+                            Width="30"
+                            Height="28"
+                            Margin="0,0,2,0"
+                            Padding="0"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            FontSize="{StaticResource CardFont.Subhead}"
+                            Content="•••"
+                            ToolTip="设置"
+                            Click="Settings_Click"/>
+                    <Button x:Name="AddButton"
+                            Style="{StaticResource WidgetHeaderToolButtonStyle}"
+                            AutomationProperties.Name="添加文件或文件夹映射"
+                            Grid.Column="3"
+                            Width="28"
+                            Height="28"
+                            Padding="0"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            FontSize="{StaticResource CardFont.Title}"
+                            Content="+"
+                            ToolTip="添加文件、文件夹或桌面项目"
+                            Click="AddButton_Click">
+                        <Button.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="选择文件…" Click="AddFiles_Click"/>
+                                <MenuItem Header="选择文件夹…" Click="AddFolder_Click"/>
+                                <Separator/>
+                                <MenuItem Header="导入桌面项目（用户与公共桌面）"
+                                          Click="ImportDesktop_Click"/>
+                                <MenuItem Header="添加系统入口">
+                                    <MenuItem Header="此电脑" Click="AddSystemEntryMyComputer_Click"/>
+                                    <MenuItem Header="回收站" Click="AddSystemEntryRecycleBin_Click"/>
+                                    <MenuItem Header="下载" Click="AddSystemEntryDownloads_Click"/>
+                                    <MenuItem Header="桌面" Click="AddSystemEntryDesktop_Click"/>
+                                </MenuItem>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+                    <Button x:Name="TemporarilyHideButton"
+                            Grid.Column="3"
+                            Width="28" Height="28" Padding="0"
+                            Style="{StaticResource WidgetHeaderToolButtonStyle}"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            Background="Transparent" BorderThickness="0"
+                            AutomationProperties.Name="暂时隐藏"
+                            ToolTip="暂时隐藏，有新文件时再出现"
+                            Visibility="Collapsed"
+                            Click="TemporarilyHideButton_Click">
+                        <Path Width="16" Height="16" Stretch="Uniform"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                              Data="M 2,2 L 18,18 M 8,5 C 12,4 16,6 19,10 C 18,11.5 17,12.5 16,13 M 13,15 C 8,17 4,14 1,10 C 2,8.5 3,7.5 4,7 M 7,10 A 3,3 0 0 0 10,13"/>
+                    </Button>
+                    <Button x:Name="SortButton"
+                            Style="{StaticResource WidgetHeaderToolButtonStyle}"
+                            AutomationProperties.Name="排序文件映射"
+                            Grid.Column="4"
+                            Width="28"
+                            Height="28"
+                            Padding="0"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            FontSize="{StaticResource CardFont.Subhead}"
+                            Content="↕"
+                            ToolTip="排序映射"
+                            Click="SortButton_Click">
+                        <Button.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="手动调整（保留当前顺序）" Click="SortManual_Click"/>
+                                <MenuItem Header="按名称" Click="SortName_Click"/>
+                                <MenuItem Header="按类型" Click="SortType_Click"/>
+                                <MenuItem Header="按修改时间（新的在前）" Click="SortModified_Click"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+                    <Button x:Name="PinOpenButton"
+                            Style="{StaticResource WidgetHeaderToolButtonStyle}"
+                            Grid.Column="5"
+                            Visibility="Collapsed"
+                            AutomationProperties.Name="暂时保持文件收纳盒展开"
+                            Width="28"
+                            Height="28"
+                            Padding="0"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                            FontSize="{StaticResource CardFont.Meta}"
+                            Content="&#xE718;"
+                            ToolTip="暂时保持展开（鼠标移开不自动收起）"
+                            Click="PinOpenButton_Click"/>
+                    <Button x:Name="CollapseButton"
+                            Style="{StaticResource WidgetHeaderToolButtonStyle}"
+                            Grid.Column="6"
+                            AutomationProperties.Name="折叠或展开文件收纳盒"
+                            Width="28"
+                            Height="28"
+                            Padding="0"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                            FontSize="{StaticResource CardFont.Meta}"
+                            Content="&#xE70E;"
+                            ToolTip="折叠成标题条"
+                            Click="CollapseButton_Click"/>
+                    </Grid>
+                    <Border x:Name="TitleDivider"
+                            Height="1"
+                            Margin="16,0,16,0"
+                            VerticalAlignment="Bottom"
+                            IsHitTestVisible="False"
+                            Background="{Binding WidgetDividerBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                </Grid>
+            </Border>
+
+            <Grid x:Name="ExpandedBodyHost" Grid.Row="1" ClipToBounds="True">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="44"/>
+                </Grid.RowDefinitions>
+            <Grid>
+                <ScrollViewer x:Name="FileListScrollViewer"
+                              Margin="14,6,6,2"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <ScrollViewer.Style>
+                        <Style TargetType="ScrollViewer" BasedOn="{StaticResource CardScrollViewerStyle}">
+                            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsFramelessVisual, RelativeSource={RelativeSource AncestorType={x:Type local:FileBoxWindow}}}" Value="True">
+                                    <Setter Property="VerticalScrollBarVisibility" Value="Hidden"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ScrollViewer.Style>
+                    <ItemsControl x:Name="FileList"
+                                  Focusable="False"
+                                  IsTabStop="False"/>
+                </ScrollViewer>
+                <StackPanel x:Name="FileBoxEmptyState"
+                            Margin="{StaticResource CardSpace.EmptyMargin}"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            IsHitTestVisible="False"
+                            Visibility="Collapsed">
+                    <TextBlock x:Name="FileBoxEmptyTitleText"
+                               FontSize="{StaticResource CardFont.Subhead}"
+                               FontWeight="SemiBold"
+                               Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                               Text="把文件或文件夹拖到这里"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"/>
+                    <TextBlock x:Name="FileBoxEmptyGuideText"
+                               Margin="{StaticResource CardSpace.TightGap}"
+                               FontSize="{StaticResource CardFont.Meta}"
+                               Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                               Text="只记录路径，不移动、不复制、不改原文件；也可点右上角 + 添加"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"/>
+                </StackPanel>
+                <Canvas x:Name="FileBoxMotionOverlay"
+                        ClipToBounds="True"
+                        IsHitTestVisible="False"/>
+                <Canvas x:Name="FileReorderOverlay" ClipToBounds="True" IsHitTestVisible="False">
+                    <Border x:Name="FileReorderIndicator"
+                            Background="{DynamicResource CardFocusBorderBrush}"
+                            CornerRadius="1"
+                            Visibility="Collapsed"/>
+                </Canvas>
+            </Grid>
+
+            <Grid x:Name="FooterBar" Grid.Row="1" Margin="17,0,17,7">
+                <Grid.Style>
+                    <Style TargetType="Grid">
+                        <Setter Property="Opacity" Value="1"/>
+                        <Setter Property="IsHitTestVisible" Value="True"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsFramelessVisual, RelativeSource={RelativeSource AncestorType={x:Type local:FileBoxWindow}}}" Value="True">
+                                <Setter Property="Opacity" Value="0"/>
+                                <Setter Property="IsHitTestVisible" Value="False"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Grid.Style>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="CountText"
+                               Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                               FontSize="{StaticResource CardFont.Caption}"/>
+                    <TextBlock x:Name="StatusText"
+                               AutomationProperties.LiveSetting="Polite"
+                               Margin="0,1,8,0"
+                               Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                               FontSize="{StaticResource CardFont.Caption}"
+                               Text=""
+                               TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <Button x:Name="AutoOrganizeButton"
+                        AutomationProperties.Name="自动整理桌面映射"
+                        Grid.Column="1"
+                        MinWidth="68"
+                        Padding="{StaticResource CardSpace.CompactPadding}"
+                        VerticalAlignment="Center"
+                        Content="自动整理"
+                        Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                        Background="{DynamicResource WidgetControlBrush}"
+                        BorderBrush="{DynamicResource WidgetControlBorderBrush}"
+                        FontSize="{StaticResource CardFont.Caption}"
+                        ToolTip="把桌面项目放进分类盒，并清除已失效项"
+                        Click="AutoOrganize_Click"/>
+            </Grid>
+            </Grid>
+            </Grid>
+            </Grid>
+            <Border x:Name="MergeDropOverlay"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False"
+                    Background="#285B9BD5"
+                    BorderBrush="{Binding WidgetHeaderBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                    BorderThickness="2"
+                    CornerRadius="{Binding SurfaceCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
+                <Border HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Padding="12,6"
+                        CornerRadius="8"
+                        Background="#D916202C">
+                    <TextBlock Text="松手合并为组合收纳盒"
+                               Foreground="#FFFFFFFF"
+                               FontSize="{StaticResource CardFont.Meta}"
+                               FontWeight="SemiBold"/>
+                </Border>
+            </Border>
+            <Border x:Name="Surface"
+                    Background="Transparent"
+                    BorderBrush="{Binding WidgetBorderBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                    BorderThickness="{Binding WidgetBorderThickness, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                    CornerRadius="{Binding SurfaceCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                    IsHitTestVisible="False">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Visibility" Value="Visible"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsFramelessVisual, RelativeSource={RelativeSource AncestorType={x:Type local:FileBoxWindow}}}" Value="True">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+            </Border>
+        </Grid>
+    </Grid>
+</local:WidgetWindowBase>

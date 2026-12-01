@@ -1,0 +1,566 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+
+namespace BingLan.App.Tray;
+
+internal sealed partial class TrayPanelWindow : Window
+{
+    private static readonly TimeSpan LoadingPromptDelay = TimeSpan.FromMilliseconds(300);
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly List<Button> _entryButtons = [];
+    private TrayPanelEntry[]? _shown;
+    private HashSet<int> _highlightedIndices = [];
+    private IReadOnlySet<uint>? _focusedAttentionProcessIds;
+    private HashSet<uint> _expandedLiveAttentionProcessIds = [];
+    private bool _resolvingAttentionInstances;
+    private bool _refreshing;
+    private int _refreshVersion;
+    private bool _loadingHiddenIcons;
+    private bool _offerHiddenIconRetry;
+    private bool _invoking;
+    private bool _requestingContextMenu;
+    private bool _offerNativeTrayAfterAction;
+    private bool _closed;
+    private string? _readMessage;
+    private string? _actionMessage;
+
+    private readonly bool _anchored;
+    internal bool PreferMenuAbove { get; set; }
+    internal bool IsRequestingContextMenu => _requestingContextMenu;
+    internal Action? OpenWindowsTray { get; init; }
+    internal Func<IReadOnlySet<uint>>? ReadAttentionProcessIds { get; init; }
+    internal bool IsLoadingHiddenIcons => _loadingHiddenIcons;
+
+    internal void SetFocusedAttentionProcessIds(IReadOnlySet<uint>? processIds)
+    {
+        _focusedAttentionProcessIds = processIds;
+        if (_shown is not null)
+        {
+            ApplyAttentionHighlights(_shown);
+        }
+    }
+    /// <summary>Raised when the panel stops holding itself open for a hidden-icon load.</summary>
+    internal event Action? HiddenIconsLoadFinished;
+    internal Func<nint, TraySnapshot, bool, CancellationToken, Task<(TrayPanelEntry[]? Entries, bool NeedsRetry)>>? LoadHiddenIconsAsync { get; init; }
+
+    private readonly Func<TrayActivationOwner, CancellationToken, Task<bool?>>? _activateApp;
+
+    internal TrayPanelWindow(bool anchored = false,
+        Func<TrayActivationOwner, CancellationToken, Task<bool?>>? activateApp = null)
+    {
+        InitializeComponent();
+        _activateApp = activateApp;
+        _anchored = anchored;
+        if (!_anchored)
+        {
+            var area = SystemParameters.WorkArea;
+            Left = Math.Max(area.Left, area.Right - Width - 8);
+            Top = area.Top + 16;
+        }
+        if (SystemParameters.HighContrast)
+        {
+            Resources["Surface"] = SystemColors.WindowBrush;
+            Resources["Ink"] = Resources["SoftInk"] = Resources["Edge"] = SystemColors.WindowTextBrush;
+            Resources["Hover"] = SystemColors.ControlBrush;
+            Resources["FocusRing"] = SystemColors.HighlightBrush;
+        }
+        Loaded += async (_, _) =>
+        {
+            if (_anchored && IsActive && !IsKeyboardFocusWithin)
+                MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+            _ = ExpandLiveAttentionProcessIdsAsync();
+            await RefreshAsync(tryHiddenIcons: true);
+        };
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        ShowCachedEntries();
+        UpdateStatus();
+        base.OnSourceInitialized(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _closed = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+        base.OnClosed(e);
+    }
+
+    private void OnClose(object sender, RoutedEventArgs e) => Close();
+    private void OnOpenWindowsTray(object sender, RoutedEventArgs e) => OpenWindowsTray?.Invoke();
+
+    internal void ApplyCaptionShadow(Color color)
+    {
+        var shadow = new DropShadowEffect { Color = color, BlurRadius = 3, ShadowDepth = 1, Opacity = 0.42 };
+        shadow.Freeze();
+        PanelTitle.Effect = Status.Effect = shadow;
+    }
+    private async void OnRefresh(object sender, RoutedEventArgs e)
+    {
+        _actionMessage = null;
+        _offerNativeTrayAfterAction = false;
+        await RefreshAsync(tryHiddenIcons: true, manualRetry: true);
+    }
+    private async void OnRetryHiddenIcons(object sender, RoutedEventArgs e)
+    {
+        _actionMessage = null;
+        _offerNativeTrayAfterAction = false;
+        await RefreshAsync(tryHiddenIcons: true, manualRetry: true);
+    }
+
+    private void OnHeaderDrag(object sender, MouseButtonEventArgs e)
+    {
+        if (!_anchored && e.LeftButton == MouseButtonState.Pressed) DragMove();
+    }
+    private void OnWindowKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        e.Handled = true;
+        Close();
+    }
+
+    private void UpdateStatus()
+    {
+        var text = _actionMessage ?? _readMessage
+            ?? (_offerHiddenIconRetry ? "未能读取隐藏图标。" : _shown is { Length: 0 } ? "暂无可用托盘图标" : null);
+        Status.Text = text ?? "";
+        Status.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+        var readNeedsHelp = !_refreshing && (_readMessage is not null || _shown is { Length: 0 });
+        RetryHiddenIconsLink.Visibility = !_refreshing && _offerHiddenIconRetry ? Visibility.Visible : Visibility.Collapsed;
+        NativeTrayLink.Visibility = OpenWindowsTray is not null
+            && (readNeedsHelp || _offerNativeTrayAfterAction || RetryHiddenIconsLink.Visibility == Visibility.Visible)
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task<bool> RefreshAsync(bool tryHiddenIcons = false, bool manualRetry = false)
+    {
+        if (_refreshing || _closed) return false;
+        _refreshing = true;
+        var version = ++_refreshVersion;
+        try
+        {
+            var token = _lifetime.Token;
+            var refresh = TrayReader.ReadSnapshotAsync().WaitAsync(TrayReader.OperationTimeout, token);
+            // The background read can complete between SourceInitialized and Loaded.
+            ShowCachedEntries();
+            _readMessage = null;
+            UpdateStatus();
+            if (_shown is null && !refresh.IsCompleted
+                && await Task.WhenAny(refresh, Task.Delay(LoadingPromptDelay, _lifetime.Token)) != refresh && !_closed)
+            {
+                ShowCachedEntries();
+                _readMessage = _shown is null ? "正在读取…" : null;
+                UpdateStatus();
+            }
+
+            var snapshot = await refresh;
+            if (_closed) return false;
+            if (snapshot?.HasReadableOverflow == true) _offerHiddenIconRetry = false;
+            else if (snapshot?.HasOverflowReadError == true) _offerHiddenIconRetry = true;
+            ShowEntries(snapshot?.Entries);
+            var needsHiddenSync = snapshot is not null
+                && (!snapshot.HasReadableOverflow
+                    || snapshot.UnmatchedRegisteredKeys is { Length: > 0 }
+                    || (manualRetry && snapshot.HasUnresolvedOverflowArtwork));
+            if (tryHiddenIcons && needsHiddenSync && LoadHiddenIconsAsync is { } load)
+            {
+                if (!IsActive || _invoking)
+                {
+                    if (!snapshot!.HasReadableOverflow) _offerHiddenIconRetry = true;
+                    return true;
+                }
+
+                _loadingHiddenIcons = true;
+                try
+                {
+                    var loading = load(new WindowInteropHelper(this).Handle, snapshot!, manualRetry, token);
+                    try
+                    {
+                        ApplyHiddenIconResult(version, await loading.WaitAsync(TimeSpan.FromSeconds(12), token));
+                    }
+                    catch (TimeoutException)
+                    {
+                        _offerHiddenIconRetry = true;
+                        _ = ApplyLateHiddenIconResultAsync(version, loading);
+                    }
+                }
+                finally
+                {
+                    _loadingHiddenIcons = false;
+                    if (!_closed) HiddenIconsLoadFinished?.Invoke();
+                }
+            }
+            return snapshot is not null;
+        }
+        catch (OperationCanceledException) when (_closed) { }
+        catch (TimeoutException) { _readMessage = "读取超时，可再次刷新。"; }
+        catch (Exception) { _readMessage = "无法读取托盘，可再次刷新。"; }
+        finally
+        {
+            _refreshing = false;
+            if (!_closed) UpdateStatus();
+        }
+        return false;
+    }
+
+    private async Task ApplyLateHiddenIconResultAsync(int version, Task<(TrayPanelEntry[]? Entries, bool NeedsRetry)> loading)
+    {
+        ApplyHiddenIconResult(version, await loading);
+    }
+
+    private void ApplyHiddenIconResult(int version, (TrayPanelEntry[]? Entries, bool NeedsRetry) result)
+    {
+        if (_closed || version != _refreshVersion) return;
+        _offerHiddenIconRetry = result.NeedsRetry;
+        if (result.Entries is not null) ShowEntries(result.Entries);
+        else UpdateStatus();
+        if (IsActive && !IsKeyboardFocusWithin)
+            MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+    }
+
+    private void ShowCachedEntries()
+    {
+        if (_shown is null && TrayReader.CachedSnapshot is { } snapshot)
+        {
+            ShowEntries(snapshot);
+        }
+    }
+
+    internal void ShowEntries(TrayPanelEntry[]? entries)
+    {
+        _readMessage = entries is null ? "无法读取托盘，可再次刷新。" : null;
+        if (entries is null || ReferenceEquals(_shown, entries))
+        {
+            UpdateStatus();
+            return;
+        }
+        var nextHighlights = ComputeHighlightedIndices(entries);
+        if (_shown is { } shown && shown.Select(entry => entry.Identity).SequenceEqual(entries.Select(entry => entry.Identity)))
+        {
+            for (var i = 0; i < entries.Length; i++)
+            {
+                if (shown[i] != entries[i] || _highlightedIndices.Contains(i) != nextHighlights.Contains(i))
+                {
+                    UpdateEntry(_entryButtons[i], entries[i], nextHighlights.Contains(i));
+                }
+            }
+        }
+        else
+        {
+            var focusedIndex = _entryButtons.FindIndex(button => button.IsKeyboardFocused);
+            var focusedIdentity = focusedIndex >= 0 ? _shown?[focusedIndex].Identity : null;
+            Entries.Children.Clear();
+            _entryButtons.Clear();
+            for (var i = 0; i < entries.Length; i++)
+            {
+                var button = CreateEntry(entries[i], nextHighlights.Contains(i));
+                _entryButtons.Add(button);
+                Entries.Children.Add(button);
+            }
+            if (focusedIdentity is { } identity)
+            {
+                var index = Array.FindIndex(entries, entry => entry.Identity == identity);
+                if (index >= 0) _entryButtons[index].Focus();
+            }
+        }
+        _shown = entries;
+        _highlightedIndices = nextHighlights;
+        UpdateStatus();
+    }
+
+    private void ApplyAttentionHighlights(TrayPanelEntry[] entries)
+    {
+        var nextHighlights = ComputeHighlightedIndices(entries);
+        for (var i = 0; i < entries.Length && i < _entryButtons.Count; i++)
+        {
+            if (_highlightedIndices.Contains(i) != nextHighlights.Contains(i))
+            {
+                UpdateEntry(_entryButtons[i], entries[i], nextHighlights.Contains(i));
+            }
+        }
+        _highlightedIndices = nextHighlights;
+    }
+
+    private async Task ExpandLiveAttentionProcessIdsAsync()
+    {
+        if (_closed || _resolvingAttentionInstances || ReadAttentionProcessIds is null)
+        {
+            return;
+        }
+        var raw = ReadAttentionProcessIds.Invoke();
+        if (raw.Count == 0)
+        {
+            return;
+        }
+
+        _resolvingAttentionInstances = true;
+        try
+        {
+            var token = _lifetime.Token;
+            var seedPids = raw.ToArray();
+            var expanded = await Task.Run(() =>
+            {
+                var all = new HashSet<uint>(seedPids);
+                foreach (var pid in seedPids)
+                {
+                    if (token.IsCancellationRequested) break;
+                    if (pid == 0) continue;
+                    var resolved = Dock.WindowCommandService.ResolveInstanceProcessIds(pid);
+                    all.UnionWith(resolved);
+                }
+                return all;
+            }, token);
+            if (_closed) return;
+            _expandedLiveAttentionProcessIds = expanded;
+            if (_shown is not null)
+            {
+                ApplyAttentionHighlights(_shown);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Panel closed while resolving process hierarchy.
+        }
+        finally
+        {
+            _resolvingAttentionInstances = false;
+        }
+    }
+
+    private HashSet<int> ComputeHighlightedIndices(TrayPanelEntry[] entries)
+    {
+        var activePids = new HashSet<uint>();
+        if (_focusedAttentionProcessIds is { Count: > 0 })
+        {
+            activePids.UnionWith(_focusedAttentionProcessIds);
+        }
+        if (_expandedLiveAttentionProcessIds.Count > 0)
+        {
+            activePids.UnionWith(_expandedLiveAttentionProcessIds);
+        }
+        if (ReadAttentionProcessIds?.Invoke() is { Count: > 0 } livePids)
+        {
+            activePids.UnionWith(livePids);
+        }
+        if (activePids.Count == 0)
+        {
+            return [];
+        }
+
+        var candidates = entries
+            .Select((entry, index) => new BingLan.Core.TopBar.TrayAttentionCandidate(index, entry.OwnerProcessId, entry.ExecutablePath))
+            .ToArray();
+        return BingLan.Core.TopBar.TrayAttentionMatchRules.FindHighlightedIndices(candidates, activePids);
+    }
+
+    private Button CreateEntry(TrayPanelEntry entry, bool hasAttention)
+    {
+        var button = new Button();
+        UpdateEntry(button, entry, hasAttention);
+        var identity = entry.Identity;
+        button.Click += async (_, _) => await InvokeAsync(identity);
+        button.PreviewMouseRightButtonUp += async (_, e) =>
+        {
+            e.Handled = true;
+            await InvokeAsync(identity, contextMenu: true, button);
+        };
+        button.PreviewKeyDown += async (_, e) =>
+        {
+            if (e.Key != Key.Apps && !(e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift)) return;
+            e.Handled = true;
+            await InvokeAsync(identity, contextMenu: true, button);
+        };
+        return button;
+    }
+
+    private void UpdateEntry(Button button, TrayPanelEntry entry, bool hasAttention = false)
+    {
+        var name = entry.Name.Trim();
+        var location = entry.Source == "existing-overflow" ? "折叠区" : "常显区";
+        var label = name.Length == 0 ? "未命名的托盘图标" : name;
+        button.ToolTip = hasAttention ? $"{label} · 有新消息提醒\n{location}" : $"{label}\n{location}";
+        AutomationProperties.SetName(button, hasAttention ? $"{label}（有新消息提醒）" : label);
+        UIElement visual;
+        var image = entry.Thumbnail;
+        if (image is null && name == "冰蓝桌面") image = (BitmapSource)FindResource("BingLanMark");
+        if (image is not null)
+        {
+            var backing = ContrastBacking(image);
+            var size = backing is null ? 21 : 17;
+            var icon = new Image { Source = image, Width = size, Height = size, Stretch = Stretch.Uniform };
+            visual = backing is not null
+                ? new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(6), Background = backing, Child = icon }
+                : icon;
+            RenderOptions.SetBitmapScalingMode(button, BitmapScalingMode.HighQuality);
+        }
+        else if (TryGetSystemGlyph(name) is { } glyph)
+        {
+            visual = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 19 };
+        }
+        else
+        {
+            var initial = new TextBlock { Text = StringInfo.GetNextTextElement(name),
+                FontSize = 12, FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var tile = new Border { Width = 21, Height = 21, CornerRadius = new CornerRadius(6), Child = initial };
+            tile.SetResourceReference(BackgroundProperty, "Hover");
+            visual = tile;
+        }
+
+        if (hasAttention)
+        {
+            var host = new Grid { Width = 26, Height = 26 };
+            if (visual is FrameworkElement fe)
+            {
+                fe.HorizontalAlignment = HorizontalAlignment.Center;
+                fe.VerticalAlignment = VerticalAlignment.Center;
+            }
+            host.Children.Add(visual);
+            var dotFill = SystemParameters.HighContrast
+                ? SystemColors.HighlightBrush
+                : new SolidColorBrush(Color.FromRgb(0xFF, 0x9F, 0x0A));
+            if (dotFill.CanFreeze) dotFill.Freeze();
+            var dotBorder = SystemParameters.HighContrast
+                ? SystemColors.WindowBrush
+                : new SolidColorBrush(Color.FromArgb(0xD8, 0xFF, 0xFF, 0xFF));
+            if (dotBorder.CanFreeze) dotBorder.Freeze();
+            host.Children.Add(new Border
+            {
+                Width = 8,
+                Height = 8,
+                CornerRadius = new CornerRadius(4),
+                Background = dotFill,
+                BorderBrush = dotBorder,
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, -1, -1, 0),
+                IsHitTestVisible = false
+            });
+            button.Content = host;
+            var ringBrush = SystemParameters.HighContrast
+                ? SystemColors.HighlightBrush
+                : new SolidColorBrush(Color.FromArgb(0xCC, 0xFF, 0x9F, 0x0A));
+            if (ringBrush.CanFreeze) ringBrush.Freeze();
+            button.BorderBrush = ringBrush;
+            button.BorderThickness = new Thickness(1.25);
+        }
+        else
+        {
+            button.Content = visual;
+            button.ClearValue(BorderBrushProperty);
+            button.ClearValue(BorderThicknessProperty);
+        }
+    }
+
+    private static string? TryGetSystemGlyph(string name) =>
+        BingLan.Core.TopBar.TrayArtworkMatchRules.TryGetSystemGlyph(name);
+
+    private Brush? ContrastBacking(BitmapSource image)
+    {
+        if (TryFindResource("Ink") is not SolidColorBrush ink) return null;
+        bool darkSurface = ink.Color.R * 299 + ink.Color.G * 587 + ink.Color.B * 114 > 128000;
+        var size = Math.Min(1, 16d / Math.Max(image.PixelWidth, image.PixelHeight));
+        var sample = new TransformedBitmap(image, new ScaleTransform(size, size));
+        var pixels = new FormatConvertedBitmap(sample, PixelFormats.Bgra32, null, 0);
+        var data = new byte[pixels.PixelWidth * pixels.PixelHeight * 4];
+        pixels.CopyPixels(data, pixels.PixelWidth * 4, 0);
+        int visible = 0, lowContrast = 0;
+        for (var i = 0; i < data.Length; i += 4)
+        {
+            if (data[i + 3] < 64) continue;
+            visible++;
+            var value = data[i] * 114 + data[i + 1] * 587 + data[i + 2] * 299;
+            if (darkSurface ? value < 96000 : value > 210000) lowContrast++;
+        }
+        if (visible == 0 || lowContrast < visible * 0.90) return null;
+        return darkSurface ? Brushes.WhiteSmoke : Brushes.DarkSlateGray;
+    }
+
+    private async Task InvokeAsync(TrayIdentity identity, bool contextMenu = false, Button? source = null)
+    {
+        if (_invoking || _closed || _loadingHiddenIcons) return;
+        _invoking = true;
+        _requestingContextMenu = contextMenu;
+        _offerNativeTrayAfterAction = false;
+        _actionMessage = null;
+        UpdateStatus();
+        string? result = null;
+        try
+        {
+            var displayedEntry = _shown?.FirstOrDefault(entry => entry.Identity == identity);
+            TrayMenuAnchor? anchor = null;
+            if (contextMenu && source is { IsVisible: true })
+            {
+                var topLeft = source.PointToScreen(new Point(0, 0));
+                var bottomRight = source.PointToScreen(new Point(source.ActualWidth, source.ActualHeight));
+                anchor = new TrayMenuAnchor(new Rect(topLeft, bottomRight),
+                    PresentationSource.FromVisual(source)?.CompositionTarget?.TransformToDevice.M22 ?? 1, PreferMenuAbove);
+            }
+            Task<string> InvokeIconAsync() =>
+                TrayReader.InvokeAsync(identity, contextMenu, _lifetime.Token, _activateApp, displayedEntry, anchor);
+
+            result = await InvokeIconAsync();
+            // A missing element or pattern has done no work. First retry with taskbar input
+            // enabled silently (keeping a fully hidden taskbar off screen); only reveal the
+            // taskbar window if the silent retry still cannot invoke the item.
+            if (!_closed && result is ("element-unavailable" or "invoke-unavailable"))
+            {
+                using (var hiddenInput = await Services.ShellSurfaceService.PrepareHiddenTaskbarInputAsync())
+                {
+                    if (_closed) return;
+                    if (hiddenInput is { Ready: true }) result = await InvokeIconAsync();
+                }
+                if (!_closed && result is ("element-unavailable" or "invoke-unavailable"))
+                {
+                    using var reveal = await Services.ShellSurfaceService.RevealTaskbarAsync();
+                    if (_closed) return;
+                    if (reveal is { Ready: true }) result = await InvokeIconAsync();
+                    else if (reveal is { Ready: false }) result = "taskbar-unavailable";
+                }
+            }
+            if (_closed) return;
+            if (_anchored && result is ("invoked" or "context-opened"))
+            {
+                Close();
+                return;
+            }
+            if (result == "element-unavailable")
+            {
+                if (await RefreshAsync() && !_closed && _shown is { Length: > 0 })
+                    _actionMessage = "图标已变更，请重新选择。";
+                return;
+            }
+            _actionMessage = result switch
+            {
+                "invoked" or "context-opened" => null,
+                "context-unconfirmed" => "未能确认应用菜单的位置。",
+                "action-in-progress" => "已有托盘操作正在处理。",
+                "taskbar-unavailable" => "Windows 任务栏暂不可用，可稍后重试。",
+                _ => "未能操作该图标，请刷新后重试。"
+            };
+        }
+        catch (OperationCanceledException) when (_closed) { }
+        catch (OperationCanceledException) { _actionMessage = "操作超时，可重试。"; }
+        catch (Exception) { _actionMessage = "未能操作该图标，请刷新后重试。"; }
+        finally
+        {
+            _invoking = false;
+            _requestingContextMenu = false;
+            if (!_closed)
+            {
+                _offerNativeTrayAfterAction = contextMenu && result != "element-unavailable" && _actionMessage is not null;
+                UpdateStatus();
+            }
+        }
+    }
+}

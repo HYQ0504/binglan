@@ -1,0 +1,79 @@
+# 安装包
+
+## 云端发布
+
+推送版本标签后由 GitHub Actions（`.github/workflows/release.yml`）在 Windows 云端机器上构建、运行全部五套测试（含会创建真实窗口的三套）、打包，并建立带三个文件的草稿 Release：
+
+```powershell
+git tag v0.9.0
+git push origin v0.9.0
+```
+
+标签构建的附件保留 30 天。重试发布作业会核对同标签草稿的附件并补齐缺失文件。补写发布说明后可运行 `gh release edit v0.9.0 --notes-file <说明文件> --draft=false` 正式发布。在 Actions 页面手动运行“发布”并填写版本号，可运行测试并生成试用包，构建附件保留 3 天。
+
+## 构建
+
+```powershell
+pwsh -NoProfile -File .\installer\build.ps1 -Version 0.9.0
+```
+
+输出 `installer\bin\BingLan-Setup-0.9.0.exe` 和免安装包 `installer\bin\BingLan-0.9.0-portable.zip`。脚本先把应用发布为 win-x64 自包含程序（附带 .NET 运行时，只保留中文和英文资源），再用 Inno Setup 打包为按用户安装的安装程序，并把同一份发布输出压成免安装 zip。构建还需要 .NET 10 SDK、PowerShell 7、Visual Studio 2022 C++ x64 工具链和 Windows SDK；自有任务栏与 Dock 玻璃原生 DLL 随发布输出进入安装包。需要 Inno Setup 6：`winget install JRSoftware.InnoSetup --scope user`。注意 winget 安装的 Inno Setup 不带简体中文语言文件（非官方翻译），脚本引用的 `Languages\ChineseSimplified.isl` 需从 [istrans 页面](https://jrsoftware.org/files/istrans/) 下载后放入 Inno Setup 安装目录的 `Languages\` 下。
+
+## 免安装包
+
+zip 版内容与安装后的程序目录一致（程序文件、`使用说明.md`、`字体许可`），解压到任意文件夹后运行其中的 `BingLan.exe` 即可，不需要管理员权限，不创建快捷方式。个人数据与安装版一样保存在 `%LOCALAPPDATA%\BingLanWidgets`，两种版本可互换使用、配置不丢；单实例门禁决定了免安装版和已安装版不能同时运行。应用内的“下载并安装”启动的是安装程序，会把免安装使用变成安装版；免安装版更新时到 Releases 重新下载、解压覆盖。没有卸载流程：删除文件夹前先退出程序，若开启了“登录时启动”先在设置里关闭；任务栏或桌面图标未恢复时运行一次 `BingLan.exe --restore-taskbar`，彻底清理个人数据时删除 `%LOCALAPPDATA%\BingLanWidgets`。
+
+### 轻量便携包
+
+```powershell
+pwsh -NoProfile -File .\installer\build.ps1 -Version 0.9.0 -FrameworkDependentPortable
+```
+
+生成 `installer\bin\BingLan-0.9.0-portable-framework-dependent.zip`。此构建使用 .NET 10 SDK 和原生组件的构建工具。安装 [.NET 10 Windows Desktop Runtime x64](https://dotnet.microsoft.com/download/dotnet/10.0) 后，可解压并运行 `BingLan.exe`。
+
+## 安装程序行为
+
+- 安装到 `%LOCALAPPDATA%\Programs\BingLan`，不需要管理员权限，不写入 `Program Files` 或 `HKLM`；要求 Windows 11 x64，Windows 10 版本 2004（Build 19041）及以上也可安装，任务栏样式已接入但尚未经 Windows 10 真机验证。
+- 在开始菜单添加“冰蓝桌面”；桌面快捷方式为可选项，默认不勾选。
+- “登录 Windows 时启动冰蓝桌面”默认勾选，写入当前用户的单个启动项；可在设置中心“通用”页开关。卸载时只要启动项启动的正是本安装位置的程序就删除，不论它由安装程序还是应用创建；指向其他位置的同名启动项保留。
+- 安装目录附带面向用户的 `使用说明.md`，开始菜单提供“冰蓝桌面使用说明”入口。
+- 卸载入口有三处：设置中心“通用”页“退出”分组中的“卸载冰蓝桌面”、开始菜单“卸载冰蓝桌面”，以及 Windows 设置 > 应用 > 已安装的应用。设置中心的入口只在程序目录中有 `unins000.exe` 时显示（免安装版和测试模式不显示），点击后先打开卸载程序，再正常退出冰蓝桌面（保存状态并恢复任务栏和桌面图标）；卸载程序打开失败时在设置页说明原因并指向 Windows 设置。
+- 安装或覆盖安装（更新）前，除结束本安装位置运行中的冰蓝桌面外，还会结束当前用户下从其他路径运行的其他 `BingLan` 进程并逐个等待退出，避免单实例互斥锁阻止新版本启动；覆盖安装时再运行 `--restore-taskbar` 恢复任务栏和桌面图标后替换文件。恢复未完成时检查点保留，新版本启动时再次恢复。
+- 覆盖安装先备份原安装目录，再按文件名和 SHA-256 清理与 v0.2.63、v0.2.64 旧包一致的运行库。安装完成后校验全部程序文件。校验通过后可启动新版本，校验失败时恢复原版本。恢复失败时，备份保留在 `%LOCALAPPDATA%\BingLan-Rollback-*`。
+- 安装完成后可直接启动冰蓝桌面；升级安装时由安装程序先等待原实例完成保存与恢复，超时或仍有残留时强制结束并等待进程彻底退出后再替换文件。应用内更新以 `/SILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /UPDATE=1` 启动安装程序，带 `/UPDATE=1` 时装完自动重新打开冰蓝桌面。
+- 卸载时先结束本安装位置的冰蓝桌面进程（按完整路径匹配，不影响同名程序），再运行 `BingLan.exe --restore-taskbar` 撤销任务栏和清爽桌面改动，然后删除程序文件、快捷方式和启动项；恢复失败时提示用户在 Windows 设置和桌面右键菜单中手动恢复，并且不再询问删除个人数据，保留其中的恢复记录。
+- 卸载最后询问是否删除个人数据 `%LOCALAPPDATA%\BingLanWidgets`（组件、待办、便签、文件映射、设置和备份），默认“否”；选择“是”时移到回收站。静默卸载（`/SILENT`、`/VERYSILENT`）始终保留数据。
+
+## 依赖记录
+
+### Dock 原生毛玻璃
+
+| 项目 | 内容 |
+| --- | --- |
+| 依赖 | 自有原生 C++/WinRT 组件 `BingLan.Composition.dll`（编译期使用 Windows SDK 头文件，无托管 WinRT 投影包） |
+| 用途 | Windows Composition 背景画刷与圆角几何裁剪；Dock 和隐藏把手共用一个适配实现 |
+| 许可证 | 项目自有代码；构建期引用 [Windows SDK 许可](https://aka.ms/WinSDKLicenseURL)，程序目录附带第三方组件说明 |
+| 打包体积 | `BingLan.Composition.dll` 约 150 KB（静态链接 `/MT`）；自包含发布目录约 136.8 MB |
+| 运行时成本 | 玻璃可见时由系统合成层处理实时背景；动画期间跟随 WPF 渲染节拍提交几何，智能隐藏时隐藏并复用合成背板（显示器、DPI、DWM 变化或休眠恢复时重建） |
+| 可替代方案 | 原半透明 WPF 表面；WCA 实验无法同时满足裁剪与形变需求，正式版不使用 WCA |
+| 兼容与回退 | Windows 11、系统透明效果开启时尝试创建；Windows 10、高对比度、透明效果关闭或合成失败时恢复半透明表面 |
+
+| 项目 | 内容 |
+| --- | --- |
+| 依赖 | Inno Setup 6.7.3（构建工具，不随应用分发） |
+| 用途 | 生成安装程序：文件安装、快捷方式、启动项、卸载和数据保留询问 |
+| 许可证 | Inno Setup License：允许包括商业用途在内的任何用途；官方请求商业用户购买许可证，但不强制，个人和非商业使用免费 |
+| 打包体积 | 安装程序约 44.7 MB，主要体积为自包含 .NET 10 WPF 运行时 |
+| 运行时成本 | 无，Inno Setup 只在构建时使用 |
+| 可替代方案 | MSI（开发机上 Windows Installer 对按用户安装报错 2503，无法使用）；依赖框架的发布（安装包约 1 MB，但需先安装 .NET 10 桌面运行时）；MSIX（需要代码签名证书） |
+
+### 内置字体
+
+| 项目 | 内容 |
+| --- | --- |
+| 依赖 | 得意黑 Smiley Sans v2.0.1（`SmileySans-Oblique.ttf`）；Jost 3.5（Thin、Light、Book、Medium 四个静态字重）；Quicksand（Light、Regular、Bold 三个静态字重，取自 andrew-paglinawan/QuicksandFamily 的 `fonts/statics`）；Abril Fatface（`AbrilFatface-Regular.ttf`，取自 google/fonts 的 `ofl/abrilfatface`） |
+| 用途 | 字体选择器里的内置字体：得意黑用于中文标题和问候语，Jost 的细字重用于大号时钟，Quicksand 用于圆润的英文和数字，Abril Fatface 是 Bodoni 风格的衬线标题字，配合斜体用于“TODAY”这类英文标题 |
+| 许可证 | 四者均为 SIL Open Font License 1.1，允许随软件分发；不单独出售字体文件，不改名再分发。许可证原文随程序安装到 `字体许可` 文件夹，源文件位于 `src/BingLan.App/Assets/Fonts/LICENSE-*.txt` |
+| 打包体积 | 约 3.4 MB（得意黑 2.6 MB，其余 0.8 MB），以资源形式编入 `BingLan.dll` |
+| 运行时成本 | 只在卡片选用时由 WPF 从程序资源加载；不安装到 Windows，不影响其他软件 |
+| 可替代方案 | 中文正文字体（如霞鹜文楷、思源黑体）单个字重 10–25 MB，体积过大未纳入；WPF 不支持可变字体的字重轴，因此使用静态字重文件 |

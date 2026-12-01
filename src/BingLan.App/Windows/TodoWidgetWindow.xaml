@@ -1,0 +1,1252 @@
+<local:WidgetWindowBase x:Class="BingLan.App.Windows.TodoWidgetWindow"
+                        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                        xmlns:local="clr-namespace:BingLan.App.Windows"
+                        Title="待办便签"
+                        Width="286"
+                        Height="336"
+                        MinWidth="226"
+                        MinHeight="166"
+                        WindowStyle="None"
+                        ResizeMode="CanResize"
+                        AllowsTransparency="True"
+                        Background="Transparent"
+                        ShowInTaskbar="False"
+                        FontFamily="{DynamicResource TodoContentFont}"
+                        Foreground="{DynamicResource PrimaryTextBrush}">
+    <local:WidgetWindowBase.Resources>
+        <local:FileNameConverter x:Key="FileNameConverter"/>
+        <!-- Events and standalone countdowns use a marker instead of a completion box. -->
+        <Style x:Key="TodoKindCheckBox" TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Grid Background="Transparent" SnapsToDevicePixels="True">
+                            <StackPanel Orientation="Horizontal">
+                                <Grid Width="16" Height="16" VerticalAlignment="Center">
+                                    <Border x:Name="Box" CornerRadius="4" BorderThickness="1.5"
+                                            BorderBrush="{TemplateBinding Foreground}" Opacity="0.7"/>
+                                    <Path x:Name="Tick" Data="M4,8.5 L7,11.5 L12,5" Stroke="White" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          Visibility="Collapsed"/>
+                                </Grid>
+                                <ContentPresenter Margin="6,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                            </StackPanel>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="Opacity" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Box" Property="BorderThickness" Value="2.5"/>
+                                <Setter TargetName="Box" Property="Opacity" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="#5B9BD5"/>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="#5B9BD5"/>
+                                <Setter TargetName="Box" Property="Opacity" Value="1"/>
+                                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="Event">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Kind}" Value="Countdown">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="EventMarker" TargetType="StackPanel">
+            <Setter Property="Orientation" Value="Horizontal"/>
+            <Setter Property="Visibility" Value="Collapsed"/>
+            <Setter Property="AutomationProperties.Name" Value="行程"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="Event">
+                    <Setter Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="CountdownMarker" TargetType="StackPanel">
+            <Setter Property="Orientation" Value="Horizontal"/>
+            <Setter Property="Visibility" Value="Collapsed"/>
+            <Setter Property="AutomationProperties.Name" Value="倒数日"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="Countdown">
+                    <Setter Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="EventTimeText" TargetType="TextBlock">
+            <Setter Property="Margin" Value="4,0,0,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Text" Value="{Binding Time, StringFormat={}{0:HH:mm}}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Time}" Value="{x:Null}">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="CountdownLabelText" TargetType="TextBlock">
+            <Setter Property="Margin" Value="4,0,0,2"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="ToolTip" Value="{Binding DeadlineDescription}"/>
+            <Setter Property="Text" Value="{Binding CountdownLabel}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding CountdownLabel}" Value="{x:Null}">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- Kind actions offer only the conversions that change something. -->
+        <Style x:Key="ToEventMenuItem" TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+            <Setter Property="Header" Value="设为行程"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="Event">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="ToCountdownMenuItem" TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+            <Setter Property="Header" Value="设为倒数日"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="Countdown">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="ToTodoMenuItem" TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+            <Setter Property="Header" Value="设为待办"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="Todo">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="TimeMenuItem" TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+            <Setter Property="Header" Value="设置时间…"/>
+            <Setter Property="Visibility" Value="Collapsed"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="Event">
+                    <Setter Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="TargetDateMenuItem" TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+            <Setter Property="Header" Value="设置截止时间…"/>
+            <Setter Property="Visibility" Value="Collapsed"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="Todo">
+                    <Setter Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Kind}" Value="Countdown">
+                    <Setter Property="Header" Value="设置目标时间…"/>
+                    <Setter Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="PersistentTodoMenuItem" TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+            <Setter Property="Header" Value="跨天常驻（完成前一直显示）"/>
+            <Setter Property="IsCheckable" Value="True"/>
+            <Setter Property="IsChecked" Value="{Binding IsPersistent, Mode=OneWay}"/>
+            <Setter Property="Visibility" Value="Collapsed"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="Todo">
+                    <Setter Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="PersistentPinBadge" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+            <Setter Property="Text" Value="&#xE718;"/>
+            <Setter Property="FontSize" Value="10"/>
+            <Setter Property="Opacity" Value="0.72"/>
+            <Setter Property="ToolTip" Value="跨天常驻：未完成前每天留在今日列表"/>
+            <Setter Property="Visibility" Value="Collapsed"/>
+            <Style.Triggers>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Kind}" Value="Todo"/>
+                        <Condition Binding="{Binding IsPersistent}" Value="True"/>
+                        <Condition Binding="{Binding IsCompleted}" Value="False"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Visibility" Value="Visible"/>
+                </MultiDataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- Single shared context menu for list rows, weekly cells, peek rows, and item editors.
+             Fixed item list avoids per-row ContextMenu allocations and prevents dynamic item drift. -->
+        <ContextMenu x:Key="TodoItemContextMenu"
+                     DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"
+                     Opened="TodoItemContextMenu_Opened"
+                     Closed="TodoItemContextMenu_Closed">
+            <MenuItem Header="移到 ▸" Tag="MoveToDate" Visibility="Collapsed"/>
+            <Separator Tag="MoveToDateSeparator" Visibility="Collapsed"/>
+            <MenuItem Header="上移" Click="MoveUp_Click"/>
+            <MenuItem Header="下移" Click="MoveDown_Click"/>
+            <Separator/>
+            <MenuItem Style="{StaticResource ToEventMenuItem}" Click="SetKindToEvent_Click"/>
+            <MenuItem Style="{StaticResource ToCountdownMenuItem}" Click="SetKindToCountdown_Click"/>
+            <MenuItem Style="{StaticResource ToTodoMenuItem}" Click="SetKindToTodo_Click"/>
+            <MenuItem Style="{StaticResource TimeMenuItem}" Click="SetTime_Click"/>
+            <MenuItem Style="{StaticResource TargetDateMenuItem}" Click="SetTargetDate_Click"/>
+            <MenuItem Style="{StaticResource PersistentTodoMenuItem}" Click="TogglePersistent_Click"/>
+            <Separator Tag="ListOnly"/>
+            <MenuItem Header="关联文件…" Tag="ListOnly" Click="LinkFiles_Click"/>
+            <MenuItem Header="关联文件夹…" Tag="ListOnly" Click="LinkFolders_Click"/>
+            <Separator/>
+            <MenuItem Header="删除" Click="DeleteTodo_Click"/>
+            <Separator Tag="TodoTextEditingSeparator" Visibility="Collapsed"/>
+            <MenuItem Header="编辑文本" Tag="TodoTextEditing" Visibility="Collapsed">
+                <MenuItem Header="剪切" Command="{x:Static ApplicationCommands.Cut}"/>
+                <MenuItem Header="复制" Command="{x:Static ApplicationCommands.Copy}"/>
+                <MenuItem Header="粘贴" Command="{x:Static ApplicationCommands.Paste}"/>
+                <MenuItem Header="全选" Command="{x:Static ApplicationCommands.SelectAll}"/>
+            </MenuItem>
+        </ContextMenu>
+        <!-- Full entry row for the day peek popup: dwell 300 ms to lift and drag to
+             reorder, double-click the text to edit in place, right-click for move-to-day. -->
+        <DataTemplate x:Key="DayPeekItemTemplate">
+            <Border x:Name="PeekRowBorder"
+                    Tag="Interactive"
+                    Margin="0,1"
+                    Padding="4,3"
+                    CornerRadius="{StaticResource CardRadius.Control}"
+                    Background="Transparent"
+                    ContextMenu="{StaticResource TodoItemContextMenu}"
+                    ContextMenuOpening="PeekRow_ContextMenuOpening">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Visibility" Value="Visible"/>
+                        <Style.Triggers>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding IsCompleted}" Value="True"/>
+                                    <Condition Binding="{Binding DataContext.HideCompleted, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}" Value="True"/>
+                                </MultiDataTrigger.Conditions>
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                            </MultiDataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <CheckBox Grid.Column="0"
+                              Style="{StaticResource TodoKindCheckBox}"
+                              Width="12"
+                              Height="12"
+                              VerticalAlignment="Top"
+                              Margin="0,2,5,0"
+                              AutomationProperties.Name="切换待办完成状态"
+                              IsChecked="{Binding IsCompleted, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                              Checked="Completion_Changed"
+                              Unchecked="Completion_Changed"/>
+                    <StackPanel Grid.Column="0"
+                                Style="{StaticResource EventMarker}"
+                                VerticalAlignment="Top"
+                                Margin="2,1,5,0">
+                        <Ellipse Width="6" Height="6" VerticalAlignment="Center" Fill="{DynamicResource CardMarkerAccentBrush}"/>
+                        <TextBlock Style="{StaticResource EventTimeText}"
+                                   FontSize="{DynamicResource TodoFont.PeekItem}"
+                                   Foreground="{DynamicResource CardMarkerAccentBrush}"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="0"
+                                Style="{StaticResource CountdownMarker}"
+                                VerticalAlignment="Top"
+                                Margin="2,1,5,0">
+                        <Ellipse Width="6" Height="6" VerticalAlignment="Center" Fill="{DynamicResource CardMarkerAccentBrush}"/>
+                    </StackPanel>
+                    <TextBox x:Name="PeekText"
+                             ContextMenu="{StaticResource TodoItemContextMenu}"
+                             ContextMenuOpening="TodoText_ContextMenuOpening"
+                             Grid.Column="1"
+                             AutomationProperties.Name="待办内容"
+                             FontFamily="{DynamicResource TodoContentFont}"
+                             FontSize="{DynamicResource TodoFont.PeekItem}"
+                             TextWrapping="Wrap"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             Padding="1,0"
+                             IsReadOnly="True"
+                             Focusable="False"
+                             Cursor="Arrow"
+                             CaretBrush="{DynamicResource CardMarkerAccentBrush}"
+                             Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             PreviewMouseLeftButtonDown="PeekText_PreviewMouseDown"
+                             PreviewKeyDown="PeekText_PreviewKeyDown"
+                             LostFocus="PeekText_LostFocus">
+                        <TextBox.Style>
+                            <Style TargetType="TextBox">
+                                <Setter Property="Foreground" Value="{DynamicResource CardPopupTextBrush}"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsCompleted}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource CardPopupMutedTextBrush}"/>
+                                        <Setter Property="TextDecorations" Value="Strikethrough"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBox.Style>
+                    </TextBox>
+                    <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource CountdownLabelText}" FontSize="{DynamicResource TodoFont.PeekItem}" Foreground="{DynamicResource CardMarkerAccentBrush}"/>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
+                        <TextBlock Style="{StaticResource PersistentPinBadge}"
+                                   VerticalAlignment="Center"
+                                   Margin="2,1,1,0"
+                                   Foreground="{DynamicResource CardMarkerAccentBrush}"/>
+                        <Button AutomationProperties.Name="删除待办"
+                                Width="18"
+                                Height="18"
+                                Margin="2,-2,-4,-2"
+                                Padding="0"
+                                VerticalAlignment="Top"
+                                Foreground="{DynamicResource CardPopupMutedTextBrush}"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                FontSize="{StaticResource CardFont.Meta}"
+                                Content="×"
+                                ToolTip="删除待办"
+                                Click="DeleteTodo_Click">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                    <Setter Property="Opacity" Value="0"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="True">
+                                            <Setter Property="Opacity" Value="1"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+        <DataTemplate x:Key="WeekItemRowTemplate">
+            <Border Tag="Interactive"
+                    Margin="0,0,0,2"
+                    Padding="4,2"
+                    CornerRadius="{StaticResource CardRadius.Control}"
+                    MinHeight="17"
+                    Background="{DynamicResource WidgetItemSurfaceBrush}"
+                    BorderBrush="{DynamicResource CardRimSubtleBorderBrush}"
+                    BorderThickness="1"
+                    ContextMenu="{StaticResource TodoItemContextMenu}"
+                    ContextMenuOpening="PeekRow_ContextMenuOpening">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Visibility" Value="Visible"/>
+                        <Style.Triggers>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding IsCompleted}" Value="True"/>
+                                    <Condition Binding="{Binding DataContext.HideCompleted, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}" Value="True"/>
+                                </MultiDataTrigger.Conditions>
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                            </MultiDataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <CheckBox Style="{StaticResource TodoKindCheckBox}"
+                              Width="12"
+                              Height="12"
+                              VerticalAlignment="Top"
+                              Margin="0,2,5,0"
+                              AutomationProperties.Name="切换待办完成状态"
+                              IsChecked="{Binding IsCompleted, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                              Checked="Completion_Changed"
+                              Unchecked="Completion_Changed"/>
+                    <StackPanel Style="{StaticResource EventMarker}"
+                                VerticalAlignment="Top"
+                                Margin="1,1,4,0">
+                        <Ellipse Width="5" Height="5" VerticalAlignment="Center" Fill="{DynamicResource CardMarkerAccentBrush}"/>
+                        <TextBlock Style="{StaticResource EventTimeText}"
+                                   Margin="3,0,0,0"
+                                   FontSize="{DynamicResource TodoFont.CellItem}"
+                                   Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                    </StackPanel>
+                    <StackPanel Style="{StaticResource CountdownMarker}"
+                                VerticalAlignment="Top"
+                                Margin="1,1,4,0">
+                        <Ellipse Width="6" Height="6" VerticalAlignment="Center" Fill="{DynamicResource CardMarkerAccentBrush}"/>
+                    </StackPanel>
+                    <TextBlock Grid.Column="1"
+                               AutomationProperties.Name="{Binding Text}"
+                               VerticalAlignment="Top"
+                               FontSize="{DynamicResource TodoFont.CellItem}"
+                               LineHeight="{DynamicResource TodoFont.CellLineHeight}"
+                               LineStackingStrategy="BlockLineHeight"
+                               MaxHeight="{DynamicResource TodoFont.CellTwoLines}"
+                               TextTrimming="CharacterEllipsis"
+                               Text="{Binding Text, Mode=OneWay}"
+                               ToolTip="{Binding Text}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                                <Setter Property="TextWrapping" Value="Wrap"/>
+                                <Style.Triggers>
+                                    <!-- A cell too short for a two-line entry shows one line per entry. -->
+                                    <DataTrigger Binding="{Binding DataContext.IsCompact, RelativeSource={RelativeSource AncestorType={x:Type ScrollViewer}}}" Value="True">
+                                        <Setter Property="TextWrapping" Value="NoWrap"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsCompleted}" Value="True">
+                                        <Setter Property="Foreground" Value="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                                        <Setter Property="TextDecorations" Value="Strikethrough"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource CountdownLabelText}" FontSize="{DynamicResource TodoFont.CellItem}" Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                </Grid>
+            </Border>
+        </DataTemplate>
+    </local:WidgetWindowBase.Resources>
+    <Grid x:Name="BodySurface"
+          Background="{Binding WidgetBackgroundBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+          ClipToBounds="True">
+        <Grid x:Name="TodoLayout">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="48"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <Border x:Name="TitleBarSurface"
+                    Height="48"
+                    Margin="0"
+                    VerticalAlignment="Top"
+                    Background="Transparent"
+                    CornerRadius="{Binding HeaderCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
+                <Grid>
+                    <Grid Margin="16,0,12,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid Grid.Column="0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="TitleAccentTag"
+                                    Width="4"
+                                    Height="16"
+                                    Margin="0,0,8,0"
+                                    VerticalAlignment="Center"
+                                    CornerRadius="2"
+                                    Background="{Binding WidgetHeaderBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                            <TextBox x:Name="TitleEditor"
+                                     Grid.Column="1"
+                                     AutomationProperties.Name="待办组件标题"
+                                     Style="{StaticResource DesktopContentTitleStyle}"
+                                     FontSize="{DynamicResource TodoFont.CardTitle}"
+                                     Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                     FontFamily="{Binding WidgetTitleFontFamily, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                     FontWeight="{Binding WidgetTitleFontWeight, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                     FontStyle="{Binding WidgetTitleFontStyle, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                     Text="{Binding Title, Mode=OneTime}"/>
+                        </Grid>
+                    <TextBlock x:Name="CollapsedSummaryText"
+                               Grid.Column="1"
+                               Margin="8,0,4,0"
+                               VerticalAlignment="Center"
+                               IsHitTestVisible="False"
+                               Visibility="Collapsed"
+                               FontSize="{DynamicResource TodoFont.CardMeta}"
+                               Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                    <Button x:Name="SettingsButton"
+                            Grid.Column="2"
+                            AutomationProperties.Name="打开待办组件设置"
+                            Style="{StaticResource WidgetSettingsButtonStyle}"
+                            Width="30"
+                            Height="28"
+                            Margin="0,0,3,0"
+                            Padding="0"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            FontSize="{StaticResource CardFont.Subhead}"
+                            Content="•••"
+                            ToolTip="设置"
+                            Click="Settings_Click"/>
+                    <Button x:Name="ViewModeButton"
+                            Style="{StaticResource WidgetHeaderToolButtonStyle}"
+                            Grid.Column="3"
+                            AutomationProperties.Name="切换列表与周历视图"
+                            Width="30"
+                            Height="28"
+                            Padding="0"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            Background="{DynamicResource WidgetSubtleControlBrush}"
+                            BorderBrush="{DynamicResource WidgetSubtleControlBorderBrush}"
+                            FontSize="{StaticResource CardFont.Caption}"
+                            Content="列表"
+                            ToolTip="切换到周历"
+                            Click="ToggleViewMode_Click"/>
+                    <Button x:Name="AddTodoButton"
+                            Style="{StaticResource WidgetHeaderToolButtonStyle}"
+                            Grid.Column="4"
+                            AutomationProperties.Name="新增待办"
+                            Width="30"
+                            Height="28"
+                            Margin="3,0,0,0"
+                            Padding="0"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            Background="{DynamicResource WidgetSubtleControlBrush}"
+                            BorderBrush="{DynamicResource WidgetSubtleControlBorderBrush}"
+                            FontSize="{StaticResource CardFont.Title}"
+                            Content="+"
+                            ToolTip="新增待办"
+                            Click="Add_Click"/>
+                    <Button x:Name="CollapseButton"
+                            Style="{StaticResource WidgetHeaderToolButtonStyle}"
+                            Grid.Column="5"
+                            AutomationProperties.Name="折叠或展开待办卡片"
+                            Width="28"
+                            Height="28"
+                            Margin="3,0,0,0"
+                            Padding="0"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                            FontSize="{StaticResource CardFont.Meta}"
+                            Content="&#xE70E;"
+                            ToolTip="收起成标题条"
+                            Click="CollapseButton_Click"/>
+                    </Grid>
+                    <Border x:Name="TitleDivider"
+                            Height="1"
+                            Margin="16,0,16,0"
+                            VerticalAlignment="Bottom"
+                            IsHitTestVisible="False"
+                            Background="{Binding WidgetDividerBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                </Grid>
+            </Border>
+
+            <local:CompactFooterPanel x:Name="TodoBodyFooterPanel" Grid.Row="1">
+                <Grid>
+                    <ScrollViewer x:Name="ListHost"
+                              Margin="10,6,6,4"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled"
+                              MouseLeave="WeekPeekOverlay_MouseLeave"
+                              PreviewMouseWheel="WeekPeekOverlay_PreviewMouseWheel">
+                    <ItemsControl x:Name="TodoList"
+                                  Focusable="False"
+                                  IsTabStop="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border x:Name="TodoRowBorder"
+                                    Tag="Interactive"
+                                    Margin="2,2,6,3"
+                                    Padding="0"
+                                    AllowDrop="True"
+                                    PreviewDragOver="TodoRow_PreviewDragOver"
+                                    PreviewDrop="TodoRow_PreviewDrop"
+                                    ContextMenu="{StaticResource TodoItemContextMenu}"
+                                    CornerRadius="{Binding ItemCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Background" Value="{DynamicResource WidgetItemSurfaceBrush}"/>
+                                        <Style.Triggers>
+                                            <!-- An approaching deadline tints the row so it stands out before it slips. -->
+                                            <DataTrigger Binding="{Binding IsDueSoon}" Value="True">
+                                                <Setter Property="Background" Value="{DynamicResource TodoDueSoonBrush}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <Grid>
+                                    <Border IsHitTestVisible="False"
+                                            CornerRadius="{Binding ItemCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="Background" Value="Transparent"/>
+                                                <Style.Triggers>
+                                                    <MultiDataTrigger>
+                                                        <MultiDataTrigger.Conditions>
+                                                            <Condition Binding="{Binding IsMouseOver, ElementName=TodoRowBorder}" Value="True"/>
+                                                            <Condition Binding="{Binding IsDueSoon}" Value="False"/>
+                                                        </MultiDataTrigger.Conditions>
+                                                        <Setter Property="Background" Value="{DynamicResource CardInteractiveHoverBrush}"/>
+                                                    </MultiDataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                    </Border>
+                                    <Border IsHitTestVisible="False"
+                                            BorderThickness="1.5"
+                                            CornerRadius="{Binding ItemCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="BorderBrush" Value="Transparent"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=TodoRowBorder}" Value="True">
+                                                        <Setter Property="BorderBrush" Value="{DynamicResource CardFocusBorderBrush}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                    </Border>
+                                    <Grid Margin="{StaticResource CardSpace.RowPadding}">
+                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" MinWidth="27"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox VerticalAlignment="Center"
+                                              Style="{StaticResource TodoKindCheckBox}"
+                                              AutomationProperties.Name="切换待办完成状态"
+                                              IsChecked="{Binding IsCompleted, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                              Checked="Completion_Changed"
+                                              Unchecked="Completion_Changed"/>
+                                    <StackPanel Style="{StaticResource EventMarker}"
+                                                VerticalAlignment="Center"
+                                                Margin="4,0,6,0">
+                                        <Ellipse Width="7" Height="7" VerticalAlignment="Center" Fill="{DynamicResource CardMarkerAccentBrush}"/>
+                                        <TextBlock Style="{StaticResource EventTimeText}"
+                                                   FontSize="{DynamicResource TodoFont.ListItem}"
+                                                   Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                                    </StackPanel>
+                                    <StackPanel Style="{StaticResource CountdownMarker}"
+                                                VerticalAlignment="Center"
+                                                Margin="4,0,6,0">
+                        <Ellipse Width="6" Height="6" VerticalAlignment="Center" Fill="{DynamicResource CardMarkerAccentBrush}"/>
+                    </StackPanel>
+                                    <TextBox Grid.Column="1"
+                                             ContextMenu="{StaticResource TodoItemContextMenu}"
+                                             ContextMenuOpening="TodoText_ContextMenuOpening"
+                                             AutomationProperties.Name="待办内容"
+                                             MinHeight="24"
+                                             VerticalContentAlignment="Center"
+                                             FontFamily="{DynamicResource TodoContentFont}"
+                                             FontSize="{DynamicResource TodoFont.ListItem}"
+                                             TextWrapping="Wrap"
+                                             AcceptsReturn="False"
+                                             Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             GotKeyboardFocus="TodoText_GotKeyboardFocus"
+                                             LostKeyboardFocus="TodoText_LostKeyboardFocus"
+                                             KeyDown="TodoText_KeyDown">
+                                        <TextBox.Style>
+                                            <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+                                                <Setter Property="Foreground"
+                                                        Value="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsCompleted}" Value="True">
+                                                        <Setter Property="Foreground"
+                                                                Value="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                                                        <Setter Property="TextDecorations" Value="Strikethrough"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBox.Style>
+                                    </TextBox>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource CountdownLabelText}" FontSize="{DynamicResource TodoFont.ListItem}" Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                                    <!-- Linked documents stay one click away; the chip opens, the ✕ unlinks. -->
+                                    <ItemsControl Grid.Row="2"
+                                                  Grid.Column="1"
+                                                  Margin="0,4,0,0"
+                                                  Focusable="False"
+                                                  IsTabStop="False"
+                                                  ItemsSource="{Binding LinkedPaths}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel/>
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border CornerRadius="{StaticResource CardRadius.Item}"
+                                                        Margin="0,0,6,3"
+                                                        Padding="8,2"
+                                                        Background="{DynamicResource WidgetSubtleControlBrush}"
+                                                        ToolTip="{Binding}">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Button Content="{Binding Converter={StaticResource FileNameConverter}}"
+                                                                Click="LinkedPath_Click"
+                                                                AutomationProperties.Name="打开关联文件"
+                                                                Background="Transparent"
+                                                                BorderThickness="0"
+                                                                Padding="2,0"
+                                                                MinHeight="22"
+                                                                VerticalAlignment="Center"
+                                                                FontSize="{DynamicResource TodoFont.ListItem}"
+                                                                Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                                                        <Button Content="✕"
+                                                                Click="RemoveLinkedPath_Click"
+                                                                AutomationProperties.Name="移除关联文件"
+                                                                Background="Transparent"
+                                                                BorderThickness="0"
+                                                                Width="22"
+                                                                Height="22"
+                                                                Padding="0"
+                                                                VerticalAlignment="Center"
+                                                                FontSize="{StaticResource CardFont.Caption}"
+                                                                ToolTip="移除关联"
+                                                                Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock Grid.Column="1"
+                                               Margin="4,0,0,0"
+                                               VerticalAlignment="Center"
+                                               FontSize="{DynamicResource TodoFont.ListItem}"
+                                               IsHitTestVisible="False"
+                                               Text="输入待办…"
+                                               Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Text}" Value="">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Text}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <!-- The negative margin gives a 32 DIP target without making the row taller. -->
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Style="{StaticResource PersistentPinBadge}"
+                                                   VerticalAlignment="Center"
+                                                   Margin="4,0,0,0"
+                                                   Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                                        <Button AutomationProperties.Name="删除待办"
+                                                Width="32"
+                                                Height="32"
+                                                Margin="2,-4,-4,-4"
+                                                Padding="0"
+                                                VerticalAlignment="Center"
+                                                Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                FontSize="{StaticResource CardFont.Subhead}"
+                                                Content="×"
+                                                ToolTip="删除待办"
+                                                Click="DeleteTodo_Click"/>
+                                    </StackPanel>
+                                    </Grid>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                </ScrollViewer>
+
+                <!-- Weekly view: month-aligned calendar grid, Monday first, paged one week at a time. -->
+                <Grid x:Name="WeekHost"
+                      SizeChanged="DayPeek_SizeChanged"
+                      Margin="10,4,6,0"
+                      Visibility="Collapsed"
+                      UseLayoutRounding="True"
+                      TextOptions.TextFormattingMode="Display"
+                      TextOptions.TextRenderingMode="ClearType">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="30"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <DockPanel Margin="2,0,2,0">
+                        <Button x:Name="WeekPrevButton"
+                                DockPanel.Dock="Left"
+                                AutomationProperties.Name="上一周"
+                                Width="28"
+                                Height="26"
+                                Padding="0"
+                                Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                Background="{DynamicResource WidgetControlBrush}"
+                                BorderBrush="{DynamicResource WidgetControlBorderBrush}"
+                                FontSize="{StaticResource CardFont.Body}"
+                                Content="←"
+                                ToolTip="上一周"
+                                Click="WeekPrev_Click"/>
+                        <Button x:Name="WeekCountButton"
+                                DockPanel.Dock="Left"
+                                AutomationProperties.Name="切换周历显示周数"
+                                Margin="4,0,0,0"
+                                Height="26"
+                                Padding="6,2"
+                                Content="4周 ▾"
+                                Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                Background="{DynamicResource WidgetControlBrush}"
+                                BorderBrush="{DynamicResource WidgetControlBorderBrush}"
+                                FontSize="{StaticResource CardFont.Caption}"
+                                ToolTip="切换周历显示周数（1~5 周）"
+                                Click="WeekCountButton_Click"/>
+                        <Button x:Name="WeekStartButton"
+                                DockPanel.Dock="Left"
+                                AutomationProperties.Name="切换每周起始日"
+                                Margin="4,0,0,0"
+                                Height="26"
+                                Padding="6,2"
+                                Content="周一始"
+                                Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                Background="{DynamicResource WidgetControlBrush}"
+                                BorderBrush="{DynamicResource WidgetControlBorderBrush}"
+                                FontSize="{StaticResource CardFont.Caption}"
+                                ToolTip="切换每周起始日（周一开头 / 周日开头）"
+                                Click="WeekStartButton_Click"/>
+                        <Button x:Name="WeekTodayButton"
+                                DockPanel.Dock="Right"
+                                AutomationProperties.Name="回到本周"
+                                Margin="4,0,4,0"
+                                Padding="6,2"
+                                Content="回到本周"
+                                Visibility="Collapsed"
+                                Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                Background="{DynamicResource WidgetControlBrush}"
+                                BorderBrush="{DynamicResource WidgetControlBorderBrush}"
+                                FontSize="{StaticResource CardFont.Caption}"
+                                Click="WeekToday_Click"/>
+                        <Button x:Name="WeekNextButton"
+                                DockPanel.Dock="Right"
+                                AutomationProperties.Name="下一周"
+                                Width="28"
+                                Height="26"
+                                Padding="0"
+                                Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                Background="{DynamicResource WidgetControlBrush}"
+                                BorderBrush="{DynamicResource WidgetControlBorderBrush}"
+                                FontSize="{StaticResource CardFont.Body}"
+                                Content="→"
+                                ToolTip="下一周"
+                                Click="WeekNext_Click"/>
+                        <TextBlock x:Name="WeekRange"
+                                   TextAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   FontSize="{DynamicResource TodoFont.WeekRange}"
+                                   Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                    </DockPanel>
+
+                    <Grid Grid.Row="1" Margin="2,3,2,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="WeekdayHeader0" Text="周一" FontSize="{DynamicResource TodoFont.Weekday}" FontWeight="Bold" TextAlignment="Left" Margin="6,0,0,0"
+                                   Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                        <TextBlock x:Name="WeekdayHeader1" Grid.Column="1" Text="周二" FontSize="{DynamicResource TodoFont.Weekday}" FontWeight="Bold" TextAlignment="Left" Margin="6,0,0,0"
+                                   Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                        <TextBlock x:Name="WeekdayHeader2" Grid.Column="2" Text="周三" FontSize="{DynamicResource TodoFont.Weekday}" FontWeight="Bold" TextAlignment="Left" Margin="6,0,0,0"
+                                   Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                        <TextBlock x:Name="WeekdayHeader3" Grid.Column="3" Text="周四" FontSize="{DynamicResource TodoFont.Weekday}" FontWeight="Bold" TextAlignment="Left" Margin="6,0,0,0"
+                                   Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                        <TextBlock x:Name="WeekdayHeader4" Grid.Column="4" Text="周五" FontSize="{DynamicResource TodoFont.Weekday}" FontWeight="Bold" TextAlignment="Left" Margin="6,0,0,0"
+                                   Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                        <TextBlock x:Name="WeekdayHeader5" Grid.Column="5" Text="周六" FontSize="{DynamicResource TodoFont.Weekday}" TextAlignment="Left" Margin="6,0,0,0"
+                                   Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                        <TextBlock x:Name="WeekdayHeader6" Grid.Column="6" Text="周日" FontSize="{DynamicResource TodoFont.Weekday}" TextAlignment="Left" Margin="6,0,0,0"
+                                   Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                    </Grid>
+
+                    <!-- Month-aligned rows: the row count varies with month breaks, so
+                         the panel's row count follows the rendered list. -->
+                    <ItemsControl x:Name="WeekRows"
+                                  Grid.Row="2"
+                                  Margin="0,2,0,2"
+                                  ClipToBounds="True"
+                                  Focusable="False"
+                                  IsTabStop="False">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Rows="{Binding Count, FallbackValue=5}"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid ClipToBounds="True">
+                                    <ItemsControl ItemsSource="{Binding Days}" Focusable="False" IsTabStop="False">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <UniformGrid Rows="1"/>
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Margin="1,1,1,2"
+                                                            Padding="5,3,5,3"
+                                                            CornerRadius="{StaticResource CardRadius.Control}"
+                                                            Background="Transparent"
+                                                            Tag="Interactive"
+                                                            MouseLeftButtonDown="WeekCellSurface_Click"
+                                                            PreviewMouseLeftButtonDown="WeekCellSurface_Preview">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="BorderBrush" Value="Transparent"/>
+                                                                <Setter Property="BorderThickness" Value="1"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                                                        <Setter Property="BorderBrush" Value="{DynamicResource CardSelectionBorderBrush}"/>
+                                                                        <Setter Property="BorderThickness" Value="1.5"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsToday}" Value="True">
+                                                                        <Setter Property="BorderBrush" Value="{DynamicResource CardTodayBorderBrush}"/>
+                                                                        <Setter Property="BorderThickness" Value="1.5"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                        <Grid>
+                                                            <!-- Fill layer: every day reads as one card; weekdays carry
+                                                                 the schedule so they stay at full strength, weekends fade. -->
+                                                            <Border CornerRadius="{StaticResource CardRadius.Control}" IsHitTestVisible="False">
+                                                                <Border.Style>
+                                                                    <Style TargetType="Border">
+                                                                        <Setter Property="Background" Value="{DynamicResource WidgetSubtleControlBrush}"/>
+                                                                        <Setter Property="Opacity" Value="1"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding IsWeekend}" Value="True">
+                                                                                <Setter Property="Opacity" Value="0.4"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Border.Style>
+                                                            </Border>
+                                                            <Grid>
+                                                                <Grid.RowDefinitions>
+                                                                    <RowDefinition Height="Auto"/>
+                                                                    <RowDefinition Height="*"/>
+                                                                </Grid.RowDefinitions>
+                                                                <Grid Background="Transparent">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="*"/>
+                                                                        <ColumnDefinition Width="Auto"/>
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <StackPanel Orientation="Horizontal">
+                                                                        <TextBlock Text="{Binding DayNumber}"
+                                                                                   FontSize="{DynamicResource TodoFont.DayNumber}"
+                                                                                   FontWeight="Medium"
+                                                                                   FontFamily="pack://application:,,,/BingLan;component/Assets/Fonts/#Jost, Microsoft YaHei UI"
+                                                                                   VerticalAlignment="Top">
+                                                                            <TextBlock.Style>
+                                                                                <Style TargetType="TextBlock">
+                                                                                    <Setter Property="Foreground" Value="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                                                                                    <Style.Triggers>
+                                                                                        <DataTrigger Binding="{Binding IsWeekend}" Value="True">
+                                                                                            <Setter Property="Foreground" Value="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                                                                                        </DataTrigger>
+                                                                                    </Style.Triggers>
+                                                                                </Style>
+                                                                            </TextBlock.Style>
+                                                                        </TextBlock>
+                                                                        <TextBlock Text="{Binding LunarText}"
+                                                                                   FontSize="{DynamicResource TodoFont.Lunar}"
+                                                                                   Margin="4,0,0,1.5"
+                                                                                   VerticalAlignment="Bottom"
+                                                                                   Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                                                                    </StackPanel>
+                                                                    <!-- Overflow chip: entries that do not fit the cell; opens the day peek popup. -->
+                                                                    <Border Grid.Column="1"
+                                                                            VerticalAlignment="Top"
+                                                                            Padding="5,0"
+                                                                            CornerRadius="{StaticResource CardRadius.Control}"
+                                                                            Background="{DynamicResource WidgetItemSurfaceBrush}"
+                                                                            BorderBrush="{DynamicResource CardRimSubtleBorderBrush}"
+                                                                            BorderThickness="1"
+                                                                            Cursor="Hand"
+                                                                            Tag="Interactive"
+                                                                            ToolTip="查看当天全部待办"
+                                                                            MouseLeftButtonDown="WeekOverflow_Click">
+                                                                        <Border.Style>
+                                                                            <Style TargetType="Border">
+                                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                                                <Style.Triggers>
+                                                                                    <DataTrigger Binding="{Binding HasOverflow}" Value="True">
+                                                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                                                    </DataTrigger>
+                                                                                </Style.Triggers>
+                                                                            </Style>
+                                                                        </Border.Style>
+                                                                        <TextBlock FontSize="{DynamicResource TodoFont.Overflow}" Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
+                                                                            <Run Text="+"/><Run Text="{Binding OverflowCount, Mode=OneWay}"/>
+                                                                        </TextBlock>
+                                                                    </Border>
+                                                                </Grid>
+                                                                <!-- Per-cell scroll: wheel over the cell rolls the day's
+                                                                     entries without opening the day editor. -->
+                                                                <!-- Focusable=False：ScrollViewer 默认把鼠标按下标记为已处理以抢焦点，
+                                                                     这会吞掉格身全部点击（并画出虚线焦点框）；点击分派改由
+                                                                     WeekCellSurface_Preview 在其上以 handledEventsToo 挂载。 -->
+                                                                <ScrollViewer Grid.Row="1"
+                                                                              Focusable="False"
+                                                                              Margin="0,2,0,0"
+                                                                              VerticalScrollBarVisibility="Hidden"
+                                                                              HorizontalScrollBarVisibility="Disabled"
+                                                                              ScrollChanged="WeekCellScroll_Changed">
+                                                                    <ItemsControl ItemsSource="{Binding PreviewItems}"
+                                                                                  ItemTemplate="{StaticResource WeekItemRowTemplate}"
+                                                                                  Focusable="False"
+                                                                                  IsTabStop="False"/>
+                                                                </ScrollViewer>
+                                                            </Grid>
+                                                        </Grid>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                    <!-- Day peek popup: the full day list, opened from a cell's overflow chip.
+                         No background: a click beside the panel reaches the cell under it,
+                         and OnPreviewMouseLeftButtonDown closes the popup first. -->
+                    <Canvas x:Name="WeekPeekOverlay"
+                            Grid.Row="0" Grid.RowSpan="3"
+                            Visibility="Collapsed"
+                            MouseLeave="WeekPeekOverlay_MouseLeave"
+                            PreviewMouseWheel="WeekPeekOverlay_PreviewMouseWheel">
+                        <Border x:Name="WeekPeekPanel"
+                                SizeChanged="DayPeek_SizeChanged"
+                                Width="320"
+                                CornerRadius="{StaticResource CardRadius.Item}"
+                                Background="{DynamicResource CardPopupSurfaceBrush}"
+                                BorderBrush="{DynamicResource CardPopupBorderBrush}"
+                                BorderThickness="1"
+                                Effect="{StaticResource CardPopupDropShadow}"
+                                MouseLeftButtonDown="WeekPeekPanel_Click">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Border Padding="{StaticResource CardSpace.BodyPadding}"
+                                        CornerRadius="{StaticResource CardRadius.PeekHeader}"
+                                        Background="{DynamicResource CardPopupHeaderBrush}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="WeekPeekPrevDay"
+                                                    AutomationProperties.Name="前一天"
+                                                    Width="22"
+                                                    Height="22"
+                                                    Padding="0"
+                                                    Background="Transparent"
+                                                    BorderThickness="0"
+                                                    FontSize="{StaticResource CardFont.Caption}"
+                                                    Content="◀"
+                                                    Foreground="{DynamicResource CardPopupHeaderTextBrush}"
+                                                    Click="WeekPeekPrevDay_Click"/>
+                                            <TextBlock x:Name="WeekPeekTitle"
+                                                       Margin="6,0"
+                                                       VerticalAlignment="Center"
+                                                       FontSize="{DynamicResource TodoFont.PeekTitle}"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource CardPopupHeaderTextBrush}"/>
+                                            <Button x:Name="WeekPeekNextDay"
+                                                    AutomationProperties.Name="后一天"
+                                                    Width="22"
+                                                    Height="22"
+                                                    Padding="0"
+                                                    Background="Transparent"
+                                                    BorderThickness="0"
+                                                    FontSize="{StaticResource CardFont.Caption}"
+                                                    Content="▶"
+                                                    Foreground="{DynamicResource CardPopupHeaderTextBrush}"
+                                                    Click="WeekPeekNextDay_Click"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1"
+                                                AutomationProperties.Name="关闭当日浮层"
+                                                Width="24"
+                                                Height="24"
+                                                Padding="0"
+                                                VerticalAlignment="Center"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                FontSize="{StaticResource CardFont.Meta}"
+                                                Content="✕"
+                                                Foreground="{DynamicResource CardPopupHeaderTextBrush}"
+                                                Click="WeekPeekClose_Click"/>
+                                    </Grid>
+                                </Border>
+                                <ScrollViewer x:Name="WeekPeekListScroller"
+                                              Grid.Row="1"
+                                              MaxHeight="264"
+                                              Margin="8,6,8,0"
+                                              VerticalScrollBarVisibility="Auto">
+                                    <ItemsControl x:Name="WeekPeekList"
+                                                  Margin="0,0,2,0"
+                                                  ItemTemplate="{StaticResource DayPeekItemTemplate}"
+                                                  Focusable="False"
+                                                  IsTabStop="False"/>
+                                </ScrollViewer>
+                                <Border Grid.Row="2"
+                                        Margin="8,6,8,8"
+                                        Padding="6,4"
+                                        CornerRadius="{StaticResource CardRadius.Control}"
+                                        Background="{DynamicResource CardPopupInputBrush}"
+                                        BorderBrush="{DynamicResource CardPopupInputBorderBrush}"
+                                        BorderThickness="1">
+                                    <TextBox x:Name="WeekPeekInput"
+                                             AutomationProperties.Name="添加当日待办"
+                                             FontFamily="{DynamicResource TodoContentFont}"
+                                             FontSize="{DynamicResource TodoFont.PeekItem}"
+                                             MinHeight="18"
+                                             Padding="2,0"
+                                             BorderThickness="0"
+                                             Background="Transparent"
+                                             CaretBrush="{DynamicResource CardMarkerAccentBrush}"
+                                             TextWrapping="NoWrap"
+                                             AcceptsReturn="False"
+                                             KeyDown="WeekPeekInput_KeyDown">
+                                        <TextBox.Style>
+                                            <Style TargetType="TextBox">
+                                                <Setter Property="Foreground" Value="{DynamicResource CardPopupTextBrush}"/>
+                                            </Style>
+                                        </TextBox.Style>
+                                    </TextBox>
+                                </Border>
+                            </Grid>
+                        </Border>
+                                        <!-- Move toast: transient feedback with undo. -->
+                    <Border x:Name="MoveToast"
+                            Grid.Row="0" Grid.RowSpan="3"
+                            Margin="0,40,0,0"
+                            Padding="10,6"
+                            CornerRadius="{StaticResource CardRadius.Control}"
+                            Background="{DynamicResource CardToastSurfaceBrush}"
+                            BorderBrush="{DynamicResource CardPopupHeaderBrush}"
+                            BorderThickness="1"
+                            VerticalAlignment="Top"
+                            HorizontalAlignment="Center"
+                            Visibility="Collapsed">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="MoveToastText"
+                                       VerticalAlignment="Center"
+                                       FontSize="{DynamicResource TodoFont.Status}"
+                                       Foreground="{DynamicResource CardPopupHeaderTextBrush}"
+                                       TextWrapping="Wrap"/>
+                            <Button Grid.Column="1"
+                                    AutomationProperties.Name="撤销移动"
+                                    Margin="10,0,0,0"
+                                    Padding="6,2"
+                                    Content="撤销"
+                                    FontSize="{StaticResource CardFont.Caption}"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Foreground="{DynamicResource CardPopupHeaderTextBrush}"
+                                    Click="ToastUndo_Click"/>
+                        </Grid>
+                    </Border>
+                </Canvas>
+                    </Grid>
+                    <StackPanel x:Name="TodoEmptyState"
+                                Margin="{StaticResource CardSpace.EmptyMargin}"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                IsHitTestVisible="False"
+                                Visibility="Collapsed">
+                        <TextBlock x:Name="TodoEmptyTitleText"
+                                   FontSize="{DynamicResource TodoFont.EmptyTitle}"
+                                   FontWeight="SemiBold"
+                                   Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                   Text="还没有待办事项"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"/>
+                        <TextBlock x:Name="TodoEmptyGuideText"
+                                   Margin="{StaticResource CardSpace.TightGap}"
+                                   FontSize="{DynamicResource TodoFont.CardMeta}"
+                                   Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                   Text="点击右上角 + 添加第一条待办"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <Canvas x:Name="TodoMotionOverlay"
+                            ClipToBounds="True"
+                            IsHitTestVisible="False"/>
+                </Grid>
+
+                <Border x:Name="TodoFooterBorder" Height="44" Padding="17,0,17,7">
+                    <Grid>
+                <TextBlock x:Name="SummaryText"
+                           AutomationProperties.LiveSetting="Polite"
+                           VerticalAlignment="Center"
+                           Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                           FontSize="{DynamicResource TodoFont.Status}"/>
+                <!-- The two footer buttons appear only under the mouse or with keyboard focus. -->
+                <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+                    <StackPanel.Style>
+                        <Style TargetType="StackPanel">
+                            <Setter Property="Opacity" Value="0"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType={x:Type Window}}}" Value="True">
+                                    <Setter Property="Opacity" Value="1"/>
+                                </DataTrigger>
+                                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                    <Setter Property="Opacity" Value="1"/>
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </StackPanel.Style>
+                    <Button x:Name="ClearCompletedButton"
+                            AutomationProperties.Name="清理已完成的待办"
+                            Margin="0,0,6,0"
+                            Padding="{StaticResource CardSpace.CompactPadding}"
+                            Content="清理已完成"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            Background="{DynamicResource WidgetControlBrush}"
+                            BorderBrush="{DynamicResource WidgetControlBorderBrush}"
+                            FontSize="{StaticResource CardFont.Caption}"
+                            Click="ClearCompleted_Click"/>
+                    <Button x:Name="CompletedVisibilityButton"
+                            AutomationProperties.Name="切换已完成待办的显示状态"
+                            Padding="{StaticResource CardSpace.CompactPadding}"
+                            Content="隐藏已完成"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            Background="{DynamicResource WidgetControlBrush}"
+                            BorderBrush="{DynamicResource WidgetControlBorderBrush}"
+                            FontSize="{StaticResource CardFont.Caption}"
+                            Click="ToggleCompletedVisibility_Click"/>
+                    </StackPanel>
+                    </Grid>
+                </Border>
+            </local:CompactFooterPanel>
+        </Grid>
+        <Border x:Name="Surface"
+                Background="Transparent"
+                BorderBrush="{Binding WidgetBorderBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                BorderThickness="{Binding WidgetBorderThickness, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                CornerRadius="{Binding SurfaceCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                IsHitTestVisible="False"/>
+    </Grid>
+</local:WidgetWindowBase>
