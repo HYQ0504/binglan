@@ -140,6 +140,9 @@ public sealed class TopBarState
     public const double DefaultHeightDip = 32d;
     public const double MinimumHeightDip = 24d;
     public const double MaximumHeightDip = 48d;
+    // 性能模块固定宽度的取值区间（DIP）：下限保证还能看到 "CPU 100%"，上限防止把顶栏撑满。
+    public const double MinimumPerformanceWidthDip = 48d;
+    public const double MaximumPerformanceWidthDip = 420d;
     public const int MaximumAttentionApps = 3;
     public const string DefaultSurfaceColor = "#1E1F24";
     public const double DefaultSurfaceOpacity = 0.82d;
@@ -242,6 +245,12 @@ public sealed class TopBarState
     /// <summary>Performance readout style; null preserves legacy Full (CPU + RAM + up/down).</summary>
     public TopBarPerformanceStyle? PerformanceStyle { get; set; }
 
+    /// <summary>
+    /// 性能模块读数占用的固定宽度（DIP）。网速/占用率位数变多时读数会变宽，顶栏随之左右晃动；
+    /// 设定后读数不再随内容伸缩。null 表示沿用按内容自适应的原行为。
+    /// </summary>
+    public double? PerformanceModuleWidth { get; set; }
+
     /// <summary>Clock readout style; null preserves legacy Full (follows desktop time/date/lunar settings).</summary>
     public TopBarClockStyle? ClockStyle { get; set; }
 
@@ -327,6 +336,44 @@ public static class TopBarRules
         return state.PerformanceStyle is { } style && Enum.IsDefined(style)
             ? style
             : TopBarPerformanceStyle.Full;
+    }
+
+    /// <summary>
+    /// The performance readout's pinned width, or null when it still sizes itself to its
+    /// current values. Out-of-range or non-finite stored values are treated as unset.
+    /// </summary>
+    public static double? EffectivePerformanceWidth(TopBarState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        return state.PerformanceModuleWidth is { } width && !double.IsNaN(width) && !double.IsInfinity(width)
+            ? Math.Clamp(width, TopBarState.MinimumPerformanceWidthDip, TopBarState.MaximumPerformanceWidthDip)
+            : null;
+    }
+
+    /// <summary>Pins or releases the performance readout width; null restores auto-sizing.</summary>
+    public static bool SetPerformanceWidth(TopBarState state, double? width)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        if (width is not { } value || double.IsNaN(value) || double.IsInfinity(value))
+        {
+            if (state.PerformanceModuleWidth is null)
+            {
+                return false;
+            }
+
+            state.PerformanceModuleWidth = null;
+            return true;
+        }
+
+        var clamped = Math.Round(
+            Math.Clamp(value, TopBarState.MinimumPerformanceWidthDip, TopBarState.MaximumPerformanceWidthDip), 1);
+        if (state.PerformanceModuleWidth is { } current && Math.Abs(current - clamped) < 0.05d)
+        {
+            return false;
+        }
+
+        state.PerformanceModuleWidth = clamped;
+        return true;
     }
 
     public static TopBarClockStyle EffectiveClockStyle(TopBarState state)
@@ -882,6 +929,16 @@ public static class TopBarRules
         if (state.PerformanceStyle is { } perfStyle && !Enum.IsDefined(perfStyle))
         {
             state.PerformanceStyle = null;
+        }
+        // A hand-edited width must not stretch the bar across the screen or collapse to nothing.
+        if (state.PerformanceModuleWidth is { } performanceWidth)
+        {
+            state.PerformanceModuleWidth = double.IsNaN(performanceWidth) || double.IsInfinity(performanceWidth)
+                ? null
+                : Math.Clamp(
+                    performanceWidth,
+                    TopBarState.MinimumPerformanceWidthDip,
+                    TopBarState.MaximumPerformanceWidthDip);
         }
         if (state.ClockStyle is { } clockStyle && !Enum.IsDefined(clockStyle))
         {
