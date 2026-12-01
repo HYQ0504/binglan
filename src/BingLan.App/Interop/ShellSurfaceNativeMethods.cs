@@ -24,6 +24,9 @@ internal static class ShellSurfaceNativeMethods
     private const int TokenElevationClass = 20;
     private const int ErrorAccessDenied = 5;
     private const string QuickSettingsClass = "ControlCenterWindow";
+    private const uint ChildSkipInvisible = 0x0001;
+    private const uint ChildSkipDisabled = 0x0002;
+    private const uint ChildSkipTransparent = 0x0004;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Input
@@ -68,6 +71,10 @@ internal static class ShellSurfaceNativeMethods
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int key);
+
+    [DllImport("user32.dll")]
+    private static extern nint ChildWindowFromPointEx(
+        nint parent, DockNativeMethods.NativePoint point, uint flags);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -138,6 +145,26 @@ internal static class ShellSurfaceNativeMethods
         || (GetAsyncKeyState(VkMButton) & 0x8000) != 0;
 
     internal static bool IsLeftMouseButtonPressed() => (GetAsyncKeyState(VkLButton) & 0x8000) != 0;
+
+    /// <summary>Left or right button held: Explorer can start a file drag with either.</summary>
+    internal static bool IsDragButtonPressed() =>
+        (GetAsyncKeyState(VkLButton) & 0x8000) != 0 || (GetAsyncKeyState(VkRButton) & 0x8000) != 0;
+
+    /// <summary>
+    /// Child of <paramref name="window"/> sitting under the point, ignoring hidden and disabled
+    /// children. Unlike <c>WindowFromPoint</c> it stays inside that window, so a floating overlay
+    /// above it cannot hide the content the user is actually pressing.
+    /// </summary>
+    internal static nint ChildAtPoint(nint window, DockNativeMethods.NativePoint point)
+    {
+        if (window == 0)
+        {
+            return 0;
+        }
+
+        var child = ChildWindowFromPointEx(window, point, ChildSkipInvisible | ChildSkipDisabled | ChildSkipTransparent);
+        return child != 0 ? child : window;
+    }
 
     internal static bool IsSystemMenuForeground() =>
         TryGetForegroundSystemMenu(out var kind, out _) && kind != BingLan.Core.Dock.SystemSurfaceKind.None;
