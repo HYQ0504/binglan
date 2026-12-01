@@ -251,6 +251,8 @@ public sealed partial class TopBarWindow : Window
     private bool _performanceResizeMoved;
     private Point _performanceResizeOrigin;
     private double _performanceResizeStartWidth;
+    // 右侧分组里模块靠右对齐，变宽是从右往左长，拖动方向要取反。
+    private bool _performanceGrowsLeft;
     // 拖动调宽后紧跟的那次 Click 要吞掉，否则松手会把任务管理器打开。
     private DateTime _performanceClickSuppressUntil;
     private TopBarAppBarController? _appBar;
@@ -1292,6 +1294,9 @@ public sealed partial class TopBarWindow : Window
             if (TopBarRules.EffectivePerformanceWidth(_state) is { } pinnedWidth)
             {
                 // 用户钉住宽度后，读数不再随位数伸缩：网速从 9.9 涨到 1024.9 时顶栏也不动。
+                // MaxWidth 必须跟着放宽，否则会被上面的样式上限（Compact 200 / Full 360）掐回去，
+                // 拖动就变成"只能停在 200"。
+                text.MaxWidth = pinnedWidth;
                 text.Width = pinnedWidth;
                 text.TextAlignment = TextAlignment.Left;
                 _performanceReservedTextWidth = pinnedWidth;
@@ -1377,13 +1382,38 @@ public sealed partial class TopBarWindow : Window
         panel.Children.Add(button);
     }
 
-    /// <summary>True while the pointer sits on the performance module's right-edge grip.</summary>
-    private static bool IsOnPerformanceResizeEdge(Button button, Point position) =>
+    /// <summary>
+    /// True when the pointer is on the performance module's resize grip. The grip sits on the
+    /// edge that actually moves: the right bar group is right-aligned, so widening it grows
+    /// leftwards and the grab handle belongs on the left edge.
+    /// </summary>
+    /// <summary>
+    /// 按步长微调固定宽度：拖拽不好停在某个值时，用菜单一下一下加/减更稳。
+    /// 还没钉住时先钉在当前宽度，再在此基础上调整。
+    /// </summary>
+    private void AdjustPerformanceWidth(double delta)
+    {
+        var current = TopBarRules.EffectivePerformanceWidth(_state)
+            ?? ModuleText(TopBarModuleKind.Performance)?.ActualWidth
+            ?? 0d;
+        if (current <= 0d)
+        {
+            return;
+        }
+
+        if (TopBarRules.SetPerformanceWidth(_state, current + delta))
+        {
+            ApplyTopBarQuickEdit();
+        }
+    }
+
+    private static bool IsOnPerformanceResizeEdge(Button button, Point position, bool gripOnLeftEdge) =>
         button.ActualWidth > 0d
-        && position.X >= button.ActualWidth - PerformanceResizeEdgeDip
-        && position.X <= button.ActualWidth
         && position.Y >= 0d
-        && position.Y <= button.ActualHeight;
+        && position.Y <= button.ActualHeight
+        && (gripOnLeftEdge
+            ? position.X >= 0d && position.X <= PerformanceResizeEdgeDip
+            : position.X >= button.ActualWidth - PerformanceResizeEdgeDip && position.X <= button.ActualWidth);
 
     /// <summary>
     /// 把性能读数钉成指定宽度。网速从 9.9 MB/s 涨到 1024.9 MB/s 时位数变多，
@@ -1396,6 +1426,7 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
+        text.MaxWidth = width;
         text.Width = width;
         text.TextAlignment = TextAlignment.Left;
         _performanceReservedTextWidth = width;
@@ -1409,11 +1440,13 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
-        var position = e.GetPosition(button);
         if (_performanceResizing)
         {
+            // 位移一律按窗口坐标算：模块自己变宽会移动它的左边缘，用按钮内坐标会把这段
+            // 位移再计一次，拖一下就冲到上下限。
+            var delta = e.GetPosition(this).X - _performanceResizeOrigin.X;
             var target = Math.Clamp(
-                _performanceResizeStartWidth + (position.X - _performanceResizeOrigin.X),
+                _performanceResizeStartWidth + (_performanceGrowsLeft ? -delta : delta),
                 TopBarState.MinimumPerformanceWidthDip,
                 TopBarState.MaximumPerformanceWidthDip);
             if (Math.Abs(target - _performanceResizeStartWidth) >= 2d)
@@ -1426,12 +1459,23 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
-        button.Cursor = IsOnPerformanceResizeEdge(button, position) ? Cursors.SizeWE : Cursors.Arrow;
+        button.Cursor = IsOnPerformanceResizeEdge(
+            button,
+            e.GetPosition(button),
+            ReferenceEquals(button.Parent, RightModules))
+            ? Cursors.SizeWE
+            : Cursors.Arrow;
     }
 
     private void PerformanceModule_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (sender is not Button button || !IsOnPerformanceResizeEdge(button, e.GetPosition(button)))
+        if (sender is not Button button)
+        {
+            return;
+        }
+
+        _performanceGrowsLeft = ReferenceEquals(button.Parent, RightModules);
+        if (!IsOnPerformanceResizeEdge(button, e.GetPosition(button), _performanceGrowsLeft))
         {
             return;
         }
@@ -1443,7 +1487,7 @@ public sealed partial class TopBarWindow : Window
 
         _performanceResizing = true;
         _performanceResizeMoved = false;
-        _performanceResizeOrigin = e.GetPosition(button);
+        _performanceResizeOrigin = e.GetPosition(this);
         // 未钉住时从当前实际宽度起拖，第一下拖动顺带完成「固定」。
         _performanceResizeStartWidth = text.ActualWidth > 0d ? text.ActualWidth : _performanceReservedTextWidth;
         button.CaptureMouse();
@@ -5202,7 +5246,7 @@ public sealed partial class TopBarWindow : Window
                 });
                 var pinnedWidth = TopBarRules.EffectivePerformanceWidth(_state);
                 menu.AddItem(
-                    pinnedWidth is null ? "性能：固定当前宽度（右边缘可拖动调整）" : "性能：恢复自动宽度",
+                    pinnedWidth is null ? "性能：固定当前宽度（拖动边缘可调）" : "性能：恢复自动宽度",
                     () =>
                     {
                         if (TopBarRules.EffectivePerformanceWidth(_state) is null)
@@ -5220,6 +5264,8 @@ public sealed partial class TopBarWindow : Window
 
                         ApplyTopBarQuickEdit();
                     });
+                menu.AddItem("性能：加宽一点", () => AdjustPerformanceWidth(20d));
+                menu.AddItem("性能：收窄一点", () => AdjustPerformanceWidth(-20d));
                 break;
             case TopBarModuleKind.Clock:
                 var clockStyle = TopBarRules.EffectiveClockStyle(_state);

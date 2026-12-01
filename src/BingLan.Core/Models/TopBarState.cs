@@ -693,7 +693,9 @@ public static class TopBarRules
     public static string LayoutSignature(TopBarState state)
     {
         ArgumentNullException.ThrowIfNull(state);
-        return $"{OrderSignature(state)}|{EffectiveSearchPlacement(state)}|{EffectivePerformanceStyle(state)}|{EffectiveClockStyle(state)}|{EffectiveAttentionStyle(state)}|{EffectiveTrayIconOnly(state)}";
+        // 性能模块的固定宽度也参与签名：改宽度必须重建顶栏，否则只有状态变了、画面不动。
+        var perfWidth = EffectivePerformanceWidth(state)?.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) ?? "auto";
+        return $"{OrderSignature(state)}|{EffectiveSearchPlacement(state)}|{EffectivePerformanceStyle(state)}|{EffectiveClockStyle(state)}|{EffectiveAttentionStyle(state)}|{EffectiveTrayIconOnly(state)}|pw={perfWidth}";
     }
 
     private static bool ShouldPreserveSearchInStoredOrder(TopBarState state) =>
