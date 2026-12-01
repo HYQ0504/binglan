@@ -137,6 +137,8 @@ internal static class ShellSurfaceNativeMethods
         || (GetAsyncKeyState(VkRButton) & 0x8000) != 0
         || (GetAsyncKeyState(VkMButton) & 0x8000) != 0;
 
+    internal static bool IsLeftMouseButtonPressed() => (GetAsyncKeyState(VkLButton) & 0x8000) != 0;
+
     internal static bool IsSystemMenuForeground() =>
         TryGetForegroundSystemMenu(out var kind, out _) && kind != BingLan.Core.Dock.SystemSurfaceKind.None;
 

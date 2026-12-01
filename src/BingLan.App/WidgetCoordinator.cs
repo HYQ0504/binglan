@@ -83,6 +83,7 @@ public sealed partial class WidgetCoordinator : IDisposable
     private bool _isHandlingDesktopDoubleClick;
     private readonly GlobalHotkeyHost _hotkeys;
     private readonly DesktopPeekController _peek;
+    private readonly FileBoxDragRaiseWatcher _dragRaise;
     private readonly FileBoxEdgeDockController _edgeDock;
     private readonly FileMappingWatchService _mappingWatcher;
     private readonly List<WidgetWindowBase> _windowsHiddenFromTray = [];
@@ -147,6 +148,12 @@ public sealed partial class WidgetCoordinator : IDisposable
         _hotkeys = new GlobalHotkeyHost();
         _hotkeys.HotkeyPressed += OnGlobalHotkeyPressed;
         _peek = new DesktopPeekController(ReturnPeekedFileBoxes, ReturnSingleFileBoxToDesktop);
+        _dragRaise = new FileBoxDragRaiseWatcher(
+            () => _windows.OfType<FileBoxWindow>().ToList(),
+            _peek.RaiseSingleBoxTemporarily,
+            _peek.ReturnSingleBox,
+            () => _peek.IsActive || _gameModeActive || _isExiting || _exitRequested);
+        _dragRaise.Start();
         _edgeDock = new FileBoxEdgeDockController(_peek, _windows, ScheduleSave, GetFileBoxOwnerDeviceName);
         // Only the installed app checks on its own; test and interactive runs keep quiet.
         _updater = new AppUpdater(_state.Updates, AppVersion, ScheduleSave, ExitAsync, canAutoCheck: dataDirectory is null);
@@ -1249,6 +1256,7 @@ public sealed partial class WidgetCoordinator : IDisposable
         _saveTimer.Stop();
         _displayLayoutDebounceTimer?.Stop();
         _peek.Dispose();
+        _dragRaise.Dispose();
         _fullScreenWatcher.Changed -= OnFullScreenWatcherChanged;
         _fullScreenWatcher.Dispose();
         _desktopSurfaceWatcher.Dispose();
