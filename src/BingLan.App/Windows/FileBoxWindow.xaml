@@ -198,15 +198,6 @@
             </Button>
         </DataTemplate>
 
-        <!-- 磁贴容器样式：选中项所在的容器提到最上层，长名字才能压在下一行图标之上。 -->
-        <Style x:Key="FileTileContainerStyle" TargetType="ContentPresenter">
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                    <Setter Property="Panel.ZIndex" Value="20"/>
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
-
         <!-- 图标视图：大图标在上、名称在下，按宽度折行。 -->
         <DataTemplate x:Key="FileTileTemplate">
             <Button x:Name="TileButton"
@@ -322,9 +313,6 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsSelected}" Value="True">
                     <Setter TargetName="SelectionHighlight" Property="Visibility" Value="Visible"/>
-                    <!-- 选中后名字要压到下面一行的图标之上，所以把整块磁贴提到最上层绘制。 -->
-                    <Setter TargetName="TileButton" Property="Panel.ZIndex" Value="20"/>
-                    <Setter TargetName="TileName" Property="ShowFullText" Value="True"/>
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
