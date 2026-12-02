@@ -2363,11 +2363,11 @@ public sealed partial class TopBarWindow : Window
 
         panel.Children.Add(CreatePowerActionRow(
             "\uE777", "重启", "重启电脑（会先请应用保存）", highContrast, flyoutPalette, inkBrush, mutedOpacity,
-            () => ConfirmAndRunPowerAction("确定要重启电脑吗？", "重启", () => _environment.RestartSystemAsync())));
+            () => _ = RunPowerActionAsync(() => _environment.RestartSystemAsync(), "重启")));
 
         panel.Children.Add(CreatePowerActionRow(
             "\uE7E8", "关机", "关闭电脑（会先请应用保存）", highContrast, flyoutPalette, inkBrush, mutedOpacity,
-            () => ConfirmAndRunPowerAction("确定要关闭电脑吗？", "关机", () => _environment.ShutdownSystemAsync())));
+            () => _ = RunPowerActionAsync(() => _environment.ShutdownSystemAsync(), "关机")));
 
         panel.Children.Add(new Border
         {
@@ -2424,21 +2424,6 @@ public sealed partial class TopBarWindow : Window
         SetModuleGlassToolTip(button, description);
         button.Click += (_, _) => onClick();
         return button;
-    }
-
-    private void ConfirmAndRunPowerAction(string question, string actionName, Func<Task<bool>> action)
-    {
-        var owner = Window.GetWindow(this);
-        var answer = owner is null
-            ? MessageBox.Show(question, "冰蓝桌面", MessageBoxButton.OKCancel, MessageBoxImage.Question)
-            : MessageBox.Show(owner, question, "冰蓝桌面", MessageBoxButton.OKCancel, MessageBoxImage.Question);
-        if (answer != MessageBoxResult.OK)
-        {
-            return;
-        }
-
-        ClosePowerFlyout();
-        _ = RunPowerActionAsync(action, actionName);
     }
 
     private async Task RunPowerActionAsync(Func<Task<bool>> action, string actionName)
