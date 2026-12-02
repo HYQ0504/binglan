@@ -38,6 +38,16 @@ namespace BingLan.App.Windows;
 /// What the top bar needs from the rest of the app. The window stays a dumb surface:
 /// every fact and action comes from here, so tests can fake all of it.
 /// </summary>
+internal enum NativeTrayOverflowOpenResult
+{
+    Opened,
+    Closed,
+    Busy,
+    FallbackToPanel,
+    FallbackWithoutHiddenSync,
+    Failed
+}
+
 internal interface ITopBarEnvironment
 {
     bool Use24HourClock { get; }
@@ -107,6 +117,8 @@ internal interface ITopBarEnvironment
 
     Task<bool> SetDefaultOutputDeviceAsync(string deviceId) => Task.FromResult(false);
 
+    Task<bool> SetDefaultInputDeviceAsync(string deviceId) => Task.FromResult(false);
+
     Task<bool> SetAudioSessionVolumeAsync(string? deviceId, uint processId, int percent) => Task.FromResult(false);
 
     Task<bool> SetAudioSessionMuteAsync(string? deviceId, uint processId, bool muted) => Task.FromResult(false);
@@ -137,6 +149,15 @@ internal interface ITopBarEnvironment
         Task.FromResult<(Tray.TrayPanelEntry[]?, bool)>((null, false));
 
     void OpenTrayOverflow();
+
+    Task<NativeTrayOverflowOpenResult> OpenAnchoredTrayOverflowAsync(Taskbar.TrayOverflowAnchor anchor) =>
+        Task.FromResult(NativeTrayOverflowOpenResult.FallbackToPanel);
+
+    Task<bool> CloseNativeTrayOverflowIfOpenAsync() => Task.FromResult(false);
+
+    bool IsTaskbarFullHideActive => false;
+
+    void RevealNativeTaskbarTemporarily(nint monitorHandle) { }
 
     void CloseTrayOverflow();
 
@@ -1573,7 +1594,7 @@ public sealed partial class TopBarWindow : Window
             AllowsTransparency = true,
             Child = card
         };
-        PopupGlassBackdrop? glass = look.AllowBackdropBlur ? new PopupGlassBackdrop(flyout, card, look) : null;
+        PopupGlassBackdrop? glass = look.AllowBackdropBlur ? new PopupGlassBackdrop(flyout, card, ToBackdropSpec(look)) : null;
         flyout.Closed += (_, _) =>
         {
             glass?.Dispose();
@@ -2271,7 +2292,7 @@ public sealed partial class TopBarWindow : Window
             AllowsTransparency = true,
             Child = card
         };
-        PopupGlassBackdrop? glass = look.AllowBackdropBlur ? new PopupGlassBackdrop(flyout, card, look) : null;
+        PopupGlassBackdrop? glass = look.AllowBackdropBlur ? new PopupGlassBackdrop(flyout, card, ToBackdropSpec(look)) : null;
         flyout.Closed += (_, _) =>
         {
             glass?.Dispose();
@@ -2552,7 +2573,7 @@ public sealed partial class TopBarWindow : Window
             AllowsTransparency = true,
             Child = card
         };
-        PopupGlassBackdrop? glass = look.AllowBackdropBlur ? new PopupGlassBackdrop(flyout, card, look) : null;
+        PopupGlassBackdrop? glass = look.AllowBackdropBlur ? new PopupGlassBackdrop(flyout, card, ToBackdropSpec(look)) : null;
         flyout.Closed += (_, _) =>
         {
             glass?.Dispose();
@@ -4212,7 +4233,7 @@ public sealed partial class TopBarWindow : Window
             ? palette.UseDarkInk
             : null;
         ModuleHeader.Effect = CenterHost.Effect = !highContrast && _lastAdaptiveDarkInk is { } usesDarkInk
-            ? usesDarkInk ? DarkInkShadow : LightInkShadow
+            ? PopupGlassBackdrop.InkShadow(usesDarkInk)
             : null;
 
         if (highContrast)
@@ -4781,9 +4802,12 @@ public sealed partial class TopBarWindow : Window
             existing.IsOpen = false;
         }
         CloseTrayPanel();
-        var highContrast = AccessibilityThemeManager.IsHighContrastEnabled || SystemParameters.HighContrast;
-        var darkSurface = !ResolveSystemFlyoutLook(highContrast).Palette.UseDarkInk;
-        var menu = new NonActivatingPopupMenu(Surface, PlacementMode.Mouse, darkSurface);
+        var popupPalette = ResolveTopBarPopupPalette();
+        var menu = new NonActivatingPopupMenu(
+            Surface,
+            PlacementMode.Mouse,
+            darkSurface: !popupPalette.UseDarkInk,
+            palette: popupPalette);
         if (!IsCapsule && hitModule is { } kind)
         {
             AddModuleQuickActions(menu, kind);
@@ -4906,6 +4930,22 @@ public sealed partial class TopBarWindow : Window
                     _state.TrayIconOnly = !trayIconOnly;
                     ApplyTopBarQuickEdit();
                 });
+                if (CanShowTrayPanel)
+                {
+                    menu.AddItem("打开冰蓝托盘面板", () =>
+                    {
+                        if (_modules.TryGetValue(TopBarModuleKind.TrayOverflow, out var trayElement)
+                            && trayElement is Button trayAnchor)
+                        {
+                            OpenTrayPanel(trayAnchor, loadHiddenIcons: true);
+                        }
+                    });
+                }
+                menu.AddItem("打开任务栏托盘设置…", () => _environment.OpenSystemSettings("ms-settings:taskbar"));
+                if (_environment.IsTaskbarFullHideActive)
+                {
+                    menu.AddItem("临时显示原生任务栏", () => _environment.RevealNativeTaskbarTemporarily(ActiveMonitorHandle));
+                }
                 break;
             case TopBarModuleKind.Search:
                 var sideIcon = TopBarRules.EffectiveSearchPlacement(_state) == TopBarSearchPlacement.SideIcon;

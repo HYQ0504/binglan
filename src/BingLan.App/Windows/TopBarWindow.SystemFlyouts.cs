@@ -29,6 +29,7 @@ public partial class TopBarWindow
 {
     private const string GlyphSpeaker = "\uE767";
     private const string GlyphHeadphone = "\uE7F6";
+    private const string GlyphMicrophone = "\uE720";
     private const string GlyphBrightness = "\uE706";
     private const string GlyphLock = "\uE72E";
     private const string GlyphRefresh = "\uE72C";
@@ -41,6 +42,7 @@ public partial class TopBarWindow
     private int _customShutdownMinutes = ScheduledShutdownRules.DefaultCustomMinutes;
     private Popup? _networkFlyout;
     private int _volumeFlyoutGeneration;
+    private int _volumeFlyoutSnapshotVersion;
     private int _batteryFlyoutGeneration;
     private int _networkFlyoutGeneration;
     private int _networkActionGeneration;
@@ -252,23 +254,6 @@ public partial class TopBarWindow
             UseTextShadow: !highContrast && unified.UseTextShadow);
     }
 
-    private static readonly DropShadowEffect DarkInkShadow = CreateInkShadow(Colors.White);
-    private static readonly DropShadowEffect LightInkShadow = CreateInkShadow(Colors.Black);
-
-    private static DropShadowEffect CreateInkShadow(Color color)
-    {
-        var shadow = new DropShadowEffect
-        {
-            Color = color,
-            Opacity = 0.65d,
-            BlurRadius = 8d,
-            ShadowDepth = 1d,
-            Direction = 270d
-        };
-        shadow.Freeze();
-        return shadow;
-    }
-
     private sealed class FlyoutCard : Border
     {
         private readonly DropShadowEffect? _contentShadow;
@@ -277,7 +262,7 @@ public partial class TopBarWindow
         {
             if (look.UseTextShadow)
             {
-                _contentShadow = look.Palette.UseDarkInk ? DarkInkShadow : LightInkShadow;
+                _contentShadow = PopupGlassBackdrop.InkShadow(look.Palette.UseDarkInk);
             }
         }
 
@@ -308,238 +293,8 @@ public partial class TopBarWindow
 
     private static string FormatArgb(Color c) => $"#{c.A:X2}{c.R:X2}{c.G:X2}{c.B:X2}";
 
-    private sealed class PopupGlassBackdrop : IDisposable
-    {
-        private readonly Popup? _popup;
-        private readonly Window? _window;
-        private readonly Border _card;
-        private readonly SystemFlyoutLook _look;
-        private HwndSource? _hookedSource;
-        private DockCompositionBackdrop? _backdrop;
-        private bool _disposed;
-        private bool _failed;
-        private bool _usingGlassFill;
-
-        private PopupGlassBackdrop(Border card, SystemFlyoutLook look)
-        {
-            _card = card;
-            _look = look;
-            _card.Loaded += OnTrigger;
-            _card.SizeChanged += OnTrigger;
-        }
-
-        internal PopupGlassBackdrop(Popup popup, Border card, SystemFlyoutLook look) : this(card, look)
-        {
-            _popup = popup;
-            popup.Opened += OnTrigger;
-            popup.Closed += OnClosed;
-        }
-
-        internal PopupGlassBackdrop(Window window, Border card, SystemFlyoutLook look) : this(card, look)
-        {
-            _window = window;
-            window.Closed += OnClosed;
-        }
-
-        private bool IsSurfaceOpen => _popup?.IsOpen == true
-            || _window?.IsVisible == true
-            ;
-
-        private void OnTrigger(object? sender, EventArgs e)
-        {
-            Sync(reorder: true);
-            _card.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => Sync(reorder: true));
-        }
-
-        private nint OnPopupWindowMessage(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
-        {
-            if (msg is NativeMethods.WmWindowPosChanged or DockNativeMethods.WmDpiChanged)
-            {
-                Sync(reorder: msg == DockNativeMethods.WmDpiChanged);
-            }
-            return 0;
-        }
-
-        private void AttachHook(HwndSource source)
-        {
-            if (ReferenceEquals(_hookedSource, source))
-            {
-                return;
-            }
-            DetachHook();
-            _hookedSource = source;
-            _hookedSource.AddHook(OnPopupWindowMessage);
-        }
-
-        private void DetachHook()
-        {
-            if (_hookedSource is not null)
-            {
-                _hookedSource.RemoveHook(OnPopupWindowMessage);
-                _hookedSource = null;
-            }
-        }
-
-        private void OnClosed(object? sender, EventArgs e) => Dispose();
-
-        internal void Sync(bool reorder = false)
-        {
-            if (_disposed || _failed || !IsSurfaceOpen || !_look.AllowBackdropBlur)
-            {
-                return;
-            }
-
-            if (!DockGlassRules.ShouldUseCompositionBackdrop(
-                    OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000),
-                    frostedGlassEnabled: true,
-                    transparencyEnabled: ReadTransparencyEnabled(),
-                    batterySaverActive: ReadBatterySaverActive(),
-                    highContrastEnabled: AccessibilityThemeManager.IsHighContrastEnabled || SystemParameters.HighContrast,
-                    surfaceAlpha: _look.GlassTint.A))
-            {
-                ReleaseBackdrop();
-                return;
-            }
-
-            if (!_card.IsLoaded || _card.ActualWidth <= 0 || _card.ActualHeight <= 0)
-            {
-                return;
-            }
-
-            if (PresentationSource.FromVisual(_card) is not HwndSource source || source.Handle == 0 || source.CompositionTarget is null)
-            {
-                return;
-            }
-
-            AttachHook(source);
-
-            if (!DockNativeMethods.GetWindowRect(source.Handle, out var native))
-            {
-                return;
-            }
-
-            var bounds = new PixelRect(native.Left, native.Top, native.Right, native.Bottom);
-            if (!bounds.HasArea)
-            {
-                return;
-            }
-
-            try
-            {
-                var dpi = source.CompositionTarget.TransformToDevice;
-                var rect = source.RootVisual is Visual root
-                    ? _card.TransformToAncestor(root).TransformBounds(new Rect(_card.RenderSize))
-                    : new Rect(_card.RenderSize);
-                var radius = _card.CornerRadius.TopLeft;
-                var radiusX = radius * dpi.M11;
-                var radiusY = radius * dpi.M22;
-                rect.Transform(dpi);
-
-                var (backdropBounds, leftInsetPx, topInsetPx) = DockMagnificationRules.ComputeBackdropSurfaceBounds(
-                    bounds,
-                    (int)Math.Floor(rect.X),
-                    (int)Math.Floor(rect.Y),
-                    (int)Math.Ceiling(rect.Width),
-                    (int)Math.Ceiling(rect.Height),
-                    false);
-                var visualRect = leftInsetPx > 0 || topInsetPx > 0
-                    ? new Rect(rect.X - leftInsetPx, rect.Y - topInsetPx, rect.Width, rect.Height)
-                    : rect;
-
-                _backdrop ??= new DockCompositionBackdrop();
-                _backdrop.Update(
-                    visualRect,
-                    radiusX,
-                    radiusY,
-                    opacity: 1.0,
-                    fill: _look.GlassTint,
-                    border: _look.BorderColor,
-                    tintAlpha: _look.GlassTint.A);
-
-                // Alpha 1 retains layered-window hit testing across the full card while Composition renders the blur behind it.
-                if (_card.Background is not SolidColorBrush { Color.A: 1 })
-                {
-                    var sentinel = new SolidColorBrush(Color.FromArgb(1, _look.GlassTint.R, _look.GlassTint.G, _look.GlassTint.B));
-                    sentinel.Freeze();
-                    _card.Background = sentinel;
-                    _card.BorderBrush = Brushes.Transparent;
-                    _usingGlassFill = true;
-                }
-
-                _backdrop.Position(source.Handle, backdropBounds, reorder);
-            }
-            catch
-            {
-                _failed = true;
-                ReleaseBackdrop();
-            }
-        }
-
-        private void ReleaseBackdrop()
-        {
-            _backdrop?.Dispose();
-            _backdrop = null;
-            if (_usingGlassFill)
-            {
-                _usingGlassFill = false;
-                var bg = new SolidColorBrush(_look.FallbackSurface);
-                bg.Freeze();
-                var border = new SolidColorBrush(_look.BorderColor);
-                border.Freeze();
-                _card.Background = bg;
-                _card.BorderBrush = border;
-            }
-        }
-
-        private static bool ReadTransparencyEnabled()
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-                return key?.GetValue("EnableTransparency") is not int value || value != 0;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private static bool ReadBatterySaverActive()
-        {
-            try
-            {
-                var status = default(TopBarNativeMethods.SystemPowerStatus);
-                return TopBarNativeMethods.GetSystemPowerStatus(ref status)
-                    && (status.SystemStatusFlag & 1) != 0;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        public void Dispose()
-        {
-            if (_disposed)
-            {
-                return;
-            }
-            _disposed = true;
-            if (_popup is { } popup)
-            {
-                popup.Opened -= OnTrigger;
-                popup.Closed -= OnClosed;
-            }
-            if (_window is { } window)
-            {
-                window.Closed -= OnClosed;
-            }
-            _card.Loaded -= OnTrigger;
-            _card.SizeChanged -= OnTrigger;
-            DetachHook();
-            ReleaseBackdrop();
-        }
-    }
+    private static PopupBackdropSpec ToBackdropSpec(SystemFlyoutLook look) =>
+        new(look.GlassTint, look.FallbackSurface, look.BorderColor, look.AllowBackdropBlur);
 
     private Popup CreateSystemFlyoutPopup(
         Button anchor,
@@ -563,7 +318,7 @@ public partial class TopBarWindow
             AllowsTransparency = true,
             Child = card
         };
-        PopupGlassBackdrop? glass = look.AllowBackdropBlur ? new PopupGlassBackdrop(flyout, card, look) : null;
+        PopupGlassBackdrop? glass = look.AllowBackdropBlur ? new PopupGlassBackdrop(flyout, card, ToBackdropSpec(look)) : null;
         flyout.Closed += (_, _) =>
         {
             glass?.Dispose();
@@ -609,6 +364,7 @@ public partial class TopBarWindow
         var look = ResolveSystemFlyoutLook(highContrast);
         var card = CreateSystemFlyoutCard(highContrast, look, width: 292);
         var generation = ++_volumeFlyoutGeneration;
+        var snapshotVersion = ++_volumeFlyoutSnapshotVersion;
 
         var task = _environment.ReadAudioSnapshotAsync();
         var completedSync = task.IsCompletedSuccessfully;
@@ -635,7 +391,10 @@ public partial class TopBarWindow
         try
         {
             var snapshot = await task;
-            if (_closing || generation != _volumeFlyoutGeneration || !ReferenceEquals(_volumeFlyout, flyout))
+            if (_closing
+                || generation != _volumeFlyoutGeneration
+                || snapshotVersion != _volumeFlyoutSnapshotVersion
+                || !ReferenceEquals(_volumeFlyout, flyout))
             {
                 return;
             }
@@ -644,7 +403,10 @@ public partial class TopBarWindow
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             StartupLog.WriteCrash("TopBarVolumeFlyout", ex);
-            if (!_closing && generation == _volumeFlyoutGeneration && ReferenceEquals(_volumeFlyout, flyout))
+            if (!_closing
+                && generation == _volumeFlyoutGeneration
+                && snapshotVersion == _volumeFlyoutSnapshotVersion
+                && ReferenceEquals(_volumeFlyout, flyout))
             {
                 card.Child = BuildVolumeFlyoutContent(TopBarAudioSnapshot.Unavailable, card, highContrast, look, generation);
             }
@@ -663,6 +425,7 @@ public partial class TopBarWindow
         var accentHex = look.AccentHex;
         var mutedOpacity = highContrast ? 1.0 : 0.72;
         var root = new StackPanel();
+        var body = new StackPanel();
 
         // Header
         var header = new DockPanel { Margin = new Thickness(4, 0, 4, 8) };
@@ -687,9 +450,12 @@ public partial class TopBarWindow
         });
         root.Children.Add(header);
 
+        var isMuted = snapshot.MasterMuted;
+        var currentPercent = snapshot.MasterPercent;
+
         if (!snapshot.Available)
         {
-            root.Children.Add(new TextBlock
+            body.Children.Add(new TextBlock
             {
                 Text = "未检测到可用的音频输出设备",
                 Foreground = inkBrush,
@@ -700,8 +466,6 @@ public partial class TopBarWindow
         }
         else
         {
-            var isMuted = snapshot.MasterMuted;
-            var currentPercent = snapshot.MasterPercent;
 
             var masterRow = new Grid { Margin = new Thickness(2, 0, 2, 8) };
             masterRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -749,10 +513,17 @@ public partial class TopBarWindow
                 if (_closing) return;
                 if (writeId != _masterMuteWriteVersion) return;
                 RefreshSystemFacts();
-                if (!applied && generation == _volumeFlyoutGeneration && _volumeFlyout?.IsOpen == true)
+                if (!applied
+                    && generation == _volumeFlyoutGeneration
+                    && _volumeFlyout?.IsOpen == true)
                 {
+                    var snapshotVersion = ++_volumeFlyoutSnapshotVersion;
                     var refreshed = await _environment.ReadAudioSnapshotAsync();
-                    if (!_closing && writeId == _masterMuteWriteVersion && generation == _volumeFlyoutGeneration && _volumeFlyout?.IsOpen == true)
+                    if (!_closing
+                        && writeId == _masterMuteWriteVersion
+                        && generation == _volumeFlyoutGeneration
+                        && snapshotVersion == _volumeFlyoutSnapshotVersion
+                        && _volumeFlyout?.IsOpen == true)
                     {
                         card.Child = BuildVolumeFlyoutContent(refreshed, card, highContrast, look, generation);
                     }
@@ -781,109 +552,146 @@ public partial class TopBarWindow
                     }
                 }, TaskScheduler.Default);
             };
-            root.Children.Add(masterRow);
+            body.Children.Add(masterRow);
+        }
 
-            // Output devices
-            if (snapshot.Devices.Count > 0)
+        void AddAudioDeviceSection(
+            string sectionTitle,
+            IReadOnlyList<TopBarAudioDevice> devices,
+            bool isInput)
+        {
+            if (devices.Count == 0)
             {
-                root.Children.Add(CreateFlyoutDivider(highContrast, flyoutPalette));
-                root.Children.Add(CreateFlyoutSectionLabel("输出设备", inkBrush, mutedOpacity));
+                return;
+            }
 
-                var deviceList = new StackPanel();
-                foreach (var device in snapshot.Devices)
+            body.Children.Add(CreateFlyoutDivider(highContrast, flyoutPalette));
+            body.Children.Add(CreateFlyoutSectionLabel(sectionTitle, inkBrush, mutedOpacity));
+
+            var deviceList = new StackPanel();
+            foreach (var device in devices)
+            {
+                var captured = device;
+                var rowGrid = new Grid();
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+
+                var rowInk = highContrast && device.IsDefault ? SystemColors.HighlightTextBrush : inkBrush;
+                var icon = new TextBlock
                 {
-                    var captured = device;
-                    var rowGrid = new Grid();
-                    rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
-                    rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+                    Text = isInput
+                        ? GlyphMicrophone
+                        : LooksLikeHeadphone(device.Name) ? GlyphHeadphone : GlyphSpeaker,
+                    FontFamily = StatusIconFont,
+                    FontSize = 13,
+                    Foreground = rowInk,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(icon, 0);
+                rowGrid.Children.Add(icon);
 
-                    var rowInk = highContrast && device.IsDefault ? SystemColors.HighlightTextBrush : inkBrush;
-                    var icon = new TextBlock
+                var label = new TextBlock
+                {
+                    Text = device.Name,
+                    Foreground = rowInk,
+                    FontSize = 12,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(4, 0, 6, 0)
+                };
+                Grid.SetColumn(label, 1);
+                rowGrid.Children.Add(label);
+
+                if (device.IsDefault)
+                {
+                    var check = new TextBlock
                     {
-                        Text = LooksLikeHeadphone(device.Name) ? GlyphHeadphone : GlyphSpeaker,
+                        Text = "\uE73E",
                         FontFamily = StatusIconFont,
-                        FontSize = 13,
+                        FontSize = 11,
                         Foreground = rowInk,
+                        HorizontalAlignment = HorizontalAlignment.Right,
                         VerticalAlignment = VerticalAlignment.Center
                     };
-                    Grid.SetColumn(icon, 0);
-                    rowGrid.Children.Add(icon);
+                    Grid.SetColumn(check, 2);
+                    rowGrid.Children.Add(check);
+                }
 
-                    var label = new TextBlock
+                var deviceButton = CreateInputMethodActionButton(
+                    highContrast,
+                    isActive: device.IsDefault,
+                    flyoutPalette,
+                    rowGrid,
+                    automationName: isInput ? $"切换输入设备 {device.Name}" : $"切换输出设备 {device.Name}");
+                deviceButton.Click += async (_, _) =>
+                {
+                    if (captured.IsDefault) return;
+                    var snapshotVersion = ++_volumeFlyoutSnapshotVersion;
+                    var volumeWriteAtClick = _masterVolumeWriteVersion;
+                    var muteWriteAtClick = _masterMuteWriteVersion;
+                    _ = isInput
+                        ? await _environment.SetDefaultInputDeviceAsync(captured.Id)
+                        : await _environment.SetDefaultOutputDeviceAsync(captured.Id);
+                    if (_closing
+                        || generation != _volumeFlyoutGeneration
+                        || snapshotVersion != _volumeFlyoutSnapshotVersion)
                     {
-                        Text = device.Name,
-                        Foreground = rowInk,
-                        FontSize = 12,
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Margin = new Thickness(4, 0, 6, 0)
-                    };
-                    Grid.SetColumn(label, 1);
-                    rowGrid.Children.Add(label);
-
-                    if (device.IsDefault)
-                    {
-                        var check = new TextBlock
-                        {
-                            Text = "\uE73E",
-                            FontFamily = StatusIconFont,
-                            FontSize = 11,
-                            Foreground = rowInk,
-                            HorizontalAlignment = HorizontalAlignment.Right,
-                            VerticalAlignment = VerticalAlignment.Center
-                        };
-                        Grid.SetColumn(check, 2);
-                        rowGrid.Children.Add(check);
+                        return;
                     }
-
-                    var deviceButton = CreateInputMethodActionButton(
-                        highContrast,
-                        isActive: device.IsDefault,
-                        flyoutPalette,
-                        rowGrid,
-                        automationName: $"切换输出设备 {device.Name}");
-                    deviceButton.Click += async (_, _) =>
+                    RefreshSystemFacts();
+                    var refreshed = await _environment.ReadAudioSnapshotAsync();
+                    if (!_closing
+                        && generation == _volumeFlyoutGeneration
+                        && snapshotVersion == _volumeFlyoutSnapshotVersion
+                        && _volumeFlyout?.IsOpen == true)
                     {
-                        if (captured.IsDefault) return;
-                        var switched = await _environment.SetDefaultOutputDeviceAsync(captured.Id);
-                        if (!switched || _closing || generation != _volumeFlyoutGeneration) return;
-                        RefreshSystemFacts();
-                        var refreshed = await _environment.ReadAudioSnapshotAsync();
-                        if (!_closing && generation == _volumeFlyoutGeneration && _volumeFlyout?.IsOpen == true)
+                        if (refreshed.Available
+                            && (volumeWriteAtClick != _masterVolumeWriteVersion
+                                || muteWriteAtClick != _masterMuteWriteVersion))
                         {
-                            card.Child = BuildVolumeFlyoutContent(refreshed, card, highContrast, look, generation);
+                            refreshed = refreshed with
+                            {
+                                MasterPercent = currentPercent,
+                                MasterMuted = isMuted
+                            };
                         }
-                    };
-                    deviceList.Children.Add(deviceButton);
-                }
-
-                if (snapshot.Devices.Count > 4)
-                {
-                    root.Children.Add(CreateFlyoutScrollViewer(deviceList, maxHeight: 148, inkBrush, highContrast));
-                }
-                else
-                {
-                    root.Children.Add(deviceList);
-                }
+                        card.Child = BuildVolumeFlyoutContent(refreshed, card, highContrast, look, generation);
+                    }
+                };
+                deviceList.Children.Add(deviceButton);
             }
 
-            // Per-app audio sessions
-            if (snapshot.Sessions.Count > 0)
-            {
-                root.Children.Add(CreateFlyoutDivider(highContrast, flyoutPalette));
-                root.Children.Add(CreateFlyoutSectionLabel("应用音量", inkBrush, mutedOpacity));
-
-                var sessionPanel = new StackPanel { Margin = new Thickness(0, 0, 8, 2) };
-                foreach (var session in snapshot.Sessions)
-                {
-                    sessionPanel.Children.Add(CreateAudioSessionRow(
-                        snapshot.DefaultDeviceId, session, highContrast, flyoutPalette, inkBrush, accentHex, mutedOpacity));
-                }
-
-                root.Children.Add(CreateFlyoutScrollViewer(sessionPanel, maxHeight: 176, inkBrush, highContrast));
-            }
+            body.Children.Add(deviceList);
         }
+
+        // Output & input devices (input switching remains available even when no playback endpoint exists)
+        if (snapshot.Available)
+        {
+            AddAudioDeviceSection("输出设备", snapshot.Devices, isInput: false);
+        }
+        if (snapshot.InputDevices is { Count: > 0 } inputDevices)
+        {
+            AddAudioDeviceSection("输入设备", inputDevices, isInput: true);
+        }
+
+        // Per-app audio sessions
+        if (snapshot.Available && snapshot.Sessions.Count > 0)
+        {
+            body.Children.Add(CreateFlyoutDivider(highContrast, flyoutPalette));
+            body.Children.Add(CreateFlyoutSectionLabel("应用音量", inkBrush, mutedOpacity));
+
+            var sessionPanel = new StackPanel { Margin = new Thickness(0, 0, 8, 2) };
+            foreach (var session in snapshot.Sessions)
+            {
+                sessionPanel.Children.Add(CreateAudioSessionRow(
+                    snapshot.DefaultDeviceId, session, highContrast, flyoutPalette, inkBrush, accentHex, mutedOpacity));
+            }
+
+            body.Children.Add(sessionPanel);
+        }
+
+        root.Children.Add(CreateFlyoutScrollViewer(body, ResolveVolumeFlyoutBodyMaxHeight(), inkBrush, highContrast));
 
         root.Children.Add(CreateFlyoutDivider(highContrast, flyoutPalette));
         root.Children.Add(CreateFlyoutFooterButton(
@@ -898,6 +706,36 @@ public partial class TopBarWindow
                 _environment.OpenSystemSettings("ms-settings:sound");
             }));
         return root;
+    }
+
+    private double ResolveVolumeFlyoutBodyMaxHeight()
+    {
+        var monitor = _appBar?.Monitor ?? _monitor;
+        var scaleY = VisualTreeHelper.GetDpi(this).DpiScaleY;
+        if (scaleY <= 0d)
+        {
+            scaleY = 1d;
+        }
+
+        double availableHeightDip;
+        if (monitor is not null)
+        {
+            var workArea = DockAppBarController.GetLiveWorkingArea(monitor);
+            if (!workArea.HasArea)
+            {
+                workArea = monitor.Bounds;
+            }
+            availableHeightDip = workArea.Height / scaleY;
+        }
+        else
+        {
+            availableHeightDip = SystemParameters.WorkArea.Height;
+        }
+
+        // Reserve room for the top bar, flyout header/footer chrome and screen breathing margin
+        // without forcing a minimum taller than the short-screen budget.
+        var budget = Math.Max(48d, availableHeightDip - 148d);
+        return Math.Min(560d, budget);
     }
 
     private FrameworkElement CreateAudioSessionRow(

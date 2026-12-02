@@ -411,6 +411,9 @@ internal static class WindowCommandService
             {
                 var call = await elevatedHelper.ExecuteAsync(
                     ElevatedWindowOperation.RestoreAndFocus, handle, targetPid, cancellationToken);
+                RuntimeDiagnostics.Record(
+                    "Dock.Elevated",
+                    $"op=RestoreAndFocus decision={decision} result={(call.Succeeded ? "ok" : call.CommunicationFailed ? "commFailed" : $"win32={call.Win32Error}")}");
                 if (call.Succeeded)
                 {
                     return new WindowCommandResult(true, $"已切换到 {name}");
@@ -418,11 +421,20 @@ internal static class WindowCommandService
                 return BuildHelperExecutionFailureResult(call, name, ElevatedWindowOperation.RestoreAndFocus);
             }
 
+            RuntimeDiagnostics.Record(
+                "Dock.Elevated",
+                $"op=RestoreAndFocus decision={decision} start={startStatus}");
             if (startStatus is ElevatedHelperStartStatus.HelperMissing or ElevatedHelperStartStatus.Failed)
             {
                 return BuildHelperStartFailureResult(
                     startStatus, handle, targetPid, name, ElevatedWindowOperation.RestoreAndFocus);
             }
+        }
+        else if (targetElevation == WindowElevationStatus.Elevated)
+        {
+            RuntimeDiagnostics.Record(
+                "Dock.Elevated",
+                $"op=RestoreAndFocus blocked decision={decision} allowed={allowElevatedWindowControl} helperRunning={elevatedHelper?.IsRunning == true}");
         }
 
         return fallback with
@@ -821,6 +833,39 @@ internal static class WindowCommandService
             false,
             DockNativeMethods.IsIconic(handle));
         return FocusAsync(tracked, tracked.IsMinimized, app.DisplayName);
+    }
+
+    internal static WindowCommandResult CloseSingle(TrackedWindow window)
+    {
+        if (window.Handle == 0 || !DockNativeMethods.IsWindow(window.Handle))
+        {
+            return new WindowCommandResult(true, "窗口已关闭");
+        }
+
+        if (window.ProcessId == 0)
+        {
+            return new WindowCommandResult(false, "未能确认目标窗口进程，已取消关闭。");
+        }
+
+        DockNativeMethods.GetWindowThreadProcessId(window.Handle, out var currentProcessId);
+        if (currentProcessId == 0 || currentProcessId != window.ProcessId)
+        {
+            return new WindowCommandResult(true, "窗口已关闭");
+        }
+
+        if (DockNativeMethods.PostMessageW(
+                window.Handle,
+                DockNativeMethods.WmSysCommand,
+                DockNativeMethods.ScClose,
+                0))
+        {
+            return new WindowCommandResult(true, "已请求关闭窗口");
+        }
+
+        var error = Marshal.GetLastWin32Error();
+        return error == 5
+            ? new WindowCommandResult(false, "该窗口以管理员权限运行，暂无法直接关闭。")
+            : new WindowCommandResult(false, "未能关闭该窗口。");
     }
 
     internal static WindowCommandResult Close(IEnumerable<TrackedWindow> windows)

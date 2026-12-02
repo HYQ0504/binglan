@@ -46,6 +46,7 @@ Run("桌面软件、文件夹和文件安全分类", TestDesktopClassification);
 Run("文件盒系统入口、失效判定与重新定位", FileBoxRuleTests.Run);
 Run("未归类桌面收纳盒与设置迁移", UnclaimedDesktopTests.Run);
 Run("文件收纳盒向上展开、DPI 几何与保存隔离", FileBoxExpansionTests.Run);
+Run("文件收纳盒展开遮挡临时隐藏、优先级防互杀与 DPI 阈值", FileBoxOverlapTests.Run);
 Run("位置、尺寸和内容重启保留", TestPersistence);
 Run("启动面板外观 v48 迁移与独立设置保存", TestLauncherAppearancePersistence);
 Run("启动面板总开关迁移、保存与独立 Dock 偏好", TestLauncherEnabledPersistence);
@@ -72,6 +73,7 @@ Run("Dock 与悬浮图标形变动效规格", DockMorphTests.Run);
 Run("Dock 智能隐藏的延迟与最大化立即收起", DockSmartHideTests.Run);
 Run("顶端信息条模型、持久化与编排", TopBarTests.Run);
 Run("托盘折叠区按需加载、同进程去重、降级和焦点", TestTrayOverflowBootstrap);
+Run("Win11 原生托盘折叠区重定位几何与跨屏重夹紧规则", TrayOverflowPlacementTests.Run);
 Run("托盘图标标签、动态提示、中文短名与版本信息匹配", TestTrayArtworkMatching);
 Run("顶栏搜索匹配、热键与 v29 迁移", TopBarSearchTests.Run);
 Run("顶栏内联搜索的行组成与浏览器兜底", TopBarSearchRowTests.Run);
@@ -165,6 +167,7 @@ Run("显示桌面受控窗口遮挡判定与回落边界", TestDesktopSurfaceReg
 Run("清空待办与隐藏快捷入口在重启和迁移后不复活", TestEmptyTodoAndHiddenQuickLaunchDoNotResurrect);
 Run("多屏独立档案、逐屏栏设置、旧配置迁移与混合缩放", MultiScreenTests.RunAll);
 Run("外设电量服务：CLI 数组解析、并发取消、刷新间隔与陈旧快照", PeripheralBatteryTests.RunAll);
+Run("诊断摘要格式化、脱敏规则、邮件链接长度上限与完整日志白名单打包", DiagnosticReportTests.RunAll);
 
 if (failures.Count > 0)
 {
@@ -2691,6 +2694,23 @@ static void TestTaskbarFullHide()
         && !TaskbarFullHideRules.ShouldKeepTaskbarHiddenForSilentInput(silentInputActive: true, explicitReveal: false, panelSession: true, otherPanelForeground: false)
         && !TaskbarFullHideRules.ShouldKeepTaskbarHiddenForSilentInput(silentInputActive: true, explicitReveal: false, panelSession: false, otherPanelForeground: true),
         "静默点击托盘图标期间应仅启用输入并保持任务栏隐藏，显式显示或系统面板会话时让出");
+    Assert(TaskbarFullHideRules.ShouldKeepTaskbarHiddenForStartMenu(startMenuActive: true, explicitReveal: false, otherPanelForeground: false)
+        && !TaskbarFullHideRules.ShouldKeepTaskbarHiddenForStartMenu(startMenuActive: false, explicitReveal: false, otherPanelForeground: false)
+        && !TaskbarFullHideRules.ShouldKeepTaskbarHiddenForStartMenu(startMenuActive: true, explicitReveal: true, otherPanelForeground: false)
+        && !TaskbarFullHideRules.ShouldKeepTaskbarHiddenForStartMenu(startMenuActive: true, explicitReveal: false, otherPanelForeground: true),
+        "从 Dock 打开开始菜单期间应仅启用输入并保持任务栏隐藏，显式显示或切换至其他系统面板时让出");
+    Assert(TaskbarFullHideRules.ShouldKeepTaskbarHiddenForNativeTray(nativeTrayActive: true, explicitReveal: false, otherPanelForeground: false)
+        && !TaskbarFullHideRules.ShouldKeepTaskbarHiddenForNativeTray(nativeTrayActive: false, explicitReveal: false, otherPanelForeground: false)
+        && !TaskbarFullHideRules.ShouldKeepTaskbarHiddenForNativeTray(nativeTrayActive: true, explicitReveal: true, otherPanelForeground: false)
+        && !TaskbarFullHideRules.ShouldKeepTaskbarHiddenForNativeTray(nativeTrayActive: true, explicitReveal: false, otherPanelForeground: true),
+        "从冰蓝顶栏打开 Win11 原生托盘折叠区期间应仅启用输入并保持任务栏隐藏，显式显示或切换至其他系统面板时让出");
+    Assert(TaskbarFullHideRules.ShouldRetryStartupFailure(failureCount: 1, permanentEnvironmentBlock: false, isRestoring: false)
+        && TaskbarFullHideRules.ShouldRetryStartupFailure(failureCount: 2, permanentEnvironmentBlock: false, isRestoring: false)
+        && !TaskbarFullHideRules.ShouldRetryStartupFailure(failureCount: TaskbarFullHideRules.MaxTransientStartupAttempts, permanentEnvironmentBlock: false, isRestoring: false)
+        && !TaskbarFullHideRules.ShouldRetryStartupFailure(failureCount: 0, permanentEnvironmentBlock: false, isRestoring: false)
+        && !TaskbarFullHideRules.ShouldRetryStartupFailure(failureCount: 1, permanentEnvironmentBlock: true, isRestoring: false)
+        && !TaskbarFullHideRules.ShouldRetryStartupFailure(failureCount: 1, permanentEnvironmentBlock: false, isRestoring: true),
+        "完全隐藏启动瞬时失败应有界重试，永久环境冲突或恢复期间不得重试");
 
     var journal = new TaskbarFullHideJournal(TaskbarFullHideJournal.CurrentSchemaVersion, Guid.NewGuid(),
         42, DateTime.UtcNow.Ticks, 3);
