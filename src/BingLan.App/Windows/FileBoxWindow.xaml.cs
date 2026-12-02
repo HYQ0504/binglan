@@ -690,6 +690,7 @@ public partial class FileBoxWindow : WidgetWindowBase
     {
         var list = State.ViewMode == FileBoxViewMode.List;
         FileList.ItemTemplate = (DataTemplate)FindResource(list ? "FileRowTemplate" : "FileTileTemplate");
+        FileList.ItemContainerStyle = list ? null : (Style)FindResource("FileTileContainerStyle");
         FileList.ItemsPanel = (System.Windows.Controls.ItemsPanelTemplate)FindResource(
             list ? "FileListPanelTemplate" : "FileTilePanelTemplate");
     }

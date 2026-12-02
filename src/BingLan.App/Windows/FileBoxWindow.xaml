@@ -179,6 +179,15 @@
             </Button>
         </DataTemplate>
 
+        <!-- 磁贴容器样式：选中项所在的容器提到最上层，长名字才能压在下一行图标之上。 -->
+        <Style x:Key="FileTileContainerStyle" TargetType="ContentPresenter">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                    <Setter Property="Panel.ZIndex" Value="20"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
         <!-- 图标视图：大图标在上、名称在下，按宽度折行。 -->
         <DataTemplate x:Key="FileTileTemplate">
             <Button x:Name="TileButton"
