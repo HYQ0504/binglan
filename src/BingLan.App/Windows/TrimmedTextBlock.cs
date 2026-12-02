@@ -22,6 +22,12 @@ public sealed class TrimmedTextBlock : Control
             string.Empty,
             FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
 
+    public static readonly DependencyProperty ShowFullTextProperty = DependencyProperty.Register(
+        nameof(ShowFullText),
+        typeof(bool),
+        typeof(TrimmedTextBlock),
+        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
+
     public static readonly DependencyProperty MaxLinesProperty = DependencyProperty.Register(
         nameof(MaxLines),
         typeof(int),
@@ -45,6 +51,16 @@ public sealed class TrimmedTextBlock : Control
     {
         get => (string)GetValue(SourceTextProperty);
         set => SetValue(SourceTextProperty, value);
+    }
+
+    /// <summary>
+    /// 选中后在原位显示完整名称：只影响绘制，不影响布局，盒子高度和图标排布都不变，
+    /// 多出来的行往下压到邻近图标上（和桌面图标选中时一样）。
+    /// </summary>
+    public bool ShowFullText
+    {
+        get => (bool)GetValue(ShowFullTextProperty);
+        set => SetValue(ShowFullTextProperty, value);
     }
 
     /// <summary>最多显示的行数；0 表示完整显示，不截断。</summary>
@@ -99,6 +115,17 @@ public sealed class TrimmedTextBlock : Control
         }
 
         var layout = Resolve(text, width);
+
+        if (ShowFullText)
+        {
+            // 选中态：按原始文本绘制，允许超出自身高度，压到下面的图标上，但不参与布局。
+            var full = Create(text, width);
+            full.TextAlignment = TextAlignment.Center;
+            full.MaxTextWidth = width;
+            drawingContext.DrawText(full, new Point(0d, 0d));
+            return;
+        }
+
         var formatted = Create(layout.Display, width);
         formatted.TextAlignment = TextAlignment.Center;
         formatted.MaxTextWidth = width;

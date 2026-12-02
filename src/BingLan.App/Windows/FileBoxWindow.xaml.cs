@@ -82,7 +82,6 @@ public partial class FileBoxWindow : WidgetWindowBase
             state.Items.OrderBy(x => x.Order).Select(x => new FileTile(x, null)));
         InitializeComponent();
         _foldAnimator = new CardFoldAnimator(this, BodySurface);
-        FileList.SizeChanged += (_, _) => ScheduleFitHeightToContent();
         DataContext = state;
         if (state.IsUnclaimedDesktop)
         {
