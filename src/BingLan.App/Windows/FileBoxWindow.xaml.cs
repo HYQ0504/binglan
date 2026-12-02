@@ -110,6 +110,25 @@ public partial class FileBoxWindow : WidgetWindowBase
         _dragExpandTimer.Tick += (_, _) => OnDragExpandTimerTick();
         _hoverExpandTimer.Tick += (_, _) => OnHoverExpandTimerTick();
         HookAutoCollapseContextMenus();
+        LocationChanged += (_, _) => NotifyOverlapLayoutChanged();
+        SizeChanged += (_, _) => NotifyOverlapLayoutChanged();
+        IsVisibleChanged += (_, _) => NotifyOverlapLayoutChanged();
+        Activated += (_, _) =>
+        {
+            if (!State.IsCollapsed)
+            {
+                TouchOverlapRecency();
+            }
+            NotifyOverlapLayoutChanged();
+        };
+        PreviewMouseDown += (_, _) =>
+        {
+            if (!State.IsCollapsed)
+            {
+                TouchOverlapRecency();
+                NotifyOverlapLayoutChanged();
+            }
+        };
         MouseEnter += (_, _) =>
         {
             RefreshAutoCollapseTimer();
@@ -626,12 +645,14 @@ public partial class FileBoxWindow : WidgetWindowBase
         RefreshAutoCollapseTimer();
         RefreshHoverExpandTimer();
         RefreshHoverRevealState();
+        NotifyOverlapLayoutChanged();
     }
 
     protected override void OnResizeEnded()
     {
         _expandedHeightTemporarilyClamped = false;
         base.OnResizeEnded();
+        NotifyOverlapLayoutChanged();
     }
 
     protected override void OnDragEnded()
@@ -3398,12 +3419,14 @@ public partial class FileBoxWindow : WidgetWindowBase
                 RefreshAutoCollapseTimer();
                 RefreshHoverExpandTimer();
                 RefreshHoverRevealState();
+                NotifyOverlapLayoutChanged();
             };
             menu.Closed += (_, _) =>
             {
                 RefreshAutoCollapseTimer();
                 RefreshHoverExpandTimer();
                 RefreshHoverRevealState();
+                NotifyOverlapLayoutChanged();
             };
         }
     }
@@ -3425,6 +3448,7 @@ public partial class FileBoxWindow : WidgetWindowBase
         RefreshAutoCollapseTimer();
         RefreshHoverExpandTimer();
         RefreshHoverRevealState();
+        NotifyOverlapLayoutChanged();
         try
         {
             return action();
@@ -3435,6 +3459,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             RefreshAutoCollapseTimer();
             RefreshHoverExpandTimer();
             RefreshHoverRevealState();
+            NotifyOverlapLayoutChanged();
         }
     }
 

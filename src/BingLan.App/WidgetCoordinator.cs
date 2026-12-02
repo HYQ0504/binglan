@@ -50,6 +50,7 @@ public sealed partial class WidgetCoordinator : IDisposable
     private TrayExplorerInstance? _syncedTrayExplorer;
     private readonly HashSet<string> _syncedTrayRegisteredKeys = new(StringComparer.Ordinal);
     private Task<(uint Pid, bool? HasChevron, long? Start)>? _hiddenTrayProbe;
+    private uint _hiddenTrayProbePid;
     private readonly TaskbarAdapter _taskbar;
     private readonly TaskbarFullHideController _taskbarFullHide = new();
     private readonly ScheduledShutdownService _scheduledShutdown = new();
@@ -58,6 +59,7 @@ public sealed partial class WidgetCoordinator : IDisposable
     private bool _taskbarSettingsReady;
     private bool _fullHideAvailable;
     private bool _fullHideFailed;
+    private int _fullHideTransientFailures;
     private bool _fullHideRecoveryPending = true;
     private int _fullHideRequest;
     private string? _fullHideProblem;
@@ -188,7 +190,8 @@ public sealed partial class WidgetCoordinator : IDisposable
         _taskbar = new TaskbarAdapter(TaskbarCheckpointPath(_store.DataDirectory));
         _taskbarMinimizeFocusGuard = new TaskbarMinimizeFocusGuard(
             Dispatcher.CurrentDispatcher,
-            () => _dock.HasAttention);
+            () => _dock.HasAttention,
+            () => _taskbarFullHide.IsActive);
         _taskbar.StatusChanged += OnTaskbarStatusChanged;
         _taskbarFullHide.Failed += OnTaskbarFullHideFailed;
         _taskbarFullHide.Restored += () => _ = ApplyTaskbarModeAsync();
@@ -196,6 +199,8 @@ public sealed partial class WidgetCoordinator : IDisposable
         _taskbarFullHide.SwitchRevealChanged += () => _dock.RefreshForegroundStates();
         ShellSurfaceService.PrepareTaskbar = _taskbarFullHide.RevealAsync;
         ShellSurfaceService.PrepareQuickLinkMenu = _taskbarFullHide.PrepareQuickLinkMenuAsync;
+        ShellSurfaceService.PrepareStartMenu = _taskbarFullHide.PrepareStartMenuAsync;
+        ShellSurfaceService.PrepareNativeTrayOverflow = _taskbarFullHide.PrepareNativeTrayOverflowAsync;
         ShellSurfaceService.PrepareHiddenTaskbarInput = _taskbarFullHide.PrepareHiddenInputAsync;
         _taskbar.AutoHideTakenOver += () =>
         {
@@ -233,6 +238,7 @@ public sealed partial class WidgetCoordinator : IDisposable
         _dock.IsTemporaryTaskbarRevealActive = () => _taskbarFullHide.IsTemporarySwitchRevealActive;
         _dock.TryRevealHiddenTaskbarAsync = monitor => _taskbarFullHide.RevealTemporarilyForSwitchAsync(monitor);
         StartupLog.Open(_store.DataDirectory);
+        RuntimeDiagnostics.Open(_store.DataDirectory);
         UiDiagnostics.Start(
             Dispatcher.CurrentDispatcher,
             _store.DataDirectory,
@@ -861,7 +867,11 @@ public sealed partial class WidgetCoordinator : IDisposable
     }
 
     // Runs after monitors are added, removed or rearranged, or scaling changes.
-    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => OnDisplayLayoutChanged();
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        RuntimeDiagnostics.RecordDetail("Display", $"DisplaySettingsChanged monitors={MonitorCatalog.GetAll().Count}");
+        OnDisplayLayoutChanged();
+    }
 
     // Cards go back to where they last sat on the arrangement now in use; an arrangement
     // seen for the first time gathers its cards fully into view.
@@ -1062,6 +1072,7 @@ public sealed partial class WidgetCoordinator : IDisposable
 
         var generation = ++_gameModeTransitionGeneration;
         _gameModeActive = active;
+        RuntimeDiagnostics.Record("GameMode", active ? "enabled" : "disabled");
         _deferredGameModeTaskbarRestore = false;
         SyncUnclaimedDesktopWindow();
         _topBarEnvironment.UpdatePeripheralBatterySource();
@@ -1575,6 +1586,11 @@ public sealed partial class WidgetCoordinator : IDisposable
                 edgeDockCandidate.CursorX,
                 edgeDockCandidate.CursorY);
         }
+
+        if (window is FileBoxWindow)
+        {
+            RefreshFileBoxOverlapOcclusion();
+        }
     }
 
     private void OnWindowStateChanged(WidgetWindowBase window)
@@ -2038,6 +2054,11 @@ public sealed partial class WidgetCoordinator : IDisposable
                 PrimaryTodoId = () => ScreenProfileAccessor.GetPrimaryTodoId(_state, screenKey: null),
                 DataDirectory = _store.DataDirectory,
                 OpenDataDirectory = OpenDataDirectory,
+                IsDiagnosticRecordingEnabled = () => RuntimeDiagnostics.IsDetailedRecordingEnabled,
+                SetDiagnosticRecordingEnabled = enabled =>
+                    RuntimeDiagnostics.SetDetailedRecordingEnabled(enabled, BuildDiagnosticEnvironmentSnapshot()),
+                BuildDiagnosticSummary = () => RuntimeDiagnostics.BuildSummary(BuildDiagnosticEnvironmentSnapshot()),
+                ExportDiagnosticBundle = path => RuntimeDiagnostics.ExportBundle(path, BuildDiagnosticEnvironmentSnapshot()),
                 CreateBackup = () =>
                 {
                     CaptureAll();
@@ -3128,7 +3149,7 @@ public sealed partial class WidgetCoordinator : IDisposable
                 var environment = TaskbarAdapter.ReadEnvironment();
                 if (environment.CompetingCustomizer is { } competitor)
                 {
-                    OnTaskbarFullHideFailed($"{competitor} 正在调整任务栏。");
+                    OnTaskbarFullHideFailed($"{competitor} 正在调整任务栏。", retryable: false, request: _fullHideRequest);
                 }
                 else
                 {
@@ -3137,9 +3158,15 @@ public sealed partial class WidgetCoordinator : IDisposable
                     UpdateTaskbarHelpers(suspend: true);
                     await _taskbar.ApplyAsync(TaskbarMode.SystemDefault);
                     if (MayStart() && _taskbar.Problem.Length == 0
-                        && await _taskbarFullHide.StartAsync(MayStart)) return;
+                        && await _taskbarFullHide.StartAsync(MayStart))
+                    {
+                        _fullHideTransientFailures = 0;
+                        _fullHideFailed = false;
+                        _fullHideProblem = null;
+                        return;
+                    }
                     if (MayStart())
-                        OnTaskbarFullHideFailed("未能启用完全隐藏，请检查 Windows 任务栏和恢复守护程序。");
+                        OnTaskbarFullHideFailed("未能启用完全隐藏，请检查 Windows 任务栏和恢复守护程序。", retryable: true, request: request);
                 }
             }
             if (!_taskbarFullHide.NeedsRestore && !_isExiting && !_exitRequested && !_sessionEndedHandled)
@@ -3197,6 +3224,7 @@ public sealed partial class WidgetCoordinator : IDisposable
         if (enabled && (_gameModeActive || TaskbarFullHideUnavailable() is not null)) return;
         if (_interactiveQa) return;
         _fullHideRequest++;
+        _fullHideTransientFailures = 0;
         _fullHideFailed = false;
         _fullHideProblem = null;
         _state.Taskbar.FullHide = enabled;
@@ -3220,6 +3248,7 @@ public sealed partial class WidgetCoordinator : IDisposable
             _fullHideRequest++;
             if (_state.Taskbar.FullHide)
             {
+                _fullHideTransientFailures = 0;
                 _fullHideFailed = false;
                 _fullHideProblem = null;
                 if (!available && _taskbarFullHide.NeedsRestore) _ = _taskbarFullHide.StopAsync();
@@ -3229,18 +3258,46 @@ public sealed partial class WidgetCoordinator : IDisposable
         _settingsWindow?.RefreshTaskbarSettings();
     }
 
-    private void OnTaskbarFullHideFailed(string reason)
+    private void OnTaskbarFullHideFailed(string reason) =>
+        OnTaskbarFullHideFailed(reason, retryable: false, request: _fullHideRequest);
+
+    private void OnTaskbarFullHideFailed(string reason, bool retryable, int request)
     {
         _fullHideProblem = reason;
+        if (retryable
+            && request == _fullHideRequest
+            && Core.Taskbar.TaskbarFullHideRules.ShouldRetryStartupFailure(
+                ++_fullHideTransientFailures,
+                permanentEnvironmentBlock: false,
+                isRestoring: _taskbarFullHide.NeedsRestore))
+        {
+            _settingsWindow?.RefreshTaskbarSettings();
+            _ = RetryFullHideStartAsync(request);
+            return;
+        }
         _fullHideFailed = true;
         _settingsWindow?.RefreshTaskbarSettings();
         if (!_isApplyingTaskbar && !_taskbarFullHide.NeedsRestore) _ = ApplyTaskbarModeAsync();
     }
 
+    private async Task RetryFullHideStartAsync(int request)
+    {
+        await Task.Delay(Core.Taskbar.TaskbarFullHideRules.TransientStartupRetryDelayMs);
+        _ = System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            if (request == _fullHideRequest && WantsTaskbarFullHide() && !_isApplyingTaskbar)
+            {
+                _ = ApplyTaskbarModeAsync();
+            }
+        });
+    }
+
     private void UpdateTaskbarHelpers(bool suspend = false)
     {
-        suspend |= _taskbarFullHide.IsActive || _taskbarFullHide.NeedsRestore;
+        // Keep desktop-focus recovery active during full-hide so minimizing the last window
+        // does not leave passive foreground focus stranded on the hidden taskbar.
         _taskbarMinimizeFocusGuard.SetSuspended(suspend);
+        suspend |= _taskbarFullHide.IsActive || _taskbarFullHide.NeedsRestore;
         _cornerReveal.SetMode(suspend ? TaskbarEdgeRevealMode.AnyEdge : _state.Taskbar.EdgeRevealMode);
         TaskbarEdgeGuard.InvalidateNativeTaskbarLayouts();
     }
@@ -3257,6 +3314,9 @@ public sealed partial class WidgetCoordinator : IDisposable
         _topBar.AvailabilityChanged -= SyncTaskbarWithTopBar;
         ShellSurfaceService.PrepareTaskbar = null;
         ShellSurfaceService.PrepareQuickLinkMenu = null;
+        ShellSurfaceService.PrepareStartMenu = null;
+        ShellSurfaceService.PrepareNativeTrayOverflow = null;
+        ShellSurfaceService.PrepareHiddenTaskbarInput = null;
         _taskbarFullHide.Dispose();
         _taskbar.Dispose();
     }
@@ -3868,6 +3928,88 @@ public sealed partial class WidgetCoordinator : IDisposable
         Process.Start(new ProcessStartInfo(_store.DataDirectory) { UseShellExecute = true });
     }
 
+    private DiagnosticEnvironmentSnapshot BuildDiagnosticEnvironmentSnapshot()
+    {
+        var liveMonitors = MonitorCatalog.GetAll();
+        var monitorInfos = new List<DiagnosticMonitorInfo>(liveMonitors.Count);
+        for (var i = 0; i < liveMonitors.Count; i++)
+        {
+            var m = liveMonitors[i];
+            monitorInfos.Add(new DiagnosticMonitorInfo(
+                Index: i + 1,
+                IsPrimary: m.IsPrimary,
+                Width: m.Bounds.Width,
+                Height: m.Bounds.Height,
+                DpiPercent: (int)(m.Dpi * 100 / 96),
+                WorkLeft: m.WorkingArea.Left,
+                WorkTop: m.WorkingArea.Top,
+                WorkWidth: m.WorkingArea.Width,
+                WorkHeight: m.WorkingArea.Height));
+        }
+
+        var match = DesktopModeRules.Match(_state.Dock, _state.Taskbar, _state.TopBar);
+        var modeName = match.Mode switch
+        {
+            DesktopMode.AppleStyle => "通透苹果桌面",
+            DesktopMode.IceBlueHybrid => "冰蓝经典",
+            _ => "原生桌面"
+        };
+        var modeSummary = match.Differences.Count == 0
+            ? modeName
+            : $"{modeName}（自定义 {match.Differences.Count} 项）";
+
+        var dockSummary = !_state.Dock.IsEnabled
+            ? "关"
+            : $"{_state.Dock.Edge}/{_state.Dock.VisibilityMode}" +
+              (_state.Dock.ReleaseWhenMaximized ? "/最大化让位" : string.Empty);
+
+        var taskbarSummary = _taskbarFullHide.IsActive
+            ? "完全隐藏(运行中)"
+            : _state.Taskbar.FullHide
+                ? $"完全隐藏(未生效:{ReadTaskbarFullHideStatus().Status})"
+                : string.IsNullOrEmpty(_taskbar.Problem)
+                    ? $"{_state.Taskbar.Mode}(当前:{_taskbar.ActiveMode})"
+                    : $"{_state.Taskbar.Mode}(当前:{_taskbar.ActiveMode}，异常:{_taskbar.Problem})";
+
+        var topBarSummary = !_state.TopBar.IsEnabled
+            ? "关"
+            : $"{_state.TopBar.DisplayMode}/{_state.TopBar.VisibilityMode}";
+
+        var cleanDesktopSummary = _state.CleanDesktopEnabled
+            ? $"开(未归类={(_state.UnclaimedDesktopEnabled ? "开" : "关")})"
+            : "关";
+
+        var multiScreenEnabled = _state.MultiScreen?.IsEnabled == true;
+        var savedScreenCount = _state.MultiScreen?.Screens.Count ?? 0;
+        var multiScreenSummary = multiScreenEnabled
+            ? $"每屏独立(档案:{savedScreenCount})"
+            : "共用桌面";
+
+        return new DiagnosticEnvironmentSnapshot(
+            AppVersion: StartupLog.BuildVersion,
+            OsVersion: RuntimeDiagnostics.ReadOsVersionDescription(),
+            Is64BitProcess: Environment.Is64BitProcess,
+            CultureName: System.Globalization.CultureInfo.CurrentCulture.Name,
+            OemCodePage: System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage,
+            IsElevated: Environment.IsPrivilegedProcess,
+            ElevatedHelperEnabled: _state.Dock.AllowElevatedWindowControl,
+            ElevatedHelperRunning: _dock.IsElevatedHelperRunning,
+            IsRemoteSession: TaskbarNativeMethods.GetSystemMetrics(TaskbarNativeMethods.SmRemoteSession) != 0,
+            InteractiveQa: _interactiveQa,
+            CapturedAt: DateTimeOffset.Now,
+            Monitors: monitorInfos,
+            DesktopModeSummary: modeSummary,
+            DockSummary: dockSummary,
+            TaskbarSummary: taskbarSummary,
+            TopBarSummary: topBarSummary,
+            CleanDesktopSummary: cleanDesktopSummary,
+            MultiScreenSummary: multiScreenSummary,
+            GameModeActive: _gameModeActive,
+            DetailedRecordingEnabled: RuntimeDiagnostics.IsDetailedRecordingEnabled,
+            ActiveWidgetCount: _windows.Count,
+            FileBoxCount: _state.FileBoxes.Count);
+    }
+
     private FileBoxState? EnsureUnclaimedDesktopBox()
     {
         if (!_state.CleanDesktopEnabled)
@@ -4405,8 +4547,9 @@ public sealed partial class WidgetCoordinator : IDisposable
             return default;
         }
         var probe = _hiddenTrayProbe;
-        if (probe is null || probe.IsCompleted)
+        if (probe is null || probe.IsCompleted || _hiddenTrayProbePid != pid)
         {
+            _hiddenTrayProbePid = pid;
             probe = _hiddenTrayProbe = Task.Run(() =>
                 (pid, TrayOverflowController.HasOverflowChevron(pid), TaskbarFullHideWindows.ReadExplorerStart(pid)));
         }
@@ -4842,6 +4985,96 @@ public sealed partial class WidgetCoordinator : IDisposable
             nint panel, TraySnapshot snapshot, bool manualRetry, CancellationToken cancellationToken) =>
             owner.LoadHiddenTrayIconsAsync(panel, snapshot, manualRetry, cancellationToken);
 
+        public bool IsTaskbarFullHideActive => owner._taskbarFullHide.IsActive;
+
+        public void RevealNativeTaskbarTemporarily(nint monitorHandle)
+        {
+            if (owner._exitRequested || owner._isExiting || !owner._taskbarFullHide.IsActive) return;
+            _ = owner._taskbarFullHide.RevealTemporarilyForSwitchAsync(monitorHandle);
+        }
+
+        public async Task<NativeTrayOverflowOpenResult> OpenAnchoredTrayOverflowAsync(TrayOverflowAnchor anchor)
+        {
+            if (owner._exitRequested || owner._isExiting || owner._closingTrayOverflow is not null)
+                return NativeTrayOverflowOpenResult.Busy;
+            try
+            {
+                if (owner._trayOverflow is { IsStopping: true }
+                    && await owner.CloseTrayOverflowAsync() != "closed")
+                {
+                    return NativeTrayOverflowOpenResult.FallbackToPanel;
+                }
+                if (owner._exitRequested || owner._isExiting) return NativeTrayOverflowOpenResult.Busy;
+                var controller = owner._trayOverflow ??= new TrayOverflowController();
+                if (controller.IsOpening || controller.IsBootstrapping || controller.HasPendingClaim)
+                {
+                    return NativeTrayOverflowOpenResult.Busy;
+                }
+                if (TrayOverflowController.IsVisible)
+                {
+                    var closed = controller.OwnsPanel
+                        ? await controller.CloseOwnedPanelAsync()
+                        : await controller.CloseVisiblePanelAsync();
+                    return closed ? NativeTrayOverflowOpenResult.Closed : NativeTrayOverflowOpenResult.Busy;
+                }
+
+                var result = await controller.OpenAnchoredAsync(anchor);
+                if (owner._exitRequested || owner._isExiting) return NativeTrayOverflowOpenResult.Busy;
+                return result switch
+                {
+                    "opened" or "already-open" => NativeTrayOverflowOpenResult.Opened,
+                    "busy" or "pending" => NativeTrayOverflowOpenResult.Busy,
+                    "no-chevron" or "search-timeout" => TopBarWindow.CanShowTrayPanel
+                        ? NativeTrayOverflowOpenResult.FallbackWithoutHiddenSync
+                        : ReportFailureAndFail(),
+                    "elevated-foreground" => TopBarWindow.CanShowTrayPanel
+                        ? NativeTrayOverflowOpenResult.FallbackToPanel
+                        : ReportElevatedAndFail(),
+                    _ => TopBarWindow.CanShowTrayPanel
+                        ? NativeTrayOverflowOpenResult.FallbackToPanel
+                        : ReportFailureAndFail()
+                };
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                Debug.WriteLine($"重定位系统托盘入口失败，回退冰蓝面板：{exception}");
+                return TopBarWindow.CanShowTrayPanel
+                    ? NativeTrayOverflowOpenResult.FallbackToPanel
+                    : ReportFailureAndFail();
+            }
+
+            NativeTrayOverflowOpenResult ReportElevatedAndFail()
+            {
+                ReportElevatedForeground();
+                return NativeTrayOverflowOpenResult.Failed;
+            }
+
+            NativeTrayOverflowOpenResult ReportFailureAndFail()
+            {
+                ReportShellFailure();
+                return NativeTrayOverflowOpenResult.Failed;
+            }
+        }
+
+        public async Task<bool> CloseNativeTrayOverflowIfOpenAsync()
+        {
+            if (owner._exitRequested || owner._isExiting || owner._closingTrayOverflow is not null) return false;
+            if (!TrayOverflowController.IsVisible) return true;
+            try
+            {
+                var controller = owner._trayOverflow ??= new TrayOverflowController();
+                if (controller.IsStopping || controller.IsOpening || controller.IsBootstrapping || controller.HasPendingClaim) return false;
+                return controller.OwnsPanel
+                    ? await controller.CloseOwnedPanelAsync()
+                    : await controller.CloseVisiblePanelAsync();
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                Debug.WriteLine($"收起系统托盘面板失败：{exception}");
+                return false;
+            }
+        }
+
         public async void OpenTrayOverflow()
         {
             if (owner._exitRequested || owner._isExiting || owner._closingTrayOverflow is not null) return;
@@ -4860,6 +5093,7 @@ public sealed partial class WidgetCoordinator : IDisposable
                     ReportShellFailure();
                     return;
                 }
+                if (controller.IsOpening || controller.HasPendingClaim) return;
                 // A second click closes the panel this button opened, like the native chevron.
                 if (controller.OwnsPanel && TrayOverflowController.IsVisible)
                 {
@@ -4870,7 +5104,7 @@ public sealed partial class WidgetCoordinator : IDisposable
                 var result = await controller.OpenAsync();
                 if (owner._exitRequested || owner._isExiting) return;
                 if (result == "elevated-foreground") ReportElevatedForeground();
-                else if (result is not ("opened" or "already-open" or "busy")) ReportShellFailure();
+                else if (result is not ("opened" or "already-open" or "busy" or "pending")) ReportShellFailure();
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
@@ -4996,6 +5230,9 @@ public sealed partial class WidgetCoordinator : IDisposable
             Interlocked.Increment(ref _audioWriteTicket);
             return await RunSerializedAsync(_audioWriteGate, () => TopBarSystemInfo.SetDefaultOutputDevice(deviceId)).ConfigureAwait(false);
         }
+
+        public Task<bool> SetDefaultInputDeviceAsync(string deviceId) =>
+            RunSerializedAsync(_audioWriteGate, () => TopBarSystemInfo.SetDefaultInputDevice(deviceId));
 
         public Task<bool> SetAudioSessionVolumeAsync(string? deviceId, uint processId, int percent) =>
             RunSerializedAsync(_audioWriteGate, () => TopBarSystemInfo.SetAudioSessionVolume(deviceId, processId, percent));

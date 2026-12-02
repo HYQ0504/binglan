@@ -97,6 +97,7 @@ public partial class IceBlueDockWindow : Window
     private CancellationTokenSource? _invokeCts;
     private NonActivatingPopupMenu? _openMenu;
     private NonActivatingHintPopup? _openHint;
+    private readonly DockWindowPreviewController _windowPreview;
     private DateTimeOffset _lastReservationAttempt;
     private readonly DockAttention _attention = new();
     private readonly DockToggleCooldown _toggleCooldown;
@@ -204,6 +205,21 @@ public partial class IceBlueDockWindow : Window
         _launchCooldown = _runtime.LaunchCooldown;
         _style = style ?? new DesktopStyleState();
         InitializeComponent();
+        _windowPreview = new DockWindowPreviewController(
+            this,
+            () => _state.HoverWindowPreview && !_closing && !_trueFullScreenForeground
+                && !_suppressedBySystemMenu && !_dragging && !_externalDragActive && !_menuOpen,
+            ResolvePreviewItem,
+            DisplayNameOf,
+            () => CurrentEdge,
+            () => _appBar?.Bounds ?? default,
+            CurrentMagnificationOverflowPx,
+            CurrentMonitorWorkArea,
+            CurrentMonitorDpiScale,
+            IsPreviewDarkSurface,
+            () => _state.FrostedGlass,
+            (window, anchor) => _ = FocusWindowFromMenuAsync(window, window.Title, anchor),
+            CloseWindowFromPreview);
         _morph = new DockMorphAnimator(DockSurface);
         _glass = new DockGlassSurface(
             this,
@@ -275,7 +291,14 @@ public partial class IceBlueDockWindow : Window
             (_, _) => ScheduleBackdropSample(),
             Dispatcher);
         _backdropTimer.Stop();
-        IsVisibleChanged += (_, _) => UpdateBackdropSampling(immediate: IsVisible);
+        IsVisibleChanged += (_, _) =>
+        {
+            UpdateBackdropSampling(immediate: IsVisible);
+            if (!IsVisible)
+            {
+                _windowPreview.Close();
+            }
+        };
         AccessibilityThemeManager.HighContrastChanged += OnHighContrastChanged;
         _magTimer = new RenderFrameTicker(StepMagnification);
         if (DockFrameDiagnostics.CanStart)
@@ -433,6 +456,7 @@ public partial class IceBlueDockWindow : Window
     private void HideFromApp()
     {
         CloseActionHint();
+        _windowPreview.Close();
         StopMagnification(animateReturn: false);
         _isChangingVisibilityByApp = true;
         try
@@ -467,6 +491,10 @@ public partial class IceBlueDockWindow : Window
         }
 
         var edge = CurrentEdge;
+        if (!_state.HoverWindowPreview)
+        {
+            _windowPreview.Close();
+        }
         _glass.SetFrostedGlass(_state.FrostedGlass);
         _glass.SetFullTintOpacity(!_state.FollowCardLook);
         _handleWindow?.SetFrostedGlass(_state.FrostedGlass);
@@ -487,6 +515,7 @@ public partial class IceBlueDockWindow : Window
         ApplyOverflowLayout(thicknessDip, overflowDip);
         if (_renderedEdge != edge)
         {
+            _windowPreview.Close();
             _lastSignature = string.Empty;
             _lastStructureKey = string.Empty;
             ApplyItems(_items);
@@ -861,6 +890,7 @@ public partial class IceBlueDockWindow : Window
             _openMenu = null;
         }
         CloseActionHint();
+        _windowPreview.Dispose();
         EndExternalDrag();
         _glass.Dispose();
         _morph.Snap();
@@ -988,6 +1018,7 @@ public partial class IceBlueDockWindow : Window
             {
                 _itemButtons[index].Button.Item = items[index];
             }
+            _windowPreview.Refresh();
             return;
         }
 
@@ -1011,9 +1042,11 @@ public partial class IceBlueDockWindow : Window
             {
                 ApplyState();
             }
+            _windowPreview.Refresh();
             return;
         }
 
+        _windowPreview.Close();
         ClearDragTargetVisual();
         ClearPinDragIndicator();
         StopMagnification(animateReturn: false);
@@ -1091,6 +1124,7 @@ public partial class IceBlueDockWindow : Window
             Focusable = true
         };
         ApplyToolTipPlacement(button);
+        button.MouseEnter += (_, _) => _windowPreview.HoverNonPreviewAnchor();
         AutomationProperties.SetName(button, "查看全部应用");
         button.Click += (_, _) =>
         {
@@ -1136,7 +1170,8 @@ public partial class IceBlueDockWindow : Window
         AutomationProperties.SetHelpText(button, "单击打开 Windows 开始菜单；右键或按菜单键、Shift+F10 打开系统快捷菜单");
         button.Click += async (_, _) =>
         {
-            var result = await ShellSurfaceService.OpenStartMenuAsync();
+            _windowPreview.Close();
+            var result = await ShellSurfaceService.ToggleStartMenuAsync(_appBar?.Monitor?.MonitorHandle ?? 0);
             if (result != ShellSurfaceResult.Opened)
             {
                 CommandFailed?.Invoke(WindowActivationRules.FormatStartMenuBlockedMessage(
@@ -1278,6 +1313,7 @@ public partial class IceBlueDockWindow : Window
             Focusable = true
         };
         ApplyToolTipPlacement(button);
+        button.MouseEnter += (_, _) => _windowPreview.HoverNonPreviewAnchor();
         AutomationProperties.SetName(button, name);
         AddHoverZoom(button, icon);
         return button;
@@ -1391,6 +1427,7 @@ public partial class IceBlueDockWindow : Window
             HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
+        dot.SetResourceReference(Border.BackgroundProperty, "DockRunningDotBrush");
         if (edge == DockEdge.Left)
         {
             content.Children.Add(dot);
@@ -1413,8 +1450,10 @@ public partial class IceBlueDockWindow : Window
         };
         ApplyToolTipPlacement(button);
 
+        button.MouseEnter += (_, _) => _windowPreview.Hover(button);
         button.Click += (_, _) =>
         {
+            _windowPreview.Close();
             if (button.Item is not DockItem current) return;
             var currentName = DisplayNameOf(current);
             if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
@@ -1464,6 +1503,7 @@ public partial class IceBlueDockWindow : Window
         };
         button.PreviewMouseLeftButtonDown += (_, eventArgs) =>
         {
+            _windowPreview.Close();
             if (button.Item is not DockItem current) return;
             // Pinned apps are dragged to reorder; running apps are dragged in to pin them.
             _dragStart = eventArgs.GetPosition(this);
@@ -1602,7 +1642,7 @@ public partial class IceBlueDockWindow : Window
         }
         var isActive = item.IsActive;
         var activeChanged = previous?.IsActive != isActive;
-        if (attentionChanged || (!wantsAttention && activeChanged))
+        if (previous is null || runningChanged || attentionChanged || (!wantsAttention && activeChanged))
         {
             if (wantsAttention)
             {
@@ -2063,10 +2103,24 @@ public partial class IceBlueDockWindow : Window
                 return;
             }
             if (!revealResult.Succeeded && revealResult.OpenTrayRecommended
-                && revealResult.DirectTrayProcessIds is { Count: > 0 } directTrayPids
-                && await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(directTrayPids, cancellationToken))
+                && revealResult.DirectTrayProcessIds is { Count: > 0 } directTrayPids)
             {
-                return;
+                var targetExe = System.IO.Path.GetFileName(launchTarget.ExecutablePath) ?? "app";
+                var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(directTrayPids, cancellationToken);
+                Services.RuntimeDiagnostics.Record(
+                    "Dock.Wake",
+                    $"target={targetExe} path=DirectTray pids={directTrayPids.Count} result={(woke ? "ok" : "fallback")}");
+                if (woke)
+                {
+                    return;
+                }
+            }
+            else if (!revealResult.Succeeded)
+            {
+                var targetExe = System.IO.Path.GetFileName(launchTarget.ExecutablePath) ?? "app";
+                Services.RuntimeDiagnostics.Record(
+                    "Dock.Wake",
+                    $"target={targetExe} path=RevealOrLaunch result=failed openTray={revealResult.OpenTrayRecommended} elevation={revealResult.BlockedByElevation}");
             }
             if (!IsInvocationCurrent(generation))
             {
@@ -2224,12 +2278,19 @@ public partial class IceBlueDockWindow : Window
             }
             if (!result.Succeeded && result.OpenTrayRecommended)
             {
+                var targetExe = System.IO.Path.GetFileName(targetPin.ExecutablePath) ?? "app";
                 var attentionPids = new HashSet<uint>(instanceProcessIds);
                 if (latest.ProcessId != 0) attentionPids.Add(latest.ProcessId);
-                if (attentionPids.Count > 0
-                    && await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(attentionPids, cancellationToken))
+                if (attentionPids.Count > 0)
                 {
-                    return;
+                    var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(attentionPids, cancellationToken);
+                    Services.RuntimeDiagnostics.Record(
+                        "Dock.Wake",
+                        $"target={targetExe} path=AttentionDirectTray pids={attentionPids.Count} result={(woke ? "ok" : "fallback")}");
+                    if (woke)
+                    {
+                        return;
+                    }
                 }
                 if (!IsInvocationCurrent(generation))
                 {
@@ -2239,8 +2300,14 @@ public partial class IceBlueDockWindow : Window
                 if ((TryOpenTrayWithAttention?.Invoke(monitorHandle, attentionPids)
                         ?? TryOpenTrayForApplication?.Invoke(monitorHandle)) == true)
                 {
+                    Services.RuntimeDiagnostics.Record(
+                        "Dock.Wake",
+                        $"target={targetExe} path=OpenTrayPanel pids={attentionPids.Count}");
                     return;
                 }
+                Services.RuntimeDiagnostics.Record(
+                    "Dock.Wake",
+                    $"target={targetExe} path=AttentionFallback result=failed");
             }
             ReportCommandResultWithAnchor(result, anchor);
         }
@@ -2275,12 +2342,12 @@ public partial class IceBlueDockWindow : Window
         };
     }
 
-    private async Task FocusWindowFromMenuAsync(TrackedWindow window, string displayName)
+    private async Task FocusWindowFromMenuAsync(TrackedWindow window, string displayName, UIElement? anchor = null)
     {
         var result = await WindowCommandService.FocusAsync(
             window,
             DockNativeMethods.IsIconic(window.Handle),
-            displayName,
+            string.IsNullOrWhiteSpace(displayName) ? window.Title : displayName,
             elevatedHelper: ElevatedHelper,
             allowElevatedWindowControl: _state.AllowElevatedWindowControl);
         if (result.NoLiveWindows)
@@ -2288,7 +2355,50 @@ public partial class IceBlueDockWindow : Window
             RefreshWindows();
             return;
         }
-        Report(result);
+        ReportWithAnchor(result, anchor);
+    }
+
+    private DockItem? ResolvePreviewItem(UIElement anchor) =>
+        _itemButtons.FirstOrDefault(parts => ReferenceEquals(parts.Button, anchor))?.Button.Item;
+
+    private int CurrentMagnificationOverflowPx() =>
+        _topOverflowDip > 0d
+            ? Math.Max(0, (int)Math.Round(_topOverflowDip * CurrentMonitorDpiScale()))
+            : 0;
+
+    private double CurrentMonitorDpiScale()
+    {
+        if (_appBar?.Monitor is { Dpi: > 0 } monitor)
+        {
+            return monitor.Dpi / 96d;
+        }
+        var dpi = VisualTreeHelper.GetDpi(this);
+        return dpi.DpiScaleX > 0.1d ? dpi.DpiScaleX : 1d;
+    }
+
+    private PixelRect CurrentMonitorWorkArea()
+    {
+        if (_appBar?.Monitor is not { } monitor)
+        {
+            return default;
+        }
+        var live = DockAppBarController.GetLiveWorkingArea(monitor);
+        return live.HasArea ? live : monitor.WorkingArea;
+    }
+
+    private bool IsPreviewDarkSurface()
+    {
+        if (_lastAdaptiveDarkInk is { } darkInk)
+        {
+            return !darkInk;
+        }
+        if (TryFindResource("DockSurfaceBrush") is SolidColorBrush brush)
+        {
+            var color = brush.Color;
+            var luminance = (0.2126 * color.R + 0.7152 * color.G + 0.0722 * color.B) / 255d;
+            return luminance < 0.5d;
+        }
+        return false;
     }
 
     private async void LaunchNewInstance(DockItem item, string name)
@@ -2822,6 +2932,17 @@ public partial class IceBlueDockWindow : Window
 
     private void Report(WindowCommandResult result) => ReportWithAnchor(result, anchor: null);
 
+    private bool CloseWindowFromPreview(TrackedWindow window, UIElement? anchor)
+    {
+        var result = WindowCommandService.CloseSingle(window);
+        if (!result.Succeeded)
+        {
+            ReportWithAnchor(result, anchor);
+            return false;
+        }
+        return true;
+    }
+
     private void ReportWithAnchor(WindowCommandResult result, UIElement? anchor)
     {
         if (!result.Succeeded && !string.IsNullOrWhiteSpace(result.Message))
@@ -3008,6 +3129,7 @@ public partial class IceBlueDockWindow : Window
 
     private void OpenItemMenu(DockItem item, string name, UIElement? anchor = null)
     {
+        _windowPreview.Close();
         var menu = anchor is null
             ? CreateMenu()
             : CreateMenu(anchor, InwardMenuPlacement(CurrentEdge));
@@ -3177,8 +3299,12 @@ public partial class IceBlueDockWindow : Window
         {
             existing.IsOpen = false;
         }
-        var darkSurface = IsDarkDockSurface();
-        var menu = new NonActivatingPopupMenu(placementTarget ?? DockSurface, placement, darkSurface);
+        var palette = BingLan.Core.TopBar.TopBarSearchLookRules.ResolveForDock(_style, _state);
+        var menu = new NonActivatingPopupMenu(
+            placementTarget ?? DockSurface,
+            placement,
+            darkSurface: !palette.UseDarkInk,
+            palette: palette);
         menu.Opened += (_, _) =>
         {
             _menuOpen = true;
@@ -3796,7 +3922,8 @@ public partial class IceBlueDockWindow : Window
         var temporaryTaskbarReveal = IsTemporaryTaskbarRevealActive?.Invoke() == true
             && (edge == DockEdge.Bottom || TaskbarCoversDock());
         var shouldYield = temporaryTaskbarReveal
-            || (isSystemSurface
+            || (!ShellSurfaceService.IsShellMenuInteractionActive
+                && isSystemSurface
                 && DockVacateRules.ShouldYieldToSystemSurface(surfaceKind, surfaceBounds, monitor.Bounds, bounds)
                 && (surfaceKind != SystemSurfaceKind.Taskbar || TaskbarCoversDock()));
         if (YieldToSystemMenu(shouldYield)) return;
@@ -3875,6 +4002,10 @@ public partial class IceBlueDockWindow : Window
             directTrueFullScreen,
             backingFullScreen || unobstructedMonitorFullScreen);
         _trueFullScreenForeground = trueFullScreen;
+        if (trueFullScreen || _suppressedBySystemMenu)
+        {
+            _windowPreview.Close();
+        }
         var effectiveMaximizedOnDockMonitor = maximizedOnDockMonitor || backingMaximizedOnDockMonitor;
         var checkedMonitorForMaximized = !effectiveMaximizedOnDockMonitor
             && _state.ReleaseForBackgroundMaximizedWindow
@@ -3971,7 +4102,8 @@ public partial class IceBlueDockWindow : Window
         }
         effectiveOverlaps |= monitorOverlaps;
         effectiveOverlapMaximized |= monitorMaximized;
-        var pointerOverDock = pointerOverStrip || pointerOverHandle;
+        var pointerOverPreview = _windowPreview.ContainsScreenPoint(cursor.X, cursor.Y);
+        var pointerOverDock = pointerOverStrip || pointerOverHandle || pointerOverPreview;
         var input = new DockAutoHideInput(
             // This input is only built while smart-hiding, where a maximized window on
             // this monitor is guaranteed to take over the strip the moment the
@@ -3995,6 +4127,7 @@ public partial class IceBlueDockWindow : Window
                     edge),
             PointerOverDock: pointerOverDock,
             InteractionActive: _menuOpen || _hintOpen || _dragging || _externalDragActive
+                || _windowPreview.IsActive || ShellSurfaceService.IsShellMenuInteractionActive
                 || now < _attentionRevealUntil || now < _handleRevealUntil,
             OverlapIsMaximizedWindow: effectiveOverlapMaximized);
         if (_trueFullScreenForeground && _morph.IsCollapsing)
@@ -4163,6 +4296,9 @@ public partial class IceBlueDockWindow : Window
     // widened) placement; the completion restores the strip placement and hides.
     private void BeginSmartHide()
     {
+        Services.RuntimeDiagnostics.RecordDetail(
+            "Dock.Hide",
+            $"begin morph={MorphEnabled} trueFullScreen={_trueFullScreenForeground} handleAllowed={_handleAllowed}");
         CloseActionHint();
         StopMagnification(animateReturn: false);
         if (!MorphEnabled
