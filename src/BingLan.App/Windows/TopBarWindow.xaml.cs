@@ -3311,6 +3311,7 @@ public sealed partial class TopBarWindow : Window
         : _networkFlyout is { IsOpen: true } n ? n
         : _inputMethodFlyout is { IsOpen: true } im ? im
         : _peripheralFlyout is { IsOpen: true } peripheral ? peripheral
+        : _powerFlyout is { IsOpen: true } power ? power
         : _clockFlyout is { IsOpen: true } c ? c
         : _todoFlyout is { IsOpen: true } t ? t
         : null;
@@ -3372,6 +3373,7 @@ public sealed partial class TopBarWindow : Window
             TryCloseOnOutsideClick(_clockFlyout, cursor);
             TryCloseOnOutsideClick(_inputMethodFlyout, cursor);
             TryCloseOnOutsideClick(_peripheralFlyout, cursor);
+            TryCloseOnOutsideClick(_powerFlyout, cursor);
             TryCloseSystemFlyoutsOnOutsideClick(cursor);
             return;
         }

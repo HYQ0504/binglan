@@ -74,7 +74,8 @@ public partial class TopBarWindow
         || _todoFlyout?.IsOpen == true
         || _clockFlyout?.IsOpen == true
         || _inputMethodFlyout?.IsOpen == true
-        || _peripheralFlyout?.IsOpen == true;
+        || _peripheralFlyout?.IsOpen == true
+        || _powerFlyout?.IsOpen == true;
 
     private void CloseAllHoverToolTips()
     {
@@ -146,6 +147,7 @@ public partial class TopBarWindow
         flyout == _volumeFlyout ? TopBarModuleKind.Volume
         : flyout == _batteryFlyout ? TopBarModuleKind.Battery
         : flyout == _networkFlyout ? TopBarModuleKind.Network
+        : flyout == _powerFlyout ? TopBarModuleKind.Power
         : null;
 
     private void AttachVolumeQuickWheel(Button button)
