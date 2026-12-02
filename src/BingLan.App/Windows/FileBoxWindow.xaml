@@ -44,6 +44,17 @@
             </Style.Triggers>
         </Style>
 
+        <Style x:Key="FramelessIconNameBlockStyle" TargetType="{x:Type local:TrimmedTextBlock}">
+            <Setter Property="Foreground"
+                    Value="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsFramelessVisual, RelativeSource={RelativeSource AncestorType={x:Type local:FileBoxWindow}}}" Value="True">
+                    <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                    <Setter Property="Effect" Value="{StaticResource FramelessIconTextShadow}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
         <!-- Shared by every tile; the menu targets whichever tile right-clicked it, and a
              right click inside a multi-selection swaps in the batch menu instead. -->
         <ContextMenu x:Key="FileTileContextMenu"
@@ -232,24 +243,23 @@
                            Source="{Binding Icon}"
                            Stretch="Uniform"/>
                     <StackPanel Grid.Row="1" Margin="1,2,1,0">
-                        <!-- 名称不截断，按磁贴宽度整段折行显示，和资源管理器里看到的一致。 -->
-                        <TextBlock HorizontalAlignment="Center"
-                                   Style="{StaticResource FramelessIconNameTextStyle}"
-                                   FontSize="{StaticResource CardFont.Body}"
-                                   TextAlignment="Center"
-                                   TextWrapping="Wrap"
-                                   Text="{Binding Name}">
-                            <TextBlock.ToolTip>
-                                <TextBlock>
-                                    <TextBlock.Text>
-                                        <MultiBinding StringFormat="{}{0}&#x0a;{1}">
-                                            <Binding Path="Name"/>
-                                            <Binding Path="Path"/>
-                                        </MultiBinding>
-                                    </TextBlock.Text>
-                                </TextBlock>
-                            </TextBlock.ToolTip>
-                        </TextBlock>
+                        <StackPanel.ToolTip>
+                            <TextBlock>
+                                <TextBlock.Text>
+                                    <MultiBinding StringFormat="{}{0}&#x0a;{1}">
+                                        <Binding Path="Name"/>
+                                        <Binding Path="Path"/>
+                                    </MultiBinding>
+                                </TextBlock.Text>
+                            </TextBlock>
+                        </StackPanel.ToolTip>
+                        <!-- 和桌面图标一致：未选中最多两行、超出打省略号；选中后换成完整名称。 -->
+                        <local:TrimmedTextBlock x:Name="TileName"
+                                                HorizontalAlignment="Stretch"
+                                                Style="{StaticResource FramelessIconNameBlockStyle}"
+                                                FontSize="{StaticResource CardFont.Body}"
+                                                MaxLines="2"
+                                                SourceText="{Binding Name}"/>
                         <TextBlock x:Name="InvalidLabel"
                                    HorizontalAlignment="Center"
                                    Foreground="{DynamicResource WidgetSecondaryTextBrush}"
@@ -270,6 +280,7 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsSelected}" Value="True">
                     <Setter TargetName="SelectionHighlight" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="TileName" Property="MaxLines" Value="0"/>
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>

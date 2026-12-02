@@ -173,6 +173,8 @@ public partial class FileBoxWindow
             {
                 _foldAnimator.Snap();
             }
+
+            ScheduleFitHeightToContent();
         }
         RefreshTabStripLayout();
         RefreshAutoCollapseTimer();
@@ -221,5 +223,56 @@ public partial class FileBoxWindow
         }
 
         return desiredHeight;
+    }
+
+    private bool _fitScheduled;
+
+    /// <summary>
+    /// 文件名折成两行后内容会比旧版高一些，固定高度的盒子会把最后一行压到页脚下面。
+    /// 这里在布局稳定后检查列表是否还有滚动余量，有就把盒子长高到刚好放下（不超过屏幕可用高度）。
+    /// </summary>
+    internal void ScheduleFitHeightToContent()
+    {
+        if (_fitScheduled)
+        {
+            return;
+        }
+
+        _fitScheduled = true;
+        Dispatcher.BeginInvoke(
+            System.Windows.Threading.DispatcherPriority.Loaded,
+            new Action(() =>
+            {
+                _fitScheduled = false;
+                FitHeightToContent();
+            }));
+    }
+
+    private void FitHeightToContent()
+    {
+        if (!IsLoaded || State.IsCollapsed || IsEdgeDockExpanded || IsEdgeDockSuspended || _foldAnimator.IsAnimating)
+        {
+            return;
+        }
+
+        var extra = FileListScrollViewer.ScrollableHeight;
+        if (double.IsNaN(extra) || extra <= 0.5d)
+        {
+            return;
+        }
+
+        var target = ClampExpandedHeightToWorkArea(Height + extra);
+        var delta = target - Height;
+        if (delta <= 0.5d)
+        {
+            return;
+        }
+
+        if (ExpandsUpward)
+        {
+            Top -= delta;
+        }
+
+        Height = target;
     }
 }
