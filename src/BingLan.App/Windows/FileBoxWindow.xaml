@@ -55,6 +55,25 @@
             </Style.Triggers>
         </Style>
 
+        <!-- 悬停整个磁贴时浮出完整名称，只在提示层显示，不参与盒子布局。 -->
+        <Style x:Key="FileTileToolTipStyle" TargetType="ToolTip">
+            <Setter Property="HasDropShadow" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToolTip">
+                        <Border Background="#F2202020"
+                                BorderBrush="#33FFFFFF"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="9,6"
+                                MaxWidth="380">
+                            <ContentPresenter/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Shared by every tile; the menu targets whichever tile right-clicked it, and a
              right click inside a multi-selection swaps in the batch menu instead. -->
         <ContextMenu x:Key="FileTileContextMenu"
@@ -202,7 +221,25 @@
                     PreviewMouseRightButtonDown="FileTile_PreviewMouseRightButtonDown"
                     PreviewMouseMove="FileTile_PreviewMouseMove"
                     Click="FileTile_Click"
+                    ToolTipService.InitialShowDelay="450"
+                    ToolTipService.ShowDuration="30000"
+                    ToolTipService.Placement="Mouse"
                     ContextMenu="{StaticResource FileTileContextMenu}">
+                <Button.ToolTip>
+                    <ToolTip Style="{StaticResource FileTileToolTipStyle}" Placement="Mouse">
+                        <StackPanel MaxWidth="360">
+                            <TextBlock Text="{Binding PlacementTarget.DataContext.Name, RelativeSource={RelativeSource AncestorType={x:Type ToolTip}}}"
+                                       FontSize="13"
+                                       Foreground="#FFFFFFFF"
+                                       TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding PlacementTarget.DataContext.Path, RelativeSource={RelativeSource AncestorType={x:Type ToolTip}}}"
+                                       Margin="0,3,0,0"
+                                       FontSize="11"
+                                       Foreground="#B8FFFFFF"
+                                       TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </ToolTip>
+                </Button.ToolTip>
                 <Button.Template>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="TileSurface"
@@ -258,16 +295,6 @@
                            Source="{Binding Icon}"
                            Stretch="Uniform"/>
                     <StackPanel Grid.Row="1" Margin="1,2,1,0">
-                        <StackPanel.ToolTip>
-                            <TextBlock>
-                                <TextBlock.Text>
-                                    <MultiBinding StringFormat="{}{0}&#x0a;{1}">
-                                        <Binding Path="Name"/>
-                                        <Binding Path="Path"/>
-                                    </MultiBinding>
-                                </TextBlock.Text>
-                            </TextBlock>
-                        </StackPanel.ToolTip>
                         <!-- 和桌面图标一致：未选中最多两行、超出打省略号；选中后换成完整名称。 -->
                         <local:TrimmedTextBlock x:Name="TileName"
                                                 HorizontalAlignment="Stretch"
