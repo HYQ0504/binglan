@@ -228,6 +228,9 @@
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="TileSurface" Property="BorderBrush" Value="{DynamicResource CardFocusBorderBrush}"/>
                                 <Setter TargetName="TileSurface" Property="BorderThickness" Value="1.5"/>
+                                <!-- 焦点框是靠边框画出来的，用负外边距抵掉它的厚度，
+                                     免得点中某个磁贴时整行被撑高、图标往下跳。 -->
+                                <Setter TargetName="TileSurface" Property="Margin" Value="-1.5"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -237,9 +240,11 @@
                         <RowDefinition Height="45"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <!-- 选中高亮垫在内容之下，与悬停/焦点背景互不争用同一属性。 -->
+                    <!-- 选中高亮垫在内容之下，与悬停/焦点背景互不争用同一属性。
+                         负外边距抵掉边框厚度，选中与否都不改变磁贴的测量尺寸。 -->
                     <Border x:Name="SelectionHighlight"
                             Grid.RowSpan="2"
+                            Margin="-1.5"
                             Background="{DynamicResource CardInteractiveSelectedBrush}"
                             BorderBrush="{DynamicResource CardSelectionBorderBrush}"
                             BorderThickness="1.5"

@@ -135,7 +135,15 @@ public sealed class TrimmedTextBlock : Control
         }
 
         var layout = Resolve(text, width);
-        return new Size(Math.Min(width, layout.Width), layout.Height);
+        // 始终按 MaxLines 行的标准高度占位：只有一行名字的图标不会被压矮，
+        // 选中换行/取消选中也不会改变磁贴高度，整行图标就不会上下跳。
+        var height = layout.Height;
+        if (MaxLines > 0)
+        {
+            height = Math.Max(height, Create("国", width).Height * MaxLines);
+        }
+
+        return new Size(Math.Min(width, layout.Width), height);
     }
 
     protected override void OnRender(DrawingContext drawingContext)
