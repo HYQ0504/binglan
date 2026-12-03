@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Media.Animation;
+using BingLan.App.Interop;
 using BingLan.App.Services;
 using BingLan.Core.Models;
 
@@ -11,6 +12,8 @@ public partial class FileBoxWindow
     {
         Interval = TimeSpan.FromSeconds(FileBoxHoverRevealRules.DefaultHideDelaySeconds)
     };
+    // 折叠成标题条只有 48 DIP 左右；窗口高于这个门限就说明屏幕上还是开着的。
+    private const double ExpandedHeightThresholdDip = 96d;
     private bool _isIdleHiddenVisual;
     private bool _isPeekRevealed;
     private bool _isSettingsRevealed;
@@ -30,16 +33,47 @@ public partial class FileBoxWindow
     /// <summary>
     /// An expanded box is being interacted with, so it must stay above ordinary windows for as
     /// long as it is open. Collapsing drops it back to the desktop layer on the next watcher tick.
+    /// The collapse is counted as still open while the fold animation runs: the window is visibly
+    /// full height for a few hundred milliseconds after the pointer left, and dropping the boost
+    /// the instant the state flips left the still-open box behind the next window the user touched.
     /// Boxes that are visually hidden (idle-transparent, occluded by another expanded box, docked
     /// but not revealed, or the unclaimed-desktop layer) are excluded: floating an invisible
     /// window would steal clicks without showing anything.
     /// </summary>
     internal bool ShouldRaiseWhileExpanded =>
-        !State.IsCollapsed
+        IsOpenOnScreen
         && !IsIdleHiddenVisual
         && !IsOccludedByExpandedBox
         && !IsUnclaimedDesktop
         && (!IsEdgeDocked || IsEdgeDockExpanded);
+
+    /// <summary>
+    /// Whether the box currently reads as open on screen. The folded state flag flips as soon as
+    /// a collapse starts, but the window stays full height for the whole fold animation, and a
+    /// rebuild or an interrupted animation can leave it tall even after the flag flipped. Judging
+    /// by the real window height as well keeps the boost on for exactly as long as something is
+    /// visibly open; once it is down to title-bar height it drops back to the desktop layer.
+    /// </summary>
+    private bool IsOpenOnScreen
+    {
+        get
+        {
+            if (!State.IsCollapsed || IsFoldAnimating)
+            {
+                return true;
+            }
+
+            var handle = WindowHandle;
+            if (handle == 0 || !DockNativeMethods.GetWindowRect(handle, out var rect))
+            {
+                return false;
+            }
+
+            var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
+            var threshold = (int)Math.Ceiling(ExpandedHeightThresholdDip * dpi.DpiScaleY);
+            return rect.Bottom - rect.Top > threshold;
+        }
+    }
 
     internal void TouchOverlapRecency() => _overlapRecencyOrder = System.Diagnostics.Stopwatch.GetTimestamp();
 
