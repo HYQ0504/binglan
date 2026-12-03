@@ -1639,18 +1639,24 @@ public class WidgetWindowBase : Window
         // 被前台窗口（豆包、资源管理器）压住——表现就是“展开却不置顶”。
         if (_foregroundBoost)
         {
-            // 浮起期间把任何 Z 序请求都改写成置顶：折叠动画的每帧布局、桌面层重排、
-            // 或者别处把窗口压下去，统统不能把盒子撤出置顶带。
-            if ((long)position.InsertAfter != -1 || (position.Flags & NativeMethods.SwpNoZOrder) != 0)
+            // 浮起期间不允许掉出置顶带。但已经在置顶带里时不能再抢到该带的最上面：
+            // 否则自家右键菜单（也是置顶弹窗）会被卡片反复盖住。
+            if (!NativeMethods.IsTopmostWindow(WindowHandle))
             {
                 position.InsertAfter = DockNativeMethods.HwndTopmost;
                 position.Flags &= ~NativeMethods.SwpNoZOrder;
                 Marshal.StructureToPtr(position, lParam, false);
                 action = "force-topmost";
             }
-            else
+            else if ((long)position.InsertAfter == -1 && (position.Flags & NativeMethods.SwpNoZOrder) == 0)
             {
                 action = "pass-boost";
+            }
+            else
+            {
+                position.Flags |= NativeMethods.SwpNoZOrder;
+                Marshal.StructureToPtr(position, lParam, false);
+                action = "hold-topmost";
             }
         }
         else if (_raisedAboveDesktop && !_keepRaisedDesktopOrder)

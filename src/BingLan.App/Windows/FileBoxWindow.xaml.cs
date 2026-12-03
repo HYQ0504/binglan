@@ -3399,6 +3399,60 @@ public partial class FileBoxWindow : WidgetWindowBase
         }
     }
 
+    private System.Windows.Threading.DispatcherTimer? _contextMenuTopmostTimer;
+    private nint _contextMenuHandle;
+
+    /// <summary>
+    /// Keeps a right-click menu above the card. While the card is expanded it sits in the topmost
+    /// band, and WPF popups are ordinary windows, so the menu would otherwise open underneath it.
+    /// </summary>
+    private void KeepContextMenuAboveCard(System.Windows.Controls.ContextMenu menu)
+    {
+        if (PresentationSource.FromVisual(menu) is not System.Windows.Interop.HwndSource { Handle: var handle }
+            || handle == 0)
+        {
+            return;
+        }
+
+        _contextMenuHandle = handle;
+        _contextMenuTopmostTimer ??= new System.Windows.Threading.DispatcherTimer(
+            System.Windows.Threading.DispatcherPriority.Input)
+        {
+            Interval = TimeSpan.FromMilliseconds(80)
+        };
+        _contextMenuTopmostTimer.Tick -= OnContextMenuTopmostTick;
+        _contextMenuTopmostTimer.Tick += OnContextMenuTopmostTick;
+        RaiseContextMenu();
+        _contextMenuTopmostTimer.Start();
+    }
+
+    private void OnContextMenuTopmostTick(object? sender, EventArgs e) => RaiseContextMenu();
+
+    /// <summary>
+    /// Lifts the open menu into the topmost band while it is not there yet. Once it is there the
+    /// card stops competing for the top of that band, so no per-tick raising is needed.
+    /// </summary>
+    private void RaiseContextMenu()
+    {
+        var handle = _contextMenuHandle;
+        if (handle == 0 || NativeMethods.IsTopmostWindow(handle) || !DockNativeMethods.IsWindowVisible(handle))
+        {
+            return;
+        }
+
+        NativeMethods.SetWindowPos(
+            handle,
+            DockNativeMethods.HwndTopmost,
+            0, 0, 0, 0,
+            NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate);
+    }
+
+    private void ReleaseContextMenuTopmost()
+    {
+        _contextMenuTopmostTimer?.Stop();
+        _contextMenuHandle = 0;
+    }
+
     private void HookAutoCollapseContextMenus()
     {
         System.Windows.Controls.ContextMenu?[] menus =
@@ -3418,6 +3472,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             }
             menu.Opened += (_, _) =>
             {
+                KeepContextMenuAboveCard(menu);
                 RefreshAutoCollapseTimer();
                 RefreshHoverExpandTimer();
                 RefreshHoverRevealState();
@@ -3425,6 +3480,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             };
             menu.Closed += (_, _) =>
             {
+                ReleaseContextMenuTopmost();
                 RefreshAutoCollapseTimer();
                 RefreshHoverExpandTimer();
                 RefreshHoverRevealState();
