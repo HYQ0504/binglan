@@ -268,7 +268,11 @@ public sealed class LocalStateStore
 
             if (rotateCurrentPrimary)
             {
-                File.Replace(temporaryPath, StatePath, backupPath, ignoreMetadataErrors: true);
+                // 备份与替换自己做：ReplaceFile 的备份参数在部分机器上会把上一版备份丢进
+                // 回收站，用户会看到回收站被 widgets.json.bak 反复刷屏。复制备份再覆盖主文件
+                // 的语义相同（备份 = 替换前的原文件），且不经过那条删除路径。
+                File.Copy(StatePath, backupPath, overwrite: true);
+                File.Move(temporaryPath, StatePath, overwrite: true);
             }
             else
             {
