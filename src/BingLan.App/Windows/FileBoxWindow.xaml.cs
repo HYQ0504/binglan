@@ -2197,7 +2197,7 @@ public partial class FileBoxWindow : WidgetWindowBase
         }
 
         LauncherIconCache.Remove(LauncherIconCache.KeyForFileBoxPath(tile.Path));
-        LauncherIconCache.Remove(ThumbnailKeyForPath(tile.Path));
+        LauncherIconCache.RemovePrefix(ThumbnailKeyPrefix(tile.Path));
         ShellIconProvider.InvalidateIconForPath(tile.Path);
         await ProbeTilesAsync([tile], loadMissingIcons: true, forceReloadIcon: true);
     }
@@ -3322,6 +3322,25 @@ public partial class FileBoxWindow : WidgetWindowBase
         _ = ProbeTilesAsync([tile], loadMissingIcons: tile.Icon is null);
     }
 
+    /// <summary>
+    /// Redraws the tiles whose files were rewritten, the same way the desktop repaints an
+    /// icon after a save. Paths that no tile in this window holds are ignored.
+    /// </summary>
+    public void RefreshIconsForPaths(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0)
+        {
+            return;
+        }
+        var changed = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+        var tiles = _items.Where(tile => changed.Contains(tile.Path)).ToArray();
+        if (tiles.Length == 0)
+        {
+            return;
+        }
+        _ = ProbeTilesAsync(tiles, loadMissingIcons: false, forceReloadIcon: true);
+    }
+
     private async Task ProbeTilesAsync(
         IReadOnlyList<FileTile> tiles,
         bool loadMissingIcons,
@@ -3423,13 +3442,33 @@ public partial class FileBoxWindow : WidgetWindowBase
             () => ShellIconProvider.GetIcon(path));
     }
 
-    private static string ThumbnailKeyForPath(string path) => "filebox\0thumbnail\0" + path;
+    private static string ThumbnailKeyPrefix(string path) => "filebox\0thumbnail\0" + path + "\0";
+
+    private static string ThumbnailKeyForPath(string path)
+    {
+        // Explorer drops a file's cached thumbnail when its bytes change. Keyed on the path
+        // alone, this cache would keep returning the bitmap it decoded the first time.
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Exists)
+            {
+                return ThumbnailKeyPrefix(path) + info.LastWriteTimeUtc.Ticks + "\0" + info.Length;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            // A path that cannot be stamped still gets a stable key.
+        }
+        return ThumbnailKeyPrefix(path) + "0";
+    }
 
     private static ImageSource? ReloadSharedIcon(string path)
     {
         var key = LauncherIconCache.KeyForFileBoxPath(path);
         LauncherIconCache.Remove(key);
-        LauncherIconCache.Remove(ThumbnailKeyForPath(path));
+        LauncherIconCache.RemovePrefix(ThumbnailKeyPrefix(path));
         ShellIconProvider.InvalidateIconForPath(path);
         return LoadSharedIcon(path);
     }

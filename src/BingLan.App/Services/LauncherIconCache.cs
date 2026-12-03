@@ -214,6 +214,41 @@ internal static class LauncherIconCache
         }
     }
 
+    /// <summary>
+    /// Removes every entry whose key starts with <paramref name="prefix"/>. Cache keys that
+    /// carry a version stamp (file thumbnails keyed by modify time and length) can only be
+    /// identified by their stable prefix when the caller wants to drop the stale one.
+    /// </summary>
+    internal static void RemovePrefix(string prefix)
+    {
+        lock (Gate)
+        {
+            List<string>? doomed = null;
+            foreach (var key in Icons.Keys)
+            {
+                if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    (doomed ??= []).Add(key);
+                }
+            }
+            if (doomed is null)
+            {
+                return;
+            }
+            foreach (var key in doomed)
+            {
+                if (Icons.Remove(key, out var existing))
+                {
+                    AccessOrder.Remove(existing.Node);
+                }
+            }
+            if (Icons.Count == 0)
+            {
+                StopIdleTrimLocked();
+            }
+        }
+    }
+
     internal static void Clear()
     {
         lock (Gate)

@@ -146,7 +146,8 @@ public sealed partial class WidgetCoordinator : IDisposable
         _weatherService = new WeatherService();
         _citySearchService = new CityLookupService();
         _mappingWatcher = new FileMappingWatchService(
-            SweepGoneFileMappings, ImportNewDesktopEntries, FollowRenamedFileMappings);
+            SweepGoneFileMappings, ImportNewDesktopEntries, FollowRenamedFileMappings,
+            RefreshFileBoxIconsForPaths);
         _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
         _saveTimer.Tick += (_, _) => SaveDeferred();
         _trayIcon = BuildTrayIcon(interactiveQa);
@@ -4310,6 +4311,22 @@ public sealed partial class WidgetCoordinator : IDisposable
                      .Where(candidate => boxIds.Any(candidate.ContainsBox)))
         {
             window.RefreshAfterMappingsChanged();
+        }
+    }
+
+    /// <summary>
+    /// A file inside a box was rewritten: let the owning window redraw its thumbnail.
+    /// Windows that hold none of the paths ignore the call.
+    /// </summary>
+    private void RefreshFileBoxIconsForPaths(IReadOnlyList<string> paths)
+    {
+        if (_isExiting || paths.Count == 0)
+        {
+            return;
+        }
+        foreach (var window in _windows.OfType<FileBoxWindow>())
+        {
+            window.RefreshIconsForPaths(paths);
         }
     }
 

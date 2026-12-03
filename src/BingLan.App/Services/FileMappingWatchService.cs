@@ -17,16 +17,24 @@ public sealed class FileMappingWatchService : IDisposable
     private static readonly TimeSpan BatchDelay = TimeSpan.FromSeconds(1);
     /// <summary>How long a disappearance this app caused keeps being treated as expected.</summary>
     private static readonly TimeSpan ExpectedRemovalLifetime = TimeSpan.FromSeconds(15);
+    /// <summary>
+    /// How long write notifications are coalesced before a box redraws a tile: a long save
+    /// fires many Changed events, and the thumbnail only needs the final bytes.
+    /// </summary>
+    private static readonly TimeSpan ModifiedDelay = TimeSpan.FromSeconds(1.5);
 
     private readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _pendingImports = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> _visibilityCandidates = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> _expectedRemovals = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _pendingModifications = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _sweepTimer;
     private readonly DispatcherTimer _importTimer;
+    private readonly DispatcherTimer _modifiedTimer;
     private readonly Func<Task> _sweep;
     private readonly Func<IReadOnlyList<string>, Task<IReadOnlySet<string>>> _import;
     private readonly Action<string, string> _renamed;
+    private readonly Action<IReadOnlyList<string>> _modified;
     private HashSet<string> _mappingDirectories = new(StringComparer.OrdinalIgnoreCase);
     // Watcher threads read the routing table. Directory snapshots are updated on the UI thread.
     private volatile Dictionary<string, DesktopSnapshot> _importDirectories = new(StringComparer.OrdinalIgnoreCase);
@@ -42,16 +50,36 @@ public sealed class FileMappingWatchService : IDisposable
     }
 
     public FileMappingWatchService(Func<Task> sweep, Func<IReadOnlyList<string>, Task<IReadOnlySet<string>>> import,
-        Action<string, string> renamed)
+        Action<string, string> renamed, Action<IReadOnlyList<string>> modified)
     {
         _sweep = sweep;
         _import = import;
         _renamed = renamed;
+        _modified = modified;
         _sweepTimer = new DispatcherTimer { Interval = BatchDelay };
         _sweepTimer.Tick += (_, _) =>
         {
             _sweepTimer.Stop();
             _ = _sweep();
+        };
+        _modifiedTimer = new DispatcherTimer { Interval = ModifiedDelay };
+        _modifiedTimer.Tick += (_, _) =>
+        {
+            _modifiedTimer.Stop();
+            if (_pendingModifications.Count == 0)
+            {
+                return;
+            }
+            var paths = _pendingModifications.ToArray();
+            _pendingModifications.Clear();
+            try
+            {
+                _modified(paths);
+            }
+            catch (Exception)
+            {
+                // A failed redraw only leaves the old thumbnail in place; the next write fixes it.
+            }
         };
         _importTimer = new DispatcherTimer { Interval = BatchDelay };
         _importTimer.Tick += (_, _) =>
@@ -202,7 +230,8 @@ public sealed class FileMappingWatchService : IDisposable
         {
             watcher = new FileSystemWatcher(directory)
             {
-                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.Attributes,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.Attributes
+                    | NotifyFilters.LastWrite,
                 IncludeSubdirectories = false
             };
             watcher.Deleted += (sender, e) =>
@@ -221,7 +250,11 @@ public sealed class FileMappingWatchService : IDisposable
                 RequestDesktopChange(directory, sender, removed: e.OldFullPath, added: e.FullPath);
             };
             watcher.Created += (sender, e) => RequestDesktopChange(directory, sender, removed: null, added: e.FullPath);
-            watcher.Changed += (sender, e) => RequestVisibilityCheck(directory, sender, e.FullPath);
+            watcher.Changed += (sender, e) =>
+            {
+                RequestVisibilityCheck(directory, sender, e.FullPath);
+                QueueIconRefresh(directory, sender, e.FullPath);
+            };
             watcher.Error += (sender, e) =>
             {
                 RequestSweep();
@@ -302,6 +335,26 @@ public sealed class FileMappingWatchService : IDisposable
             {
                 RequestSweep();
             }
+        });
+    }
+
+    /// <summary>
+    /// A file whose bytes changed keeps its box slot but has a stale thumbnail. Explorer
+    /// redraws the icon after a save; this queues the same redraw, coalesced so that one
+    /// long write produces a single refresh instead of one per Changed event.
+    /// </summary>
+    private void QueueIconRefresh(string directory, object sender, string path)
+    {
+        _modifiedTimer.Dispatcher.BeginInvoke(() =>
+        {
+            if (_disposed
+                || !_watchers.TryGetValue(directory, out var current)
+                || !ReferenceEquals(current, sender))
+            {
+                return;
+            }
+            _pendingModifications.Add(path);
+            _modifiedTimer.Start();
         });
     }
 
@@ -455,7 +508,9 @@ public sealed class FileMappingWatchService : IDisposable
         _disposed = true;
         _sweepTimer.Stop();
         _importTimer.Stop();
+        _modifiedTimer.Stop();
         _pendingImports.Clear();
+        _pendingModifications.Clear();
         _visibilityCandidates.Clear();
         lock (_expectedRemovals)
         {

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using BingLan.Core.Models;
 
 namespace BingLan.Core.Services;
@@ -34,6 +35,38 @@ public sealed record DesktopEntrySnapshot(
 
 public static class FileMappingService
 {
+    /// <summary>
+    /// Explorer's own name ordering, via shlwapi's StrCmpLogicalW: digit runs compare as
+    /// numbers ("第2张" before "第10张") and Chinese/latin runs keep the shell's order.
+    /// </summary>
+    private sealed class ExplorerNameComparer : IComparer<string>
+    {
+        public int Compare(string? left, string? right)
+        {
+            if (ReferenceEquals(left, right))
+            {
+                return 0;
+            }
+            if (left is null)
+            {
+                return -1;
+            }
+            if (right is null)
+            {
+                return 1;
+            }
+            var logical = StrCmpLogicalW(left, right);
+            // Equal under the shell's rules still needs a stable tie-break so the order does
+            // not flip between runs.
+            return logical != 0 ? logical : StringComparer.OrdinalIgnoreCase.Compare(left, right);
+        }
+    }
+
+    private static readonly IComparer<string> ExplorerName = new ExplorerNameComparer();
+
+    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int StrCmpLogicalW(string left, string right);
+
     /// <summary>File type groups offered when choosing what a box collects.</summary>
     public static IReadOnlyList<CollectType> CollectTypes { get; } =
     [
@@ -882,16 +915,16 @@ public static class FileMappingService
         ordered = mode switch
         {
             FileMappingSortMode.Name => ordered
-                .OrderBy(GetDisplayName, StringComparer.CurrentCultureIgnoreCase)
+                .OrderBy(GetDisplayName, ExplorerName)
                 .ThenBy(item => item.Path, StringComparer.OrdinalIgnoreCase),
             FileMappingSortMode.Type => ordered
                 .OrderBy(item => GetTypeSortKey(item.Path), StringComparer.OrdinalIgnoreCase)
-                .ThenBy(GetDisplayName, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(GetDisplayName, ExplorerName)
                 .ThenBy(item => item.Path, StringComparer.OrdinalIgnoreCase),
             // Newest first; a target that no longer exists sinks to the end.
             FileMappingSortMode.Modified => ordered
                 .OrderByDescending(item => GetModifiedTime(item.Path))
-                .ThenBy(GetDisplayName, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(GetDisplayName, ExplorerName)
                 .ThenBy(item => item.Path, StringComparer.OrdinalIgnoreCase),
             _ => ordered
         };
