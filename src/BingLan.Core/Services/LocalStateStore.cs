@@ -243,7 +243,6 @@ public sealed class LocalStateStore
             var primary = ReadStateFile(StatePath, _lastSavedState);
             ThrowIfUnavailable(primary);
             var backupPath = StatePath + ".bak";
-            var temporaryPath = StatePath + ".tmp";
             var rotateCurrentPrimary = primary.Status == StateFileStatus.Valid
                 && primary.SchemaVersion >= AppState.CurrentSchemaVersion;
             if (primary.SchemaVersion > AppState.CurrentSchemaVersion)
@@ -264,24 +263,23 @@ public sealed class LocalStateStore
 
             var bytes = getSnapshot();
             Directory.CreateDirectory(DataDirectory);
-            File.WriteAllBytes(temporaryPath, bytes);
 
+            // 全程只覆盖内容，不写临时文件、不重命名、不删除任何文件。
+            // 原因：在部分机器上，配置目录里被移动覆盖或删除的文件会进回收站
+            // （File.Move 覆盖、File.Replace、File.Delete 实测都会），用户每动一次
+            // 收纳盒就发现回收站多出几条 widgets.json。备份用 Copy 覆盖内容、
+            // 主文件用 FileStream 原地截断重写，两条路径都不产生删除动作。
             if (rotateCurrentPrimary)
             {
-                // 备份与替换自己做：ReplaceFile 的备份参数在部分机器上会把上一版备份丢进
-                // 回收站，用户会看到回收站被 widgets.json.bak 反复刷屏。复制备份再覆盖主文件
-                // 的语义相同（备份 = 替换前的原文件），且不经过那条删除路径。
                 File.Copy(StatePath, backupPath, overwrite: true);
-                File.Move(temporaryPath, StatePath, overwrite: true);
+                OverwriteBytes(StatePath, bytes);
             }
             else
             {
                 if (migrationBackup.MigratedBytes is { } migrated)
                 {
                     WriteBackup("widgets-before-migration", migrationBackup.Bytes!);
-                    var temporaryBackupPath = backupPath + ".tmp";
-                    File.WriteAllBytes(temporaryBackupPath, migrated);
-                    File.Move(temporaryBackupPath, backupPath, true);
+                    OverwriteBytes(backupPath, migrated);
                 }
                 else if (migrationBackup.Status == StateFileStatus.Invalid)
                 {
@@ -291,10 +289,22 @@ public sealed class LocalStateStore
                 {
                     ArchiveState(NewerSchemaBackup, migrationBackup.Bytes!);
                 }
-                File.Move(temporaryPath, StatePath, true);
+                OverwriteBytes(StatePath, bytes);
             }
             _lastSavedState = bytes;
         }
+    }
+
+    /// <summary>
+    /// 原地重写文件内容：打开同一文件、清空、写入，不创建临时文件也不替换文件实体，
+    /// 因此不产生任何删除动作（见 SaveCore 里的说明）。
+    /// </summary>
+    private static void OverwriteBytes(string path, byte[] bytes)
+    {
+        using var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        stream.SetLength(0);
+        stream.Write(bytes, 0, bytes.Length);
+        stream.Flush(true);
     }
 
     private static void ThrowIfUnavailable(StateFile file)
