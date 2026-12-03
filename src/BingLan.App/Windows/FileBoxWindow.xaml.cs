@@ -1426,6 +1426,11 @@ public partial class FileBoxWindow : WidgetWindowBase
         string? firstError = null;
         var movedSources = new List<string>();
         var targetRoot = SafeFullPath(folder.Path);
+        if (!copyInto)
+        {
+            // The sweep may see these disappear before the move finishes; it must not report it.
+            ExpectRemoval?.Invoke(paths);
+        }
         foreach (var path in paths.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             try
@@ -1781,6 +1786,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
 
+        ExpectRemoval?.Invoke(gonePaths);
         RemoveMappingsForPaths(gonePaths);
         ReloadItems();
         NotifyStateChanged();
@@ -1851,6 +1857,13 @@ public partial class FileBoxWindow : WidgetWindowBase
     }
 
     private string? _lastSelectionStatusText;
+    private Action? _undoGone;
+
+    /// <summary>
+    /// Raised before this window moves or deletes originals, so the sweep can tell an action
+    /// this app caused from a file that disappeared on its own.
+    /// </summary>
+    internal Action<IReadOnlyCollection<string>>? ExpectRemoval { get; set; }
 
     /// <summary>
     /// Applies the selection semantics of a pointer press: a plain press selects one item,
@@ -2839,6 +2852,7 @@ public partial class FileBoxWindow : WidgetWindowBase
 
         var targetTab = State;
         _deletingOriginal = true;
+        ExpectRemoval?.Invoke([tile.Path]);
         RecycleResult result;
         try
         {
@@ -2929,6 +2943,7 @@ public partial class FileBoxWindow : WidgetWindowBase
 
         var targetTab = State;
         _deletingOriginal = true;
+        ExpectRemoval?.Invoke(eligible.Select(tile => tile.Path).ToList());
         var recycled = 0;
         var failed = 0;
         var cancelled = false;
@@ -3219,29 +3234,76 @@ public partial class FileBoxWindow : WidgetWindowBase
 
     internal int RemoveGoneMappings(IReadOnlyDictionary<Guid, string> gonePaths)
     {
-        CaptureState();
-        var totalRemoved = 0;
-        var activeRemoved = 0;
+        var taken = TakeGoneMappings(gonePaths);
+        return taken.Sum(entry => entry.Gone.Count);
+    }
+
+    /// <summary>
+    /// Removes the mappings whose originals disappeared and hands back what was taken, so the
+    /// caller can offer to put them back.
+    /// </summary>
+    internal IReadOnlyList<(FileBoxState Box, IReadOnlyList<FileMappingService.GoneMapping> Gone)>
+        TakeGoneMappings(IReadOnlyDictionary<Guid, string> gonePaths)
+    {
+        var result = new List<(FileBoxState Box, IReadOnlyList<FileMappingService.GoneMapping> Gone)>();
         foreach (var tab in _tabs)
         {
-            var removed = FileMappingService.RemoveGone(tab, gonePaths);
-            totalRemoved += removed;
-            if (tab.Id == State.Id)
+            var taken = FileMappingService.TakeGone(tab, gonePaths);
+            if (taken.Count > 0)
             {
-                activeRemoved = removed;
+                result.Add((tab, taken));
             }
         }
-        if (activeRemoved > 0)
+        if (result.Count == 0)
+        {
+            return result;
+        }
+
+        CaptureState();
+        if (result.Any(entry => entry.Box.Id == State.Id))
         {
             ReloadItems();
             PruneSelection();
         }
-        if (totalRemoved > 0)
+        RefreshTabStripItems();
+        NotifyStateChanged();
+        return result;
+    }
+
+    /// <summary>Rebuilds every tab after the shared state changed from outside this window.</summary>
+    internal void RefreshAfterMappingsChanged()
+    {
+        ReloadItems();
+        RefreshTabStripItems();
+        NotifyStateChanged();
+    }
+
+    internal void ShowGoneUndo(int count, Action undo)
+    {
+        _undoGone = undo;
+        SetOperationStatus($"已自动移除 {count} 项已失效映射");
+        UndoGoneButton.Visibility = Visibility.Visible;
+    }
+
+    internal void HideGoneUndo()
+    {
+        _undoGone = null;
+        if (UndoGoneButton is not null)
         {
-            RefreshTabStripItems();
-            NotifyStateChanged();
+            UndoGoneButton.Visibility = Visibility.Collapsed;
         }
-        return totalRemoved;
+        if (StatusText is not null
+            && StatusText.Text.StartsWith("已自动移除", StringComparison.Ordinal))
+        {
+            StatusText.Text = string.Empty;
+        }
+    }
+
+    private void UndoGone_Click(object sender, RoutedEventArgs e)
+    {
+        var undo = _undoGone;
+        HideGoneUndo();
+        undo?.Invoke();
     }
 
     internal void SetOperationStatus(string message)

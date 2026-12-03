@@ -123,6 +123,9 @@ public sealed partial class WidgetCoordinator : IDisposable
     private bool _isSweepingGoneMappings;
     private bool _sweepGoneAgain;
     private int _fileBoxAutomationRevision;
+    private static readonly TimeSpan GoneUndoWindow = TimeSpan.FromSeconds(25);
+    private IReadOnlyList<(Guid BoxId, IReadOnlyList<FileMappingService.GoneMapping> Gone)>? _goneUndo;
+    private DispatcherTimer? _goneUndoTimer;
 
     public WidgetCoordinator(
         bool interactiveQa = false,
@@ -142,7 +145,8 @@ public sealed partial class WidgetCoordinator : IDisposable
         _performanceSampler = new WindowsPerformanceSamplingService();
         _weatherService = new WeatherService();
         _citySearchService = new CityLookupService();
-        _mappingWatcher = new FileMappingWatchService(SweepGoneFileMappings, ImportNewDesktopEntries);
+        _mappingWatcher = new FileMappingWatchService(
+            SweepGoneFileMappings, ImportNewDesktopEntries, FollowRenamedFileMappings);
         _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
         _saveTimer.Tick += (_, _) => SaveDeferred();
         _trayIcon = BuildTrayIcon(interactiveQa);
@@ -4149,16 +4153,15 @@ public sealed partial class WidgetCoordinator : IDisposable
                     continue;
                 }
 
-                if (gonePaths.Count > 0)
+                // A disappearance this app caused (moving or deleting through a box) is not an
+                // external one: the mapping is already being removed by the caller.
+                var expected = _mappingWatcher.LiveExpectedRemovals();
+                var externalGone = gonePaths
+                    .Where(pair => !expected.Contains(pair.Value))
+                    .ToDictionary(pair => pair.Key, pair => pair.Value);
+                if (externalGone.Count > 0)
                 {
-                    foreach (var box in _windows.OfType<FileBoxWindow>())
-                    {
-                        var clearedHere = box.RemoveGoneMappings(gonePaths);
-                        if (clearedHere > 0)
-                        {
-                            box.SetOperationStatus($"已自动移除 {clearedHere} 项已失效映射");
-                        }
-                    }
+                    ClearGoneFileMappings(externalGone);
                 }
                 _mappingWatcher.UpdateWatchedDirectories(parents);
                 if (_state.CleanDesktopEnabled && desktop is not null)
@@ -4179,6 +4182,136 @@ public sealed partial class WidgetCoordinator : IDisposable
         Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
         Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory)
     ];
+
+    /// <summary>
+    /// Sweeps the mappings whose originals disappeared while this app was not touching them,
+    /// keeping what was taken so the box can offer to put it back.
+    /// </summary>
+    private void ClearGoneFileMappings(IReadOnlyDictionary<Guid, string> gonePaths)
+    {
+        var entries = new List<(Guid BoxId, IReadOnlyList<FileMappingService.GoneMapping> Gone)>();
+        var affected = new List<(FileBoxWindow Window, int Count)>();
+        foreach (var window in _windows.OfType<FileBoxWindow>())
+        {
+            var taken = window.TakeGoneMappings(gonePaths);
+            if (taken.Count == 0)
+            {
+                continue;
+            }
+            entries.AddRange(taken.Select(entry => (entry.Box.Id, entry.Gone)));
+            affected.Add((window, taken.Sum(entry => entry.Gone.Count)));
+        }
+        if (entries.Count == 0)
+        {
+            return;
+        }
+        OfferGoneUndo(entries, affected);
+    }
+
+    private void OfferGoneUndo(
+        List<(Guid BoxId, IReadOnlyList<FileMappingService.GoneMapping> Gone)> entries,
+        List<(FileBoxWindow Window, int Count)> affected)
+    {
+        _goneUndo = entries;
+        if (_goneUndoTimer is null)
+        {
+            _goneUndoTimer = new DispatcherTimer { Interval = GoneUndoWindow };
+            _goneUndoTimer.Tick += (_, _) => ClearGoneUndoOffer();
+        }
+        _goneUndoTimer.Stop();
+        _goneUndoTimer.Start();
+        foreach (var (window, count) in affected)
+        {
+            window.ShowGoneUndo(count, UndoGoneMappings);
+        }
+    }
+
+    private void ClearGoneUndoOffer()
+    {
+        _goneUndoTimer?.Stop();
+        _goneUndo = null;
+        foreach (var window in _windows.OfType<FileBoxWindow>())
+        {
+            window.HideGoneUndo();
+        }
+    }
+
+    private void UndoGoneMappings()
+    {
+        var undo = _goneUndo;
+        ClearGoneUndoOffer();
+        if (undo is null)
+        {
+            return;
+        }
+
+        var restored = 0;
+        foreach (var (boxId, gone) in undo)
+        {
+            var box = _state.FileBoxes.FirstOrDefault(candidate => candidate.Id == boxId);
+            if (box is not null)
+            {
+                restored += FileMappingService.RestoreGone(box, gone);
+            }
+        }
+        if (restored == 0)
+        {
+            return;
+        }
+
+        ScheduleSave();
+        foreach (var window in _windows.OfType<FileBoxWindow>())
+        {
+            window.RefreshAfterMappingsChanged();
+        }
+    }
+
+    /// <summary>
+    /// A file that kept its folder and only changed its name keeps its box slot, the way a
+    /// desktop icon does, instead of being swept away as missing.
+    /// </summary>
+    private void FollowRenamedFileMappings(string oldPath, string newPath)
+    {
+        if (_isExiting || string.IsNullOrWhiteSpace(oldPath) || string.IsNullOrWhiteSpace(newPath))
+        {
+            return;
+        }
+        if (!File.Exists(newPath) && !Directory.Exists(newPath))
+        {
+            return;
+        }
+
+        var claimed = FileMappingService.ClaimedPaths(_state.FileBoxes);
+        if (!claimed.Contains(FileMappingService.NormalizePath(oldPath)))
+        {
+            return;
+        }
+
+        var normalizedNew = FileMappingService.NormalizePath(newPath);
+        var takenByAnother = _state.FileBoxes
+            .Where(box => !box.IsUnclaimedDesktop)
+            .SelectMany(box => box.Items)
+            .Any(item => string.Equals(FileMappingService.NormalizePath(item.Path), normalizedNew,
+                StringComparison.OrdinalIgnoreCase));
+        if (takenByAnother)
+        {
+            return;
+        }
+
+        var changed = FileMappingService.RenamePath(_state.FileBoxes, oldPath, newPath);
+        if (changed.Count == 0)
+        {
+            return;
+        }
+
+        ScheduleSave();
+        var boxIds = changed.Select(box => box.Id).ToHashSet();
+        foreach (var window in _windows.OfType<FileBoxWindow>()
+                     .Where(candidate => boxIds.Any(candidate.ContainsBox)))
+        {
+            window.RefreshAfterMappingsChanged();
+        }
+    }
 
     private static IReadOnlyList<string> CollectImportableDesktopEntries() =>
         FileMappingService.EnumerateDirectChildren(DesktopDirectories());

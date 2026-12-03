@@ -782,19 +782,36 @@
                                Text=""
                                TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
-                <Button x:Name="AutoOrganizeButton"
-                        AutomationProperties.Name="自动整理桌面映射"
-                        Grid.Column="1"
-                        MinWidth="68"
-                        Padding="{StaticResource CardSpace.CompactPadding}"
-                        VerticalAlignment="Center"
-                        Content="自动整理"
-                        Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
-                        Background="{DynamicResource WidgetControlBrush}"
-                        BorderBrush="{DynamicResource WidgetControlBorderBrush}"
-                        FontSize="{StaticResource CardFont.Caption}"
-                        ToolTip="把桌面项目放进分类盒，并清除已失效项"
-                        Click="AutoOrganize_Click"/>
+                <StackPanel Grid.Column="1"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Center">
+                    <Button x:Name="UndoGoneButton"
+                            AutomationProperties.Name="撤销移除的失效映射"
+                            Content="撤销"
+                            Visibility="Collapsed"
+                            Margin="0,0,8,0"
+                            Padding="7,3"
+                            VerticalAlignment="Center"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Cursor="Hand"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            FontSize="{StaticResource CardFont.Caption}"
+                            ToolTip="把刚刚自动移除的失效条目放回原位"
+                            Click="UndoGone_Click"/>
+                    <Button x:Name="AutoOrganizeButton"
+                            AutomationProperties.Name="自动整理桌面映射"
+                            MinWidth="68"
+                            Padding="{StaticResource CardSpace.CompactPadding}"
+                            VerticalAlignment="Center"
+                            Content="自动整理"
+                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                            Background="{DynamicResource WidgetControlBrush}"
+                            BorderBrush="{DynamicResource WidgetControlBorderBrush}"
+                            FontSize="{StaticResource CardFont.Caption}"
+                            ToolTip="把桌面项目放进分类盒，并清除已失效项"
+                            Click="AutoOrganize_Click"/>
+                </StackPanel>
             </Grid>
             </Grid>
             </Grid>

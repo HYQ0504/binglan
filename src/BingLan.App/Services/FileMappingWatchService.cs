@@ -15,14 +15,18 @@ namespace BingLan.App.Services;
 public sealed class FileMappingWatchService : IDisposable
 {
     private static readonly TimeSpan BatchDelay = TimeSpan.FromSeconds(1);
+    /// <summary>How long a disappearance this app caused keeps being treated as expected.</summary>
+    private static readonly TimeSpan ExpectedRemovalLifetime = TimeSpan.FromSeconds(15);
 
     private readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _pendingImports = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> _visibilityCandidates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _expectedRemovals = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _sweepTimer;
     private readonly DispatcherTimer _importTimer;
     private readonly Func<Task> _sweep;
     private readonly Func<IReadOnlyList<string>, Task<IReadOnlySet<string>>> _import;
+    private readonly Action<string, string> _renamed;
     private HashSet<string> _mappingDirectories = new(StringComparer.OrdinalIgnoreCase);
     // Watcher threads read the routing table. Directory snapshots are updated on the UI thread.
     private volatile Dictionary<string, DesktopSnapshot> _importDirectories = new(StringComparer.OrdinalIgnoreCase);
@@ -37,10 +41,12 @@ public sealed class FileMappingWatchService : IDisposable
         public bool ScanAgain { get; set; }
     }
 
-    public FileMappingWatchService(Func<Task> sweep, Func<IReadOnlyList<string>, Task<IReadOnlySet<string>>> import)
+    public FileMappingWatchService(Func<Task> sweep, Func<IReadOnlyList<string>, Task<IReadOnlySet<string>>> import,
+        Action<string, string> renamed)
     {
         _sweep = sweep;
         _import = import;
+        _renamed = renamed;
         _sweepTimer = new DispatcherTimer { Interval = BatchDelay };
         _sweepTimer.Tick += (_, _) =>
         {
@@ -133,6 +139,62 @@ public sealed class FileMappingWatchService : IDisposable
             _sweepTimer.Start();
         });
 
+    private void RequestRename(string oldPath, string newPath) =>
+        _importTimer.Dispatcher.BeginInvoke(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            try
+            {
+                _renamed(oldPath, newPath);
+            }
+            catch (Exception)
+            {
+                // A failed follow-up is harmless: the sweep removes the stale mapping instead.
+            }
+        });
+
+    /// <summary>
+    /// Records paths whose disappearance this app is causing right now (moving files out of
+    /// a box, deleting through the box), so the sweep never reports them as external ones.
+    /// </summary>
+    public void ExpectRemoval(IEnumerable<string> paths)
+    {
+        var expires = Environment.TickCount64 + (long)ExpectedRemovalLifetime.TotalMilliseconds;
+        lock (_expectedRemovals)
+        {
+            foreach (var path in paths)
+            {
+                if (!string.IsNullOrWhiteSpace(path))
+                {
+                    _expectedRemovals[path] = expires;
+                }
+            }
+        }
+    }
+
+    /// <summary>The expected removals still inside their lifetime; expired entries are dropped.</summary>
+    public IReadOnlySet<string> LiveExpectedRemovals()
+    {
+        var now = Environment.TickCount64;
+        var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        lock (_expectedRemovals)
+        {
+            foreach (var key in _expectedRemovals.Keys.ToArray())
+            {
+                if (_expectedRemovals[key] <= now)
+                {
+                    _expectedRemovals.Remove(key);
+                    continue;
+                }
+                live.Add(key);
+            }
+        }
+        return live;
+    }
+
     private FileSystemWatcher? CreateWatcher(string directory)
     {
         FileSystemWatcher? watcher = null;
@@ -150,6 +212,9 @@ public sealed class FileMappingWatchService : IDisposable
             };
             watcher.Renamed += (sender, e) =>
             {
+                // A file that kept its folder and only changed its name keeps its box slot,
+                // so the follow-up runs before the sweep that would treat it as gone.
+                RequestRename(e.OldFullPath, e.FullPath);
                 RequestSweep();
                 // An in-place rename lands the new name in this folder; a finished download
                 // (.crdownload → final name) arrives exactly this way.
@@ -392,6 +457,10 @@ public sealed class FileMappingWatchService : IDisposable
         _importTimer.Stop();
         _pendingImports.Clear();
         _visibilityCandidates.Clear();
+        lock (_expectedRemovals)
+        {
+            _expectedRemovals.Clear();
+        }
         foreach (var watcher in _watchers.Values)
         {
             watcher.Dispose();

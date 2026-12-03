@@ -318,15 +318,88 @@ public static class FileMappingService
     }
 
     /// <summary>Removes only mappings whose identity and path still match the cleanup snapshot.</summary>
-    public static int RemoveGone(FileBoxState box, IReadOnlyDictionary<Guid, string> gonePaths)
+    public static int RemoveGone(FileBoxState box, IReadOnlyDictionary<Guid, string> gonePaths) =>
+        TakeGone(box, gonePaths).Count;
+
+    /// <summary>An item removed because its original disappeared, with the slot it occupied.</summary>
+    public sealed record GoneMapping(FileMappingState Item, int Index);
+
+    /// <summary>
+    /// Removes the mappings whose originals are gone, remembering each one's slot so the
+    /// cleanup can be undone.
+    /// </summary>
+    public static IReadOnlyList<GoneMapping> TakeGone(FileBoxState box,
+        IReadOnlyDictionary<Guid, string> gonePaths)
     {
-        var removed = box.Items.RemoveAll(item => gonePaths.TryGetValue(item.Id, out var originalPath)
-            && string.Equals(item.Path, originalPath, StringComparison.OrdinalIgnoreCase));
-        if (removed > 0)
+        var taken = new List<GoneMapping>();
+        for (var index = box.Items.Count - 1; index >= 0; index--)
+        {
+            var item = box.Items[index];
+            if (!gonePaths.TryGetValue(item.Id, out var originalPath)
+                || !string.Equals(item.Path, originalPath, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            taken.Add(new GoneMapping(item, index));
+            box.Items.RemoveAt(index);
+        }
+        if (taken.Count > 0)
         {
             Normalize(box);
         }
-        return removed;
+        return taken;
+    }
+
+    /// <summary>Puts swept mappings back at the slots they occupied before the sweep.</summary>
+    public static int RestoreGone(FileBoxState box, IReadOnlyList<GoneMapping> gone)
+    {
+        var restored = 0;
+        foreach (var entry in gone)
+        {
+            if (box.Items.Any(item => item.Id == entry.Item.Id))
+            {
+                continue;
+            }
+            box.Items.Insert(Math.Clamp(entry.Index, 0, box.Items.Count), entry.Item);
+            restored++;
+        }
+        if (restored > 0)
+        {
+            Normalize(box);
+        }
+        return restored;
+    }
+
+    /// <summary>
+    /// Follows an in-place rename: a mapping whose file kept its place but changed its name
+    /// stays in the box under the new path, the way a desktop icon keeps its spot.
+    /// </summary>
+    public static IReadOnlyList<FileBoxState> RenamePath(IEnumerable<FileBoxState> boxes,
+        string oldPath, string newPath)
+    {
+        var normalizedOld = NormalizePath(oldPath);
+        var changed = new List<FileBoxState>();
+        foreach (var box in boxes)
+        {
+            if (box.IsUnclaimedDesktop)
+            {
+                continue;
+            }
+            var hit = false;
+            foreach (var item in box.Items)
+            {
+                if (string.Equals(NormalizePath(item.Path), normalizedOld, StringComparison.OrdinalIgnoreCase))
+                {
+                    item.Path = newPath;
+                    hit = true;
+                }
+            }
+            if (hit)
+            {
+                changed.Add(box);
+            }
+        }
+        return changed;
     }
 
     /// <summary>Checks immutable path snapshots off the UI thread for later conditional cleanup.</summary>
