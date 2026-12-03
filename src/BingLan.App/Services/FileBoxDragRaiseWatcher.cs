@@ -38,6 +38,7 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
     private readonly DispatcherTimer _timer;
     private readonly Dictionary<nint, FileBoxWindow> _boosted = [];
     private readonly Dictionary<nint, long> _diagTick = [];
+    private string? _syncDiagState;
     private bool _buttonWasDown;
     private bool _pressCanDrag;
     private int _pressX;
@@ -301,15 +302,21 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
 
         // 拖动、悬停、展开期间都守住：每拍确认盒子还在置顶带最前。资源管理器重排、
         // 别的置顶窗口顶上来、盒子被挤回普通带，都在这里立刻重新抬起来。
-        if (added.Count == 0 && _boosted.Count > 0)
+        // 不能只在“本拍没有新增盒子”时复查：另一个盒子折叠/展开抖动会让本拍一直有新增，
+        // 守顶就整段被跳过，展开的那个盒子于是留在普通层被前台窗口压住。
+        foreach (var box in _boosted.Values.ToArray())
         {
-            foreach (var box in _boosted.Values.ToArray())
+            if (!IsBoostedIntoView(box))
             {
-                if (!IsBoostedIntoView(box))
-                {
-                    _raise(box);
-                }
+                _raise(box);
             }
+        }
+
+        var syncState = $"desired={desired.Count} added={added.Count} boosted={_boosted.Count} suppressed={suppressed}";
+        if (syncState != _syncDiagState)
+        {
+            _syncDiagState = syncState;
+            FileBoxRaiseDiagnostics.Log("sync " + syncState);
         }
 
         WriteOpenStateDiagnostics(candidates, suppressed);

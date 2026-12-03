@@ -1628,38 +1628,69 @@ public class WidgetWindowBase : Window
     /// </summary>
     private void KeepOnDesktopLayer(nint lParam)
     {
+        var position = Marshal.PtrToStructure<NativeMethods.WindowPos>(lParam);
+        var rawFlags = position.Flags;
+        var rawInsert = (long)position.InsertAfter;
+        string action;
+
         // 临时浮起（悬停展开 / 拖文件进来）期间不接受桌面层排序。否则“显示桌面”那次
         // 带 keepDesktopOrder 的摆放会给每个 WM_WINDOWPOSCHANGING 塞 SWP_NOZORDER，
         // 之后 watcher 每拍的 SetWindowPos(HWND_TOPMOST) 全被忽略，盒子就一直留在普通层，
         // 被前台窗口（豆包、资源管理器）压住——表现就是“展开却不置顶”。
         if (_foregroundBoost)
         {
-            return;
+            // 浮起期间把任何 Z 序请求都改写成置顶：折叠动画的每帧布局、桌面层重排、
+            // 或者别处把窗口压下去，统统不能把盒子撤出置顶带。
+            if ((long)position.InsertAfter != -1 || (position.Flags & NativeMethods.SwpNoZOrder) != 0)
+            {
+                position.InsertAfter = DockNativeMethods.HwndTopmost;
+                position.Flags &= ~NativeMethods.SwpNoZOrder;
+                Marshal.StructureToPtr(position, lParam, false);
+                action = "force-topmost";
+            }
+            else
+            {
+                action = "pass-boost";
+            }
         }
-
-        if (_raisedAboveDesktop && !_keepRaisedDesktopOrder)
+        else if (_raisedAboveDesktop && !_keepRaisedDesktopOrder)
         {
-            return;
+            action = "pass-raised";
         }
-
-        var position = Marshal.PtrToStructure<NativeMethods.WindowPos>(lParam);
-        if ((position.Flags & NativeMethods.SwpNoZOrder) != 0)
+        else if ((position.Flags & NativeMethods.SwpNoZOrder) != 0)
         {
-            return;
+            action = "pass-nozorder";
         }
-        if (_raisedAboveDesktop)
+        else if (_raisedAboveDesktop)
         {
             position.Flags |= NativeMethods.SwpNoZOrder;
+            Marshal.StructureToPtr(position, lParam, false);
+            action = "nozorder-added";
         }
         else if (position.InsertAfter != DockNativeMethods.HwndBottom)
         {
             position.InsertAfter = DockNativeMethods.HwndBottom;
+            Marshal.StructureToPtr(position, lParam, false);
+            action = "to-bottom";
         }
         else
         {
-            return;
+            action = "pass-bottom";
         }
-        Marshal.StructureToPtr(position, lParam, false);
+
+        // 临时诊断：每次 Z 序请求把“请求内容 + 窗口内状态 + 我做了什么”记下，只在变化时落一行。
+        if (rawInsert is -1 or -2 || action is "nozorder-added" or "to-bottom")
+        {
+            var state = $"{action}|{rawInsert}|{rawFlags}|{_raisedAboveDesktop}|{_keepRaisedDesktopOrder}|{_foregroundBoost}";
+            if (state != _zOrderDiagState)
+            {
+                _zOrderDiagState = state;
+                BingLan.App.Services.FileBoxRaiseDiagnostics.Log(
+                    $"winpos inInsert={rawInsert} inFlags=0x{rawFlags:X4} action={action} "
+                    + $"raise={_raisedAboveDesktop} keepOrder={_keepRaisedDesktopOrder} "
+                    + $"boost={_foregroundBoost} nowTopmost={NativeMethods.IsTopmostWindow(WindowHandle)} hwnd={WindowHandle}");
+            }
+        }
     }
 
     /// <summary>
@@ -1999,6 +2030,7 @@ public class WidgetWindowBase : Window
     // 临时浮起（鼠标悬停 / 正在拖文件进来）：期间不接受“沉回桌面层”的指令，
     // 否则资源管理器的每次重排都会把它按回去，浮起只能闪一下。
     private bool _foregroundBoost;
+    private string? _zOrderDiagState;
 
     /// <summary>
     /// Starts or ends the temporary "float above everything" state owned by
