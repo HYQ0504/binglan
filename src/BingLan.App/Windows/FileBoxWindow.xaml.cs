@@ -2024,6 +2024,49 @@ public partial class FileBoxWindow : WidgetWindowBase
         }
     }
 
+    /// <summary>
+    /// Opens Windows' own "How do you want to open this file?" picker, the same list Explorer
+    /// offers, so a photo can go to a specific viewer without changing its association.
+    /// </summary>
+    private void OpenWith_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not FileTile tile
+            || tile.IsShellEntry
+            || !File.Exists(tile.Path))
+        {
+            return;
+        }
+
+        var owner = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        var info = new NativeMethods.OpenAsInfo
+        {
+            File = tile.Path,
+            Class = null,
+            Flags = NativeMethods.OpenAsAllowRegistrationAndExec,
+        };
+
+        int result;
+        try
+        {
+            result = NativeMethods.SHOpenWithDialog(owner, ref info);
+        }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or DllNotFoundException
+            or System.Runtime.InteropServices.COMException)
+        {
+            result = -1;
+        }
+
+        if (result != 0)
+        {
+            // Older builds reject the modern dialog for unassociated types; the classic
+            // shell entry opens the same picker, so the menu never becomes a dead end.
+            StartShell(new ProcessStartInfo("rundll32.exe", $"shell32.dll,OpenAs_RunDLL \"{tile.Path}\"")
+            {
+                UseShellExecute = true,
+            });
+        }
+    }
+
     private void OpenFileLocation_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not FileTile tile || tile.IsShellEntry)
@@ -2081,6 +2124,7 @@ public partial class FileBoxWindow : WidgetWindowBase
         }
 
         LauncherIconCache.Remove(LauncherIconCache.KeyForFileBoxPath(tile.Path));
+        LauncherIconCache.Remove(ThumbnailKeyForPath(tile.Path));
         ShellIconProvider.InvalidateIconForPath(tile.Path);
         await ProbeTilesAsync([tile], loadMissingIcons: true, forceReloadIcon: true);
     }
@@ -2130,6 +2174,13 @@ public partial class FileBoxWindow : WidgetWindowBase
             if (Equals(item.Header, "打开所在位置"))
             {
                 item.Visibility = locationVisibility;
+            }
+            else if (Equals(item.Tag, "OpenWith"))
+            {
+                // Folders and shell namespace places have no per-file association to pick.
+                item.Visibility = !tile.IsShellEntry && File.Exists(tile.Path)
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
             }
             else if (Equals(item.Header, "移除映射"))
             {
@@ -3227,15 +3278,35 @@ public partial class FileBoxWindow : WidgetWindowBase
         }
     }
 
-    private static ImageSource? LoadSharedIcon(string path) =>
-        LauncherIconCache.GetOrLoadSync(LauncherIconCache.KeyForFileBoxPath(path), () => ShellIconProvider.GetIcon(path));
+    private static ImageSource? LoadSharedIcon(string path)
+    {
+        // Image files preview their content, the same way the desktop draws thumbnails;
+        // everything else keeps the shell file/app icon.
+        if (ShellThumbnailProvider.Supports(path))
+        {
+            var thumbnail = LauncherIconCache.GetOrLoadSync(
+                ThumbnailKeyForPath(path),
+                () => ShellThumbnailProvider.GetThumbnail(path));
+            if (thumbnail is not null)
+            {
+                return thumbnail;
+            }
+        }
+
+        return LauncherIconCache.GetOrLoadSync(
+            LauncherIconCache.KeyForFileBoxPath(path),
+            () => ShellIconProvider.GetIcon(path));
+    }
+
+    private static string ThumbnailKeyForPath(string path) => "filebox\0thumbnail\0" + path;
 
     private static ImageSource? ReloadSharedIcon(string path)
     {
         var key = LauncherIconCache.KeyForFileBoxPath(path);
         LauncherIconCache.Remove(key);
+        LauncherIconCache.Remove(ThumbnailKeyForPath(path));
         ShellIconProvider.InvalidateIconForPath(path);
-        return LauncherIconCache.GetOrLoadSync(key, () => ShellIconProvider.GetIcon(path));
+        return LoadSharedIcon(path);
     }
 
     private static IReadOnlyDictionary<string, ImageSource?> LoadIcons(

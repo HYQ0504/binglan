@@ -414,4 +414,21 @@ internal static class NativeMethods
     internal static bool IsWindowCloaked(nint window) =>
         DwmGetWindowAttribute(window, DwmwaCloaked, out int cloaked, sizeof(int)) == 0
         && cloaked != 0;
+
+    // OAIF_ALLOW_REGISTRATION | OAIF_EXEC: the user may pick any installed app, and picking
+    // one opens the file right away instead of only writing the association.
+    internal const int OpenAsAllowRegistrationAndExec = 0x00000001 | 0x00000004;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    internal struct OpenAsInfo
+    {
+        [MarshalAs(UnmanagedType.LPWStr)]
+        internal string File;
+        [MarshalAs(UnmanagedType.LPWStr)]
+        internal string? Class;
+        internal int Flags;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    internal static extern int SHOpenWithDialog(nint owner, ref OpenAsInfo info);
 }
