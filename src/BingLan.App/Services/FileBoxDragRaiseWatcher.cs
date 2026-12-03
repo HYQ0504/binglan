@@ -28,6 +28,8 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
     private const int IdleSampleMovePixels = 3;
     // 浮层下面往下探几层窗口，够穿过工具提示/拖影就够了。
     private const int OverlayProbeDepth = 4;
+    // 检查是否还有别的置顶窗口压在盒子上时，最多往上看这么多层。
+    private const int TopmostProbeDepth = 64;
 
     private readonly Func<IReadOnlyList<FileBoxWindow>> _candidates;
     private readonly Action<FileBoxWindow> _raise;
@@ -295,24 +297,10 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
             added.Add(box);
         }
 
-        if (added.Count > 0)
+        // 拖动、悬停、展开期间都守住：每拍确认盒子还在置顶带最前。资源管理器重排、
+        // 别的置顶窗口顶上来、盒子被挤回普通带，都在这里立刻重新抬起来。
+        if (added.Count == 0 && _boosted.Count > 0)
         {
-        }
-
-        if (dragging && added.Count == 0)
-        {
-            // 拖动期间每 tick 都确认盒子还在置顶层（资源管理器重排、别的程序抢置顶都会把它挤掉）。
-            foreach (var box in _boosted.Values.ToArray())
-            {
-                if (!IsBoostedIntoView(box))
-                {
-                    _raise(box);
-                }
-            }
-        }
-        else if (added.Count == 0 && _boosted.Count > 0)
-        {
-            // 悬停期间同样守住，避免鼠标停在盒子上但盒子被新弹出的窗口盖住。
             foreach (var box in _boosted.Values.ToArray())
             {
                 if (!IsBoostedIntoView(box))
@@ -324,14 +312,57 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
     }
 
     /// <summary>
-    /// Whether the boost still shows: the box must still be in the topmost band, which is what
-    /// lifts it over a maximised Explorer. A card in the ordinary band is only repainted when the
-    /// desktop surface is exposed, so it stayed blank in front of a maximised window.
+    /// Whether the boost still shows: the box must be in the topmost band, which is what
+    /// lifts it over a maximised Explorer. A card in the ordinary band is only repainted when
+    /// the desktop surface is exposed, so it stayed blank in front of a maximised window.
+    /// The flag alone is not enough — another topmost window (a pinned player, a pinned chat
+    /// window, a system overlay) can sit above the box while the flag stays set, so walk the
+    /// Z order upwards and treat any visible topmost window that overlaps the box as "covered".
     /// </summary>
     private static bool IsBoostedIntoView(FileBoxWindow box)
     {
         var handle = box.WindowHandle;
-        return handle != 0 && NativeMethods.IsTopmostWindow(handle);
+        if (handle == 0 || !NativeMethods.IsTopmostWindow(handle))
+        {
+            return false;
+        }
+
+        if (!DockNativeMethods.GetWindowRect(handle, out var bounds))
+        {
+            return true;
+        }
+
+        var cursor = NativeMethods.GetWindow(handle, NativeMethods.GwHwndPrev);
+        for (var depth = 0; cursor != 0 && depth < TopmostProbeDepth; depth++)
+        {
+            var aboveHandle = cursor;
+            cursor = NativeMethods.GetWindow(aboveHandle, NativeMethods.GwHwndPrev);
+            if (!NativeMethods.IsTopmostWindow(aboveHandle)
+                || !DockNativeMethods.IsWindowVisible(aboveHandle)
+                || NativeMethods.IsWindowCloaked(aboveHandle)
+                || !DockNativeMethods.GetWindowRect(aboveHandle, out var above)
+                || above.Right <= above.Left
+                || above.Bottom <= above.Top)
+            {
+                continue;
+            }
+
+            // 自家的 Dock、顶栏和另一个收纳盒也在置顶层。它们互相抬只会来回闪，
+            // 而且任何一个被抬起来都还在自家这一层里，所以不算被压住。
+            DockNativeMethods.GetWindowThreadProcessId(aboveHandle, out var processId);
+            if (processId == (uint)Environment.ProcessId)
+            {
+                continue;
+            }
+
+            if (above.Right > bounds.Left && above.Left < bounds.Right
+                && above.Bottom > bounds.Top && above.Top < bounds.Bottom)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
