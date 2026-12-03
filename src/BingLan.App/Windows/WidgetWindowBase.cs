@@ -1628,61 +1628,22 @@ public class WidgetWindowBase : Window
     /// </summary>
     private void KeepOnDesktopLayer(nint lParam)
     {
-        var position = Marshal.PtrToStructure<NativeMethods.WindowPos>(lParam);
-        var rawFlags = position.Flags;
-        var rawInsert = (long)position.InsertAfter;
-        string action;
+        var requested = Marshal.PtrToStructure<NativeMethods.WindowPos>(lParam);
+        var rawFlags = requested.Flags;
+        var rawInsert = (long)requested.InsertAfter;
+        var decision = DesktopLayerArbiter.DecideWindowPosChanging(
+            requested,
+            new DesktopLayerArbiter.LayerState(
+                _raisedAboveDesktop,
+                _keepRaisedDesktopOrder,
+                _foregroundBoost,
+                NativeMethods.IsTopmostWindow(WindowHandle)));
+        if (decision.Changed)
+        {
+            Marshal.StructureToPtr(decision.Position, lParam, false);
+        }
 
-        // 临时浮起（悬停展开 / 拖文件进来）期间不接受桌面层排序。否则“显示桌面”那次
-        // 带 keepDesktopOrder 的摆放会给每个 WM_WINDOWPOSCHANGING 塞 SWP_NOZORDER，
-        // 之后 watcher 每拍的 SetWindowPos(HWND_TOPMOST) 全被忽略，盒子就一直留在普通层，
-        // 被前台窗口（豆包、资源管理器）压住——表现就是“展开却不置顶”。
-        if (_foregroundBoost)
-        {
-            // 浮起期间不允许掉出置顶带。但已经在置顶带里时不能再抢到该带的最上面：
-            // 否则自家右键菜单（也是置顶弹窗）会被卡片反复盖住。
-            if (!NativeMethods.IsTopmostWindow(WindowHandle))
-            {
-                position.InsertAfter = DockNativeMethods.HwndTopmost;
-                position.Flags &= ~NativeMethods.SwpNoZOrder;
-                Marshal.StructureToPtr(position, lParam, false);
-                action = "force-topmost";
-            }
-            else if ((long)position.InsertAfter == -1 && (position.Flags & NativeMethods.SwpNoZOrder) == 0)
-            {
-                action = "pass-boost";
-            }
-            else
-            {
-                position.Flags |= NativeMethods.SwpNoZOrder;
-                Marshal.StructureToPtr(position, lParam, false);
-                action = "hold-topmost";
-            }
-        }
-        else if (_raisedAboveDesktop && !_keepRaisedDesktopOrder)
-        {
-            action = "pass-raised";
-        }
-        else if ((position.Flags & NativeMethods.SwpNoZOrder) != 0)
-        {
-            action = "pass-nozorder";
-        }
-        else if (_raisedAboveDesktop)
-        {
-            position.Flags |= NativeMethods.SwpNoZOrder;
-            Marshal.StructureToPtr(position, lParam, false);
-            action = "nozorder-added";
-        }
-        else if (position.InsertAfter != DockNativeMethods.HwndBottom)
-        {
-            position.InsertAfter = DockNativeMethods.HwndBottom;
-            Marshal.StructureToPtr(position, lParam, false);
-            action = "to-bottom";
-        }
-        else
-        {
-            action = "pass-bottom";
-        }
+        var action = decision.Action;
 
         // 临时诊断：每次 Z 序请求把“请求内容 + 窗口内状态 + 我做了什么”记下，只在变化时落一行。
         if (rawInsert is -1 or -2 || action is "nozorder-added" or "to-bottom")
@@ -2098,32 +2059,16 @@ public class WidgetWindowBase : Window
             window._raisedAboveDesktop = false;
         }
 
-        const uint flags = NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate;
         // A temporary boost can leave the window in the topmost band; sending that window to the
         // bottom of the topmost band would keep it above every ordinary window, so drop the band
         // first. Not part of the deferred batch: that one only changes Z-order within a band.
         foreach (var window in restack)
         {
-            var handle = window.WindowHandle;
-            if (handle != 0 && NativeMethods.IsTopmostWindow(handle))
-            {
-                NativeMethods.SetWindowPos(handle, DockNativeMethods.HwndNoTopmost, 0, 0, 0, 0, flags);
-            }
+            DesktopLayerArbiter.DemoteFromTopmost(window.WindowHandle);
         }
 
-        var batch = NativeMethods.BeginDeferWindowPos(restack.Count);
-        foreach (var window in restack)
-        {
-            if (batch == 0)
-            {
-                break;
-            }
-            if (window.WindowHandle is var handle && handle != 0)
-            {
-                batch = NativeMethods.DeferWindowPos(batch, handle, DockNativeMethods.HwndBottom, 0, 0, 0, 0, flags);
-            }
-        }
-        if (batch != 0 && NativeMethods.EndDeferWindowPos(batch))
+        var handles = restack.Select(window => window.WindowHandle).ToArray();
+        if (DesktopLayerArbiter.SendToBackBatch(handles))
         {
             return;
         }
@@ -2138,13 +2083,7 @@ public class WidgetWindowBase : Window
     {
         if (_source is { IsDisposed: false } source)
         {
-            const uint flags = NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate;
-            if (NativeMethods.IsTopmostWindow(source.Handle))
-            {
-                NativeMethods.SetWindowPos(source.Handle, DockNativeMethods.HwndNoTopmost, 0, 0, 0, 0, flags);
-            }
-
-            NativeMethods.SetWindowPos(source.Handle, DockNativeMethods.HwndBottom, 0, 0, 0, 0, flags);
+            DesktopLayerArbiter.SendToBack(source.Handle);
         }
     }
 
@@ -2171,7 +2110,7 @@ public class WidgetWindowBase : Window
                 NativeMethods.ShowWindow(source.Handle, NativeMethods.SwShowNoActivate);
             }
 
-            NativeMethods.PutAboveDesktop(source.Handle, insertAfter, topmost);
+            DesktopLayerArbiter.RaiseAboveDesktop(source.Handle, insertAfter, topmost);
         }
         // 置顶摆放必须解除“保持桌面层顺序”，否则后续每个 WM_WINDOWPOSCHANGING 都会被塞
         // SWP_NOZORDER，之后想再抬到 topmost 带就抬不动了。

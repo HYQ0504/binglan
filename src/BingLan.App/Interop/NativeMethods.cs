@@ -238,26 +238,6 @@ internal static class NativeMethods
         return false;
     }
 
-    internal static void PutAboveDesktop(nint window, nint insertAfter, bool topmost)
-    {
-        const uint flags = SwpNoMove | SwpNoSize | SwpNoActivate;
-        var isTopmost = IsTopmostWindow(window);
-        if (topmost && (!isTopmost || insertAfter == DockNativeMethods.HwndTopmost))
-        {
-            // Inserting after the last topmost window alone might leave this window
-            // in the ordinary band. Explicitly promote it before placing it in the band.
-            SetWindowPos(window, DockNativeMethods.HwndTopmost, 0, 0, 0, 0, flags);
-        }
-        else if (!topmost && isTopmost)
-        {
-            SetWindowPos(window, DockNativeMethods.HwndNoTopmost, 0, 0, 0, 0, flags);
-        }
-        if (insertAfter != window && (!topmost || insertAfter != DockNativeMethods.HwndTopmost))
-        {
-            SetWindowPos(window, insertAfter, 0, 0, 0, 0, flags);
-        }
-    }
-
     internal const int SwShowNoActivate = 4;
 
     [DllImport("user32.dll")]
