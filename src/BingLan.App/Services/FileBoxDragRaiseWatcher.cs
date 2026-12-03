@@ -37,6 +37,7 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
     private readonly Func<bool> _suppressed;
     private readonly DispatcherTimer _timer;
     private readonly Dictionary<nint, FileBoxWindow> _boosted = [];
+    private readonly Dictionary<nint, long> _diagTick = [];
     private bool _buttonWasDown;
     private bool _pressCanDrag;
     private int _pressX;
@@ -246,10 +247,11 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
     /// </summary>
     private void Sync(bool dragging, DockNativeMethods.NativePoint point)
     {
+        var candidates = _candidates();
+        var suppressed = _suppressed();
         var desired = new Dictionary<nint, FileBoxWindow>();
-        if (!_suppressed())
+        if (!suppressed)
         {
-            var candidates = _candidates();
             var hovered = HoveredBox(candidates, point);
             var needAll = dragging;
             foreach (var box in candidates)
@@ -309,6 +311,101 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
                 }
             }
         }
+
+        WriteOpenStateDiagnostics(candidates, suppressed);
+    }
+
+    /// <summary>
+    /// Once per second per box, records why a box that still looks open is or is not in the
+    /// topmost band. Only open boxes are written, so the log stays small.
+    /// </summary>
+    private void WriteOpenStateDiagnostics(IReadOnlyList<FileBoxWindow> candidates, bool suppressed)
+    {
+        if (candidates.Count == 0)
+        {
+            return;
+        }
+
+        var now = Environment.TickCount64;
+        foreach (var box in candidates)
+        {
+            var handle = box.WindowHandle;
+            if (handle == 0 || !box.IsOpenOnScreen)
+            {
+                _diagTick.Remove(handle);
+                continue;
+            }
+
+            var topmost = NativeMethods.IsTopmostWindow(handle);
+            var shouldRaise = box.ShouldRaiseWhileExpanded;
+            // 只在“该浮起却没在置顶带”时落日志：正常情况不留痕，出问题时正好抓现场。
+            if (!shouldRaise || topmost)
+            {
+                _diagTick.Remove(handle);
+                continue;
+            }
+
+            if (_diagTick.TryGetValue(handle, out var last) && now - last < 1000)
+            {
+                continue;
+            }
+
+            _diagTick[handle] = now;
+            var height = DockNativeMethods.GetWindowRect(handle, out var rect)
+                ? rect.Bottom - rect.Top
+                : 0;
+            FileBoxRaiseDiagnostics.Log(
+                $"box=\"{box.State.Title}\" h={handle} height={height} suppressed={suppressed} "
+                + $"boosted={_boosted.ContainsKey(handle)} topmost={topmost} above={DescribeOccluders(handle)} "
+                + $"collapsed={box.State.IsCollapsed} foldAnimating={box.IsFoldAnimating} open={box.IsOpenOnScreen} "
+                + $"idleHidden={box.IsIdleHiddenVisual} occluded={box.IsOccludedByExpandedBox} "
+                + $"unclaimed={box.IsUnclaimedDesktop} edge={box.IsEdgeDocked}/{box.IsEdgeDockExpanded} "
+                + $"shouldRaise={shouldRaise}");
+        }
+    }
+
+    /// <summary>Names the visible topmost windows, from other processes, that overlap the box.</summary>
+    private static string DescribeOccluders(nint handle)
+    {
+        if (!DockNativeMethods.GetWindowRect(handle, out var bounds))
+        {
+            return "unknown";
+        }
+
+        var parts = new List<string>(4);
+        var cursor = NativeMethods.GetWindow(handle, NativeMethods.GwHwndPrev);
+        for (var depth = 0; cursor != 0 && depth < TopmostProbeDepth; depth++)
+        {
+            var aboveHandle = cursor;
+            cursor = NativeMethods.GetWindow(aboveHandle, NativeMethods.GwHwndPrev);
+            if (!NativeMethods.IsTopmostWindow(aboveHandle)
+                || !DockNativeMethods.IsWindowVisible(aboveHandle)
+                || NativeMethods.IsWindowCloaked(aboveHandle)
+                || !DockNativeMethods.GetWindowRect(aboveHandle, out var above)
+                || above.Right <= above.Left
+                || above.Bottom <= above.Top)
+            {
+                continue;
+            }
+
+            DockNativeMethods.GetWindowThreadProcessId(aboveHandle, out var processId);
+            if (processId == (uint)Environment.ProcessId)
+            {
+                continue;
+            }
+
+            if (above.Right > bounds.Left && above.Left < bounds.Right
+                && above.Bottom > bounds.Top && above.Top < bounds.Bottom)
+            {
+                parts.Add($"{RuntimeDiagnostics.DescribeWindowSafe(aboveHandle)}@{above.Left},{above.Top},{above.Right - above.Left}x{above.Bottom - above.Top}");
+                if (parts.Count >= 4)
+                {
+                    break;
+                }
+            }
+        }
+
+        return parts.Count == 0 ? "none" : string.Join(" ; ", parts);
     }
 
     /// <summary>

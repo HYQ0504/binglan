@@ -154,7 +154,7 @@ public sealed partial class WidgetCoordinator : IDisposable
             () => _windows.OfType<FileBoxWindow>().ToList(),
             RaiseBoxAboveForeground,
             RestoreBoxFromForegroundBoost,
-            () => _peek.IsActive || _gameModeActive || _isExiting || _exitRequested);
+            DragRaiseSuppressed);
         _dragRaise.Start();
         _edgeDock = new FileBoxEdgeDockController(_peek, _windows, ScheduleSave, GetFileBoxOwnerDeviceName);
         var isInstalled = _startup.CanModify && AppUninstaller.Find(Environment.ProcessPath) is not null;
@@ -2590,6 +2590,28 @@ public sealed partial class WidgetCoordinator : IDisposable
             return;
         }
         WidgetWindowBase.ReturnBelowOrdinaryWindows(boxes);
+    }
+
+    private long _dragRaiseSuppressLogTick;
+
+    private bool DragRaiseSuppressed()
+    {
+        var peek = _peek.IsActive;
+        var gameMode = _gameModeActive;
+        var exiting = _isExiting || _exitRequested;
+        if (peek || gameMode || exiting)
+        {
+            // 抑制生效时才记一行（每 3 秒最多一条），用来区分“展开却不置顶”究竟是
+            // 预览桌面、免打扰还是退出流程接管了层叠关系。
+            var now = Environment.TickCount64;
+            if (now - _dragRaiseSuppressLogTick >= 3000)
+            {
+                _dragRaiseSuppressLogTick = now;
+                FileBoxRaiseDiagnostics.Log($"suppress peek={peek} gameMode={gameMode} exiting={exiting}");
+            }
+        }
+
+        return peek || gameMode || exiting;
     }
 
     /// <summary>

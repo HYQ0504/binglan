@@ -54,7 +54,7 @@ public partial class FileBoxWindow
     /// by the real window height as well keeps the boost on for exactly as long as something is
     /// visibly open; once it is down to title-bar height it drops back to the desktop layer.
     /// </summary>
-    private bool IsOpenOnScreen
+    internal bool IsOpenOnScreen
     {
         get
         {

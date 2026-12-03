@@ -1628,6 +1628,15 @@ public class WidgetWindowBase : Window
     /// </summary>
     private void KeepOnDesktopLayer(nint lParam)
     {
+        // 临时浮起（悬停展开 / 拖文件进来）期间不接受桌面层排序。否则“显示桌面”那次
+        // 带 keepDesktopOrder 的摆放会给每个 WM_WINDOWPOSCHANGING 塞 SWP_NOZORDER，
+        // 之后 watcher 每拍的 SetWindowPos(HWND_TOPMOST) 全被忽略，盒子就一直留在普通层，
+        // 被前台窗口（豆包、资源管理器）压住——表现就是“展开却不置顶”。
+        if (_foregroundBoost)
+        {
+            return;
+        }
+
         if (_raisedAboveDesktop && !_keepRaisedDesktopOrder)
         {
             return;
@@ -2126,7 +2135,9 @@ public class WidgetWindowBase : Window
 
             NativeMethods.PutAboveDesktop(source.Handle, insertAfter, topmost);
         }
-        _keepRaisedDesktopOrder = keepDesktopOrder;
+        // 置顶摆放必须解除“保持桌面层顺序”，否则后续每个 WM_WINDOWPOSCHANGING 都会被塞
+        // SWP_NOZORDER，之后想再抬到 topmost 带就抬不动了。
+        _keepRaisedDesktopOrder = topmost ? false : keepDesktopOrder;
     }
 
     /// <summary>
