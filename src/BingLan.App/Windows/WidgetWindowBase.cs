@@ -1090,7 +1090,7 @@ public class WidgetWindowBase : Window
     /// Whether a press at this point moves the card: the card is unlocked and the point is
     /// on its surface but not on a control, so typing, ticking and buttons keep working.
     /// </summary>
-    public bool CanStartDragAt(Point point) =>
+    public virtual bool CanStartDragAt(Point point) =>
         !IsWidgetLocked && IsInsideRoundedSurface(point) && !IsInteractive(point);
 
     /// <summary>

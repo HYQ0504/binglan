@@ -191,6 +191,11 @@ public partial class FileBoxWindow : WidgetWindowBase
         PreviewMouseLeftButtonDown += FileBoxWindow_BackgroundPointerDown;
         PreviewMouseLeftButtonDown += FileBoxWindow_TitleBarPointerDown;
         PreviewMouseLeftButtonUp += FileBoxWindow_TitleBarPointerUp;
+        // 文件区域里拖鼠标 = 框选；这三条要排在基类的拖动判定之后，靠 CanStartDragAt 放行。
+        PreviewMouseLeftButtonDown += FileBoxWindow_MarqueePointerDown;
+        PreviewMouseMove += FileBoxWindow_MarqueePointerMove;
+        PreviewMouseLeftButtonUp += FileBoxWindow_MarqueePointerUp;
+        FileListScrollViewer.LostMouseCapture += FileBoxWindow_MarqueeLostCapture;
         PreviewMouseRightButtonDown += (_, _) =>
         {
             _hoverExpandTimer.Stop();
@@ -1922,10 +1927,12 @@ public partial class FileBoxWindow : WidgetWindowBase
 
     // A press that does not land on a tile — empty space, the header, the footer — clears
     // the selection, like clicking empty space in Explorer. The window drag gesture starts
-    // from the same press and is unaffected.
+    // from the same press and is unaffected. The file area is left to the marquee logic,
+    // which clears (or keeps, with Ctrl) the selection when the drag actually starts.
     private void FileBoxWindow_BackgroundPointerDown(object sender, MouseButtonEventArgs e)
     {
-        if (!IsInsideFileTileButton(e.OriginalSource as DependencyObject))
+        if (!IsInsideFileTileButton(e.OriginalSource as DependencyObject)
+            && !IsPointInsideFileArea(e.GetPosition(this)))
         {
             ClearSelection();
         }

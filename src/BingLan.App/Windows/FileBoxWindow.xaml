@@ -752,6 +752,21 @@
                             CornerRadius="1"
                             Visibility="Collapsed"/>
                 </Canvas>
+                <!-- 框选矩形：只在文件区域里画，靠 Grid 裁掉超出部分。
+                     填充单独一层半透明，边框保持不透明，主题切换两边一起跟随。 -->
+                <Grid x:Name="FileMarqueeOverlay" ClipToBounds="True" IsHitTestVisible="False">
+                    <Border x:Name="FileMarqueeRect"
+                            Visibility="Collapsed"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Top"
+                            BorderBrush="{DynamicResource CardSelectionBorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="1">
+                        <Border Background="{DynamicResource CardFocusBorderBrush}"
+                                Opacity="0.16"
+                                CornerRadius="1"/>
+                    </Border>
+                </Grid>
             </Grid>
 
             <Grid x:Name="FooterBar" Grid.Row="1" Margin="17,0,17,7">
