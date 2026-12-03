@@ -157,8 +157,9 @@ public sealed partial class WidgetCoordinator : IDisposable
             () => _peek.IsActive || _gameModeActive || _isExiting || _exitRequested);
         _dragRaise.Start();
         _edgeDock = new FileBoxEdgeDockController(_peek, _windows, ScheduleSave, GetFileBoxOwnerDeviceName);
-        // Only the installed app checks on its own; test and interactive runs keep quiet.
-        _updater = new AppUpdater(_state.Updates, AppVersion, ScheduleSave, ExitAsync, canAutoCheck: dataDirectory is null);
+        var isInstalled = _startup.CanModify && AppUninstaller.Find(Environment.ProcessPath) is not null;
+        _updater = new AppUpdater(
+            _state.Updates, AppVersion, ScheduleSave, ExitAsync, isInstalled, canAutoCheck: dataDirectory is null);
         _updater.ReleaseFound += OnReleaseFound;
         _iconStore = new DockIconStore(Path.Combine(_store.DataDirectory, "icons"));
         DockAppResolver.IconStore = _iconStore;
@@ -476,7 +477,7 @@ public sealed partial class WidgetCoordinator : IDisposable
         _trayIcon.ShowBalloonTip(
             8000,
             "冰蓝桌面有新版本",
-            $"{version} 已发布，点击查看更新内容并安装。",
+            $"{version} 已发布，点击查看更新。",
             TrayTipKind.Info);
     }
 
@@ -1221,22 +1222,50 @@ public sealed partial class WidgetCoordinator : IDisposable
 
         _sessionEndedHandled = true;
         _sessionEndingPending = false;
-        Dock.DockCompositionBackdrop.MarkSessionEnding();
-        _saveTimer.Stop();
-        StopIdleMemoryTrimTimer();
-        SaveNow();
-        if (_cleanDesktop.IsActive && _state.CleanDesktopEnabled && _startup.IsEnabled())
+        // Each step is isolated so a failure never skips the taskbar restore below.
+        try
         {
-            _cleanDesktop.KeepHiddenForReboot();
+            RunSessionEndStep("MarkSessionEnding", Dock.DockCompositionBackdrop.MarkSessionEnding);
+            RunSessionEndStep("StopTimers", () =>
+            {
+                _saveTimer.Stop();
+                StopIdleMemoryTrimTimer();
+            });
+            RunSessionEndStep("Save", SaveNow);
+            RunSessionEndStep("CleanDesktop", () =>
+            {
+                if (_cleanDesktop.IsActive && _state.CleanDesktopEnabled && _startup.IsEnabled())
+                {
+                    _cleanDesktop.KeepHiddenForReboot();
+                }
+                else
+                {
+                    _cleanDesktop.Dispose();
+                }
+            });
+            RunSessionEndStep("Launcher", () =>
+            {
+                if (_launcherPanel is { IsClosingOrClosed: false } panel) panel.Close();
+            });
+            RunSessionEndStep("Dock", _dock.Dispose);
+            RunSessionEndStep("TopBar", _topBar.Dispose);
         }
-        else
+        finally
         {
-            _cleanDesktop.Dispose();
+            DisposeTaskbar();
         }
-        _launcherPanel?.Close();
-        _dock.Dispose();
-        _topBar.Dispose();
-        DisposeTaskbar();
+    }
+
+    private static void RunSessionEndStep(string step, Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            StartupLog.WriteCrash($"WidgetCoordinator.FinalizeSessionEnd.{step}", exception);
+        }
     }
 
     public void Dispose()
@@ -5506,6 +5535,22 @@ public sealed partial class WidgetCoordinator : IDisposable
                 }
             }
 
+            // With no catalog window left to resolve, an attention window that is itself a
+            // live interactive top-level surface (such as a tool-window system dialog) is
+            // raised directly before the owning app is revealed or launched.
+            if (WindowActivationRules.ShouldActivateAttentionWindowDirectly(ReadAttentionWindowFacts(attentionWindow)))
+            {
+                var restore = DockNativeMethods.IsIconic(attentionWindow);
+                var directResult = await WindowCommandService.FocusAsync(
+                    new TrackedWindow(attentionWindow, processId, "窗口", null, null, false, restore),
+                    restore,
+                    flashOnFailure: false);
+                if (directResult.Succeeded)
+                {
+                    return;
+                }
+            }
+
             var executablePath = rootExecutablePath;
             if (string.IsNullOrWhiteSpace(executablePath)
                 || DockAppResolver.IsFrameHost(executablePath)
@@ -5546,6 +5591,54 @@ public sealed partial class WidgetCoordinator : IDisposable
                     owner._trayIcon.ShowBalloonTip(3000, pinned.DisplayName, result.Message, TrayTipKind.Info);
                 }
             }
+        }
+
+        private static AttentionWindowFacts ReadAttentionWindowFacts(nint handle)
+        {
+            if (handle == 0 || !DockNativeMethods.IsWindow(handle))
+            {
+                return default;
+            }
+
+            var isVisible = DockNativeMethods.IsWindowVisible(handle);
+            var isCloaked = isVisible && NativeMethods.IsWindowCloaked(handle);
+            DockNativeMethods.GetWindowThreadProcessId(handle, out var windowProcessId);
+            var extendedStyle = (long)NativeMethods.GetWindowLongPtr(handle, NativeMethods.GwlExStyle);
+            var isMinimized = DockNativeMethods.IsIconic(handle);
+            var isDisabled = !DockNativeMethods.IsWindowEnabled(handle);
+            var width = 0;
+            var height = 0;
+            var hasTitle = true;
+            if (!isMinimized)
+            {
+                if (DockNativeMethods.GetWindowRect(handle, out var rect))
+                {
+                    width = rect.Right - rect.Left;
+                    height = rect.Bottom - rect.Top;
+                }
+
+                if (isDisabled)
+                {
+                    hasTitle = DockNativeMethods.GetWindowTextLengthW(handle) > 0;
+                }
+            }
+
+            return new AttentionWindowFacts(
+                Exists: true,
+                IsVisible: isVisible,
+                IsCloaked: isCloaked,
+                IsTopLevel: !NativeMethods.IsChildWindow(handle)
+                    && DockNativeMethods.GetAncestor(handle, DockNativeMethods.GaRoot) == handle,
+                IsShellWindow: handle == DockNativeMethods.GetShellWindow(),
+                IsOwnProcess: windowProcessId == (uint)Environment.ProcessId,
+                IsNoActivate: (extendedStyle & DockNativeMethods.WsExNoActivate) != 0,
+                IsMinimized: isMinimized,
+                IsLayeredClickThrough: (extendedStyle & NativeMethods.WsExLayered) != 0
+                    && (extendedStyle & NativeMethods.WsExTransparent) != 0,
+                IsDisabled: isDisabled,
+                HasTitle: hasTitle,
+                Width: width,
+                Height: height);
         }
 
         public void ExitApp() => owner.Exit();

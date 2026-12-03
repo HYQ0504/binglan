@@ -217,6 +217,7 @@
                     ToolTipService.Placement="Mouse"
                     ContextMenu="{StaticResource FileTileContextMenu}">
                 <Button.ToolTip>
+                    <!-- 悬停整块磁贴浮出完整名称与路径；官方 0.9.3 也做了同样的事，这里用定制版的深色样式。 -->
                     <ToolTip Style="{StaticResource FileTileToolTipStyle}" Placement="Mouse">
                         <StackPanel MaxWidth="360">
                             <TextBlock Text="{Binding PlacementTarget.DataContext.Name, RelativeSource={RelativeSource AncestorType={x:Type ToolTip}}}"
@@ -286,7 +287,7 @@
                            Source="{Binding Icon}"
                            Stretch="Uniform"/>
                     <StackPanel Grid.Row="1" Margin="1,2,1,0">
-                        <!-- 和桌面图标一致：未选中最多两行、超出打省略号；选中后换成完整名称。 -->
+                        <!-- 和桌面图标一致：最多两行、超出打省略号；完整名称走悬停提示。 -->
                         <local:TrimmedTextBlock x:Name="TileName"
                                                 HorizontalAlignment="Stretch"
                                                 Style="{StaticResource FramelessIconNameBlockStyle}"
@@ -330,7 +331,26 @@
                     PreviewMouseRightButtonDown="FileTile_PreviewMouseRightButtonDown"
                     PreviewMouseMove="FileTile_PreviewMouseMove"
                     Click="FileTile_Click"
+                    ToolTipService.InitialShowDelay="450"
+                    ToolTipService.ShowDuration="30000"
+                    ToolTipService.Placement="Mouse"
                     ContextMenu="{StaticResource FileTileContextMenu}">
+                <Button.ToolTip>
+                    <!-- 与图标视图同一套提示样式。 -->
+                    <ToolTip Style="{StaticResource FileTileToolTipStyle}" Placement="Mouse">
+                        <StackPanel MaxWidth="360">
+                            <TextBlock Text="{Binding PlacementTarget.DataContext.Name, RelativeSource={RelativeSource AncestorType={x:Type ToolTip}}}"
+                                       FontSize="13"
+                                       Foreground="#FFFFFFFF"
+                                       TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding PlacementTarget.DataContext.Path, RelativeSource={RelativeSource AncestorType={x:Type ToolTip}}}"
+                                       Margin="0,3,0,0"
+                                       FontSize="11"
+                                       Foreground="#B8FFFFFF"
+                                       TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </ToolTip>
+                </Button.ToolTip>
                 <Button.Template>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="RowSurface"
@@ -400,18 +420,7 @@
                                    Style="{StaticResource FramelessIconNameTextStyle}"
                                    FontSize="{StaticResource CardFont.Body}"
                                    TextTrimming="CharacterEllipsis"
-                                   Text="{Binding Name}">
-                            <TextBlock.ToolTip>
-                                <TextBlock>
-                                    <TextBlock.Text>
-                                        <MultiBinding StringFormat="{}{0}&#x0a;{1}">
-                                            <Binding Path="Name"/>
-                                            <Binding Path="Path"/>
-                                        </MultiBinding>
-                                    </TextBlock.Text>
-                                </TextBlock>
-                            </TextBlock.ToolTip>
-                        </TextBlock>
+                                   Text="{Binding Name}"/>
                     </DockPanel>
                 </Grid>
             </Button>
