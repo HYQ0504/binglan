@@ -2037,10 +2037,65 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
 
+        ShowOpenWithDialog(tile.Path);
+    }
+
+    /// <summary>
+    /// Rebuilds the submenu from the same recommended handlers Explorer shows for this type,
+    /// so the app list stays in sync with what Windows considers valid for the file.
+    /// </summary>
+    private void PopulateOpenWithHandlers(System.Windows.Controls.MenuItem parentItem, FileTile tile)
+    {
+        parentItem.Items.Clear();
+        foreach (var handler in OpenWithHandlerProvider.GetHandlers(tile.Path))
+        {
+            var item = new System.Windows.Controls.MenuItem
+            {
+                Header = handler.DisplayName,
+                Tag = handler,
+                DataContext = tile,
+            };
+            if (handler.Icon is { } icon)
+            {
+                item.Icon = icon;
+            }
+            item.Click += OpenWithHandler_Click;
+            parentItem.Items.Add(item);
+        }
+
+        if (parentItem.Items.Count > 0)
+        {
+            parentItem.Items.Add(new Separator());
+        }
+
+        var pickAnother = new System.Windows.Controls.MenuItem { Header = "选择其他应用…" };
+        var targetPath = tile.Path;
+        pickAnother.Click += (_, _) => ShowOpenWithDialog(targetPath);
+        parentItem.Items.Add(pickAnother);
+    }
+
+    private void OpenWithHandler_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement) is not { Tag: OpenWithHandler handler } item
+            || item.DataContext is not FileTile tile
+            || !File.Exists(tile.Path))
+        {
+            return;
+        }
+
+        StartShell(new ProcessStartInfo(handler.ExecutablePath, $"\"{tile.Path}\"")
+        {
+            UseShellExecute = true,
+        });
+        ItemOpened?.Invoke();
+    }
+
+    private void ShowOpenWithDialog(string path)
+    {
         var owner = new System.Windows.Interop.WindowInteropHelper(this).Handle;
         var info = new NativeMethods.OpenAsInfo
         {
-            File = tile.Path,
+            File = path,
             Class = null,
             Flags = NativeMethods.OpenAsAllowRegistrationAndExec,
         };
@@ -2060,7 +2115,7 @@ public partial class FileBoxWindow : WidgetWindowBase
         {
             // Older builds reject the modern dialog for unassociated types; the classic
             // shell entry opens the same picker, so the menu never becomes a dead end.
-            StartShell(new ProcessStartInfo("rundll32.exe", $"shell32.dll,OpenAs_RunDLL \"{tile.Path}\"")
+            StartShell(new ProcessStartInfo("rundll32.exe", $"shell32.dll,OpenAs_RunDLL \"{path}\"")
             {
                 UseShellExecute = true,
             });
@@ -2178,9 +2233,12 @@ public partial class FileBoxWindow : WidgetWindowBase
             else if (Equals(item.Tag, "OpenWith"))
             {
                 // Folders and shell namespace places have no per-file association to pick.
-                item.Visibility = !tile.IsShellEntry && File.Exists(tile.Path)
-                    ? Visibility.Visible
-                    : Visibility.Collapsed;
+                var applicable = !tile.IsShellEntry && File.Exists(tile.Path);
+                item.Visibility = applicable ? Visibility.Visible : Visibility.Collapsed;
+                if (applicable)
+                {
+                    PopulateOpenWithHandlers(item, tile);
+                }
             }
             else if (Equals(item.Header, "移除映射"))
             {
