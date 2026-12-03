@@ -263,6 +263,9 @@ public partial class FileBoxWindow : WidgetWindowBase
         var paste = new System.Windows.Controls.MenuItem { Header = "粘贴（加入本盒，不复制文件）" };
         paste.Click += async (_, _) => await PasteClipboardIntoBoxAsync();
 
+        var newFolder = new System.Windows.Controls.MenuItem { Header = "新建文件夹" };
+        newFolder.Click += async (_, _) => await CreateDesktopFolderAsync();
+
         var refreshIcons = new System.Windows.Controls.MenuItem { Header = "刷新图标" };
         refreshIcons.Click += (_, _) =>
             _ = ProbeTilesAsync(_items.ToArray(), loadMissingIcons: false, forceReloadIcon: true);
@@ -303,6 +306,7 @@ public partial class FileBoxWindow : WidgetWindowBase
         {
             paste.Visibility = IsUnclaimedDesktop ? Visibility.Collapsed : Visibility.Visible;
             paste.IsEnabled = ClipboardHasFileDropList();
+            newFolder.Visibility = IsUnclaimedDesktop ? Visibility.Collapsed : Visibility.Visible;
 
             mergeInto.Items.Clear();
             foreach (var other in OtherBoxes())
@@ -330,6 +334,7 @@ public partial class FileBoxWindow : WidgetWindowBase
 
         menu.Items.Add(sortMenu);
         menu.Items.Add(paste);
+        menu.Items.Add(newFolder);
         menu.Items.Add(refreshIcons);
         menu.Items.Add(mergeInto);
         menu.Items.Add(groupSeparator);
@@ -366,6 +371,56 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
         await AddMappingsWithStatusAsync(paths);
+    }
+
+    /// <summary>
+    /// Creates a folder on the real desktop and adds it to this box, matching Explorer's
+    /// "New folder" on the desktop surface; the box only holds a reference to it.
+    /// </summary>
+    private async Task CreateDesktopFolderAsync()
+    {
+        var desktop = DesktopFolderPath();
+        if (string.IsNullOrEmpty(desktop) || !Directory.Exists(desktop))
+        {
+            SetOperationStatus("找不到桌面文件夹，无法新建");
+            return;
+        }
+
+        string? created;
+        try
+        {
+            created = CreateUniqueDirectory(desktop, "新建文件夹");
+        }
+        catch (Exception)
+        {
+            created = null;
+        }
+
+        if (created is null)
+        {
+            SetOperationStatus("新建文件夹失败，桌面可能没有写入权限");
+            return;
+        }
+
+        await AddMappingsWithStatusAsync([created]);
+    }
+
+    /// <summary>Makes “新建文件夹”, “新建文件夹 (2)”, … and returns the path it created.</summary>
+    private static string? CreateUniqueDirectory(string parent, string baseName)
+    {
+        for (var index = 1; index <= 99; index++)
+        {
+            var name = index == 1 ? baseName : $"{baseName} ({index})";
+            var candidate = Path.Combine(parent, name);
+            if (Directory.Exists(candidate) || File.Exists(candidate))
+            {
+                continue;
+            }
+            Directory.CreateDirectory(candidate);
+            return candidate;
+        }
+
+        return null;
     }
 
     private static bool ClipboardHasFileDropList()
