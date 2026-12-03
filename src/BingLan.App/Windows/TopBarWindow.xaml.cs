@@ -279,6 +279,7 @@ public sealed partial class TopBarWindow : Window
     private readonly DispatcherTimer _nudgeRecheckTimer;
     private bool _observedWindowsSeeded;
     private bool _closing;
+    internal bool IsClosingOrClosed => _closing;
     private bool _isChangingVisibilityByApp;
     private bool _trueFullScreenForeground;
     private bool _menuOpen;
@@ -4930,7 +4931,11 @@ public sealed partial class TopBarWindow : Window
                     _state.TrayIconOnly = !trayIconOnly;
                     ApplyTopBarQuickEdit();
                 });
-                if (CanShowTrayPanel)
+                if (_environment.IsTaskbarFullHideActive)
+                {
+                    menu.AddItem("打开 Windows 原生托盘", OpenNativeTrayOverflow);
+                }
+                else if (CanShowTrayPanel)
                 {
                     menu.AddItem("打开冰蓝托盘面板", () =>
                     {

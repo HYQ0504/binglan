@@ -85,6 +85,8 @@ public partial class LauncherPanelWindow : Window
     private int _renderedSearchVersion = -1;
     private DispatcherOperation? _deactivateOperation;
     private bool _closed;
+    private bool _closing;
+    internal bool IsClosingOrClosed => _closing || _closed;
     private bool _dismissing;
     private bool _composing;
     private bool _openingTarget;
@@ -173,6 +175,7 @@ public partial class LauncherPanelWindow : Window
         };
         Loaded += OnPanelLoaded;
         DpiChanged += (_, _) => Dispatcher.BeginInvoke(PositionPanel);
+        Closing += (_, _) => _closing = true;
         Closed += (_, _) =>
         {
             AccessibilityThemeManager.HighContrastChanged -= OnHighContrastChanged;
@@ -617,7 +620,9 @@ public partial class LauncherPanelWindow : Window
                 available |= found.Available;
                 raw.AddRange(found.Candidates.Select(candidate => new LauncherPanelEntry(candidate, "Everything")));
             }
-            var extra = await Task.Run(() => LauncherSupplementalNormalizer.Normalize(raw), token);
+            var present = await LauncherSupplementalNormalizer.KeepExistingAsync(raw, static entry => entry.Candidate.Path, token);
+            if (!IsCurrent(version, token)) return;
+            var extra = await Task.Run(() => LauncherSupplementalNormalizer.Normalize(present), token);
             if (!IsCurrent(version, token)) return;
             _supplemental = extra;
             results = await Task.Run(() => BuildRows(

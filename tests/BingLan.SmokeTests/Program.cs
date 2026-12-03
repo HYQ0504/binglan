@@ -73,10 +73,12 @@ Run("Dock 与悬浮图标形变动效规格", DockMorphTests.Run);
 Run("Dock 智能隐藏的延迟与最大化立即收起", DockSmartHideTests.Run);
 Run("顶端信息条模型、持久化与编排", TopBarTests.Run);
 Run("托盘折叠区按需加载、同进程去重、降级和焦点", TestTrayOverflowBootstrap);
+Run("顶栏托盘左键按完全隐藏状态选择面板", TestTrayButtonRules);
 Run("Win11 原生托盘折叠区重定位几何与跨屏重夹紧规则", TrayOverflowPlacementTests.Run);
 Run("托盘图标标签、动态提示、中文短名与版本信息匹配", TestTrayArtworkMatching);
 Run("顶栏搜索匹配、热键与 v29 迁移", TopBarSearchTests.Run);
 Run("顶栏内联搜索的行组成与浏览器兜底", TopBarSearchRowTests.Run);
+Run("补充搜索结果剔除已不存在的本机路径", SupplementalSearchRulesTests.Run);
 Run("应用显示名规范化（电商客户端与控制面板）与固定去重规则", AppDisplayNameAndShortcutsTests.Run);
 Run("全局快捷键、总览卡收藏文件夹与频次排序、分组盒临时固定展开", QuickAccessAndHotkeysTests.Run);
 Run("备份列表与重启后恢复", TestBackupRestore);
@@ -168,6 +170,7 @@ Run("清空待办与隐藏快捷入口在重启和迁移后不复活", TestEmpty
 Run("多屏独立档案、逐屏栏设置、旧配置迁移与混合缩放", MultiScreenTests.RunAll);
 Run("外设电量服务：CLI 数组解析、并发取消、刷新间隔与陈旧快照", PeripheralBatteryTests.RunAll);
 Run("诊断摘要格式化、脱敏规则、邮件链接长度上限与完整日志白名单打包", DiagnosticReportTests.RunAll);
+Run("继承 RedirectionGuard 时的重新启动判定与命令行拼接", RedirectionGuardRelaunchTests.Run);
 
 if (failures.Count > 0)
 {
@@ -2424,38 +2427,59 @@ static void TestTrayOverflowBootstrap()
     Assert(!TrayOverflowBootstrapRules.CanRestoreFocus(1, 2, true, true), "用户已切走时不抢回");
     Assert(!TrayOverflowBootstrapRules.CanRestoreFocus(0, 2, true, false), "面板已关闭时不抢回");
 
+    Assert(TrayOverflowBootstrapRules.Decide(explorer, false, true, null, false, taskbarHidden: true)
+            == TrayOverflowBootstrapDecision.Attempt,
+        "完全隐藏任务栏时首次打开面板自动同步一次折叠区");
     Assert(TrayOverflowBootstrapRules.Decide(explorer, false, null, null, false, taskbarHidden: true)
-            == TrayOverflowBootstrapDecision.OfferRetry
-        && TrayOverflowBootstrapRules.Decide(explorer, false, true, null, false, taskbarHidden: true)
             == TrayOverflowBootstrapDecision.OfferRetry,
-        "完全隐藏任务栏时打开面板不自动唤出任务栏，只给手动重试");
+        "完全隐藏下展开按钮状态未知时不自动同步，只给重试入口");
+    Assert(TrayOverflowBootstrapRules.Decide(explorer, false, true, explorer, false, taskbarHidden: true)
+            == TrayOverflowBootstrapDecision.OfferRetry,
+        "完全隐藏下对同一个资源管理器已尝试过且无新未同步图标时不反复展开折叠区");
     Assert(TrayOverflowBootstrapRules.Decide(explorer, false, true, explorer, true, taskbarHidden: true)
             == TrayOverflowBootstrapDecision.Attempt,
         "完全隐藏下展开按钮可读时手动重试同样允许同步");
     Assert(TrayOverflowBootstrapRules.Decide(explorer, false, null, explorer, true, taskbarHidden: true)
             == TrayOverflowBootstrapDecision.Attempt,
-        "完全隐藏下手动重试应允许临时显现后同步");
+        "完全隐藏下展开按钮状态未知时手动重试仍允许同步");
     Assert(TrayOverflowBootstrapRules.Decide(explorer, true, true, explorer, false, hasNewUnmatchedRegisteredIcons: true)
             == TrayOverflowBootstrapDecision.Attempt,
         "已有折叠区但检测到新注册未同步托盘图标时应触发一次同步");
     Assert(TrayOverflowBootstrapRules.Decide(explorer, true, true, explorer, false, taskbarHidden: true,
+            hasNewUnmatchedRegisteredIcons: true) == TrayOverflowBootstrapDecision.Attempt,
+        "完全隐藏下折叠区可读且检测到新未同步注册图标时自动触发一次同步");
+    Assert(TrayOverflowBootstrapRules.Decide(explorer, true, null, explorer, false, taskbarHidden: true,
             hasNewUnmatchedRegisteredIcons: true) == TrayOverflowBootstrapDecision.OfferRetry
         && TrayOverflowBootstrapRules.Decide(explorer, true, null, explorer, true, taskbarHidden: true,
             hasNewUnmatchedRegisteredIcons: true) == TrayOverflowBootstrapDecision.Attempt,
-        "完全隐藏下发现未同步图标时等用户刷新后再同步");
+        "完全隐藏下发现未同步图标但展开按钮状态未知时先给重试入口，手动重试允许同步");
     Assert(TrayOverflowBootstrapRules.ShowsRetryWithoutSync(true, taskbarHidden: true, hasNewUnmatchedRegisteredIcons: true)
         && TrayOverflowBootstrapRules.ShowsRetryWithoutSync(false, taskbarHidden: false, hasNewUnmatchedRegisteredIcons: false)
         && !TrayOverflowBootstrapRules.ShowsRetryWithoutSync(true, taskbarHidden: true, hasNewUnmatchedRegisteredIcons: false)
         && !TrayOverflowBootstrapRules.ShowsRetryWithoutSync(true, taskbarHidden: false, hasNewUnmatchedRegisteredIcons: true),
         "等用户手动同步时给出重试入口，没有新图标时不打扰");
     Assert(TrayOverflowBootstrapRules.Decide(explorer, true, true, explorer, false, hasNewUnmatchedRegisteredIcons: false)
-            == TrayOverflowBootstrapDecision.Skip,
+            == TrayOverflowBootstrapDecision.Skip
+        && TrayOverflowBootstrapRules.Decide(explorer, true, true, explorer, false, taskbarHidden: true,
+            hasNewUnmatchedRegisteredIcons: false) == TrayOverflowBootstrapDecision.Skip,
         "无新增未同步注册图标时不再重复展开折叠区");
     var synced = new HashSet<string>(StringComparer.Ordinal) { "msaa.window.1.10.1" };
     Assert(!TrayOverflowBootstrapRules.HasNewUnmatchedRegisteredIcons([], synced)
         && !TrayOverflowBootstrapRules.HasNewUnmatchedRegisteredIcons(["msaa.window.1.10.1"], synced)
         && TrayOverflowBootstrapRules.HasNewUnmatchedRegisteredIcons(["msaa.window.1.10.1", "msaa.window.2.20.1"], synced),
         "仅当出现此前未同步过的新注册键时才触发再次同步");
+}
+
+static void TestTrayButtonRules()
+{
+    Assert(TrayButtonRules.LeftClickSurface(taskbarFullHideActive: true, canShowTrayPanel: true) == TrayButtonSurface.TrayPanel,
+        "完全隐藏生效且支持冰蓝面板时，左键打开冰蓝托盘面板");
+    Assert(TrayButtonRules.LeftClickSurface(taskbarFullHideActive: true, canShowTrayPanel: false) == TrayButtonSurface.NativeOverflow,
+        "完全隐藏生效但不支持冰蓝面板时，左键走原生折叠区");
+    Assert(TrayButtonRules.LeftClickSurface(taskbarFullHideActive: false, canShowTrayPanel: true) == TrayButtonSurface.NativeOverflow,
+        "未完全隐藏且支持冰蓝面板时，左键走原生折叠区");
+    Assert(TrayButtonRules.LeftClickSurface(taskbarFullHideActive: false, canShowTrayPanel: false) == TrayButtonSurface.NativeOverflow,
+        "未完全隐藏且不支持冰蓝面板时，左键走原生折叠区");
 }
 
 static void TestTrayArtworkMatching()

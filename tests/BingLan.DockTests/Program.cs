@@ -13,6 +13,7 @@ Run("Dock 非法厚度", TestInvalidThickness);
 Run("断开的显示器位置恢复", TestPlacementRecovery);
 Run("新排列首次出现的收拢布局", TestDisplayArrivalRules);
 Run("卡片让出任务栏与 Dock 占用的屏幕边缘", TestKeepOutOfReservedEdges);
+Run("拖动卡片在预留边停住、中心离屏时按最近的显示器约束且结果稳定", TestKeepDragOutOfReservedEdges);
 Run("组件拖动吸附与参考线", TestSnapRules);
 Run("窗口身份优先级", TestIdentityPriority);
 Run("同应用多窗口稳定分组", TestStableGrouping);
@@ -35,6 +36,7 @@ Run("异步处理 Dock 提醒时保留新收到的提醒", TestDiscardAttentionS
 Run("底部与顶部水平居中几何", TestHorizontalCentering);
 Run("左右垂直几何", TestVerticalGeometry);
 Run("固定/运行/活动/分组状态映射", TestDockItemStateMapping);
+Run("固定项名称归一：保存名就是程序文件名时换成规范名称，其余名称与身份保持不变", TestPinnedNameCanonicalizedOnNormalize);
 Run("固定应用关窗后保留后台运行指示，退出后清除", TestDockBackgroundRunning);
 Run("固定应用可在运行时移入运行区，退出后恢复固定顺序", TestSeparateRunningPins);
 Run("AppBar 预留、释放与重建路径", TestAppBarReservation);
@@ -57,6 +59,7 @@ Run("无重叠时保持显示", TestDockAutoHideNoOverlapStaysShown);
 Run("托盘里的应用闪烁：固定图标显示提醒，激活后清除", TestDockAttentionForTrayApp);
 Run("Dock 结束应用：保护系统与自身进程，匹配普通/子目录启动器与打包应用", TestDockQuitRules);
 Run("固定的启动器图标匹配子目录里的真实进程，且不误吞同目录或系统程序", TestDockPinLauncherStub);
+Run("固定的 Steam 认领 steamwebhelper 的窗口分组，不牵连同目录其他程序与未列入的程序", TestDockPinSteamWindowHost);
 Run("提醒弹跳：次数随动画档位、系统开关和设置变化，同一应用有间隔", TestDockBounceRules);
 Run("始终自动隐藏：无重叠也收起，指针到边缘才出现", TestDockAutoHideAlways);
 Run("从把手唤出正中 Dock：跨越期间保留宽限，进入条带或全屏立即清零", TestDockHandleRevealGrace);
@@ -82,6 +85,7 @@ Run("文件夹与文件固定项保存往返且不进入主题导出", TestPathP
 Run("拖拽文件到应用判定是否直接打开及收集有效目标", TestDockFileDropCanOpenFilesAndDecide);
 Run("拖拽文件命令行参数转义与悬停 500ms 唤起状态机", TestDockFileDropLaunchArgumentsAndHoverState);
 Run("Dock 顶层窗口过滤规则：排除零尺寸、穿透阴影与无标题禁用辅助窗", TestTopLevelWindowFilterRules);
+Run("顶栏提醒窗口直接激活判定：目录内无窗口可用时只接受可交互的外部顶层窗口", TestAttentionWindowDirectActivationRule);
 Run("Dock 激活目标选择：WPS 最小化主窗优先于未最小化的禁用辅助窗", TestSelectActivationTarget);
 Run("Dock 只在没有新输入或前台切换时重试激活", TestForegroundRequestRetry);
 Run("Dock 权限隔离提示文案：区分目标提权、前台提权与常规拦截", TestActivationBlockedMessages);
@@ -540,6 +544,98 @@ static void TestDockHandleState()
     Assert(
         state.HiddenHandleLeftDip is null && state.HiddenHandleTopDip is null,
         "只有一侧的位置应整体作废");
+}
+
+static void TestKeepDragOutOfReservedEdges()
+{
+    var monitor = new PixelRect(0, 0, 2000, 1200);
+    var none = (monitor, monitor);
+    var bottom = (monitor, new PixelRect(0, 0, 2000, 1100));
+    var top = (monitor, new PixelRect(0, 60, 2000, 1200));
+    var left = (monitor, new PixelRect(80, 0, 2000, 1200));
+    var right = (monitor, new PixelRect(0, 0, 1920, 1200));
+
+    void Check(string name, (PixelRect Bounds, PixelRect WorkArea) area, PixelRect proposed, PixelRect expected)
+    {
+        var result = PlacementResolver.KeepDragOutOfReservedEdges(proposed, [area]);
+        AssertEqual(expected, result, name);
+        AssertEqual(
+            result,
+            PlacementResolver.KeepDragOutOfReservedEdges(result, [area]),
+            name + "：再算一次不变");
+        AssertEqual(
+            result,
+            PlacementResolver.KeepOutOfReservedEdges(result, area.Bounds, area.WorkArea),
+            name + "：落位规则不再移动");
+    }
+
+    Check("底部预留", bottom, new PixelRect(300, 1000, 700, 1200), new PixelRect(300, 900, 700, 1100));
+    Check("顶部预留", top, new PixelRect(300, 10, 700, 210), new PixelRect(300, 60, 700, 260));
+    Check("左侧预留", left, new PixelRect(20, 300, 420, 500), new PixelRect(80, 300, 480, 500));
+    Check("右侧预留", right, new PixelRect(1700, 300, 2100, 500), new PixelRect(1520, 300, 1920, 500));
+    Check("无预留时可部分拖出屏幕", none, new PixelRect(-150, 1100, 250, 1300), new PixelRect(-150, 1100, 250, 1300));
+    Check("底部预留时左侧无预留仍可越界", bottom, new PixelRect(-150, 1000, 250, 1200), new PixelRect(-150, 900, 250, 1100));
+    Check("工作区内的位置不变", bottom, new PixelRect(300, 300, 700, 500), new PixelRect(300, 300, 700, 500));
+
+    // The reported machine: 1234 px high with the work area ending at 1162, dragged to the lower-left corner.
+    var reported = (new PixelRect(0, 0, 2194, 1234), new PixelRect(0, 27, 2194, 1162));
+    Check("向左下角拖动停在工作区底边", reported, new PixelRect(10, 1100, 410, 1300), new PixelRect(10, 962, 410, 1162));
+    Check("顶部预留，中心仍在屏内", reported, new PixelRect(10, 20, 410, 220), new PixelRect(10, 27, 410, 227));
+    Check("顶部预留，中心移出屏幕时仍停在顶部预留边", reported, new PixelRect(10, -110, 410, 90), new PixelRect(10, 27, 410, 227));
+    Check("底部预留，中心移出屏幕时仍停在工作区底边", reported, new PixelRect(10, 1140, 410, 1340), new PixelRect(10, 962, 410, 1162));
+    Check("中心移出没有预留的一侧时不约束", reported, new PixelRect(-300, 400, 100, 600), new PixelRect(-300, 400, 100, 600));
+
+    var leftScreen = (new PixelRect(0, 0, 1000, 800), new PixelRect(0, 0, 1000, 740));
+    var rightScreen = (new PixelRect(1000, 0, 2000, 800), new PixelRect(1000, 0, 2000, 800));
+    AssertEqual(
+        new PixelRect(900, 650, 1300, 790),
+        PlacementResolver.KeepDragOutOfReservedEdges(new PixelRect(900, 650, 1300, 790), [leftScreen, rightScreen]),
+        "中心在无预留的屏幕上不受另一屏限制");
+
+    // Centre in the gap between two monitors of different heights: the nearest monitor constrains it first.
+    var gapLeft = (new PixelRect(0, 0, 1920, 1080), new PixelRect(0, 0, 1920, 980));
+    var gapRight = (new PixelRect(1920, 0, 3200, 950), new PixelRect(1920, 0, 3200, 900));
+    var gapRect = new PixelRect(1760, 965, 2160, 1115);
+    var gapResult = PlacementResolver.KeepDragOutOfReservedEdges(gapRect, [gapLeft, gapRight]);
+    AssertEqual(new PixelRect(1760, 750, 2160, 900), gapResult, "中心在显示器空隙时按最近的显示器约束");
+    AssertEqual(
+        gapResult,
+        PlacementResolver.KeepDragOutOfReservedEdges(gapResult, [gapLeft, gapRight]),
+        "显示器空隙的结果再算一次不变");
+    AssertEqual(
+        gapResult,
+        PlacementResolver.KeepOutOfReservedEdges(gapResult, gapRight.Item1, gapRight.Item2),
+        "显示器空隙的结果在所在显示器上不再移动");
+
+    // Two monitors whose reserved edges push a wide card back and forth never settle: the capped result is
+    // the last pass, and asking again gives the same answer.
+    var swingUpper = (new PixelRect(0, 0, 1000, 1000), new PixelRect(0, 0, 900, 1000));
+    var swingLower = (new PixelRect(100, 1000, 800, 2000), new PixelRect(200, 1000, 800, 2000));
+    var swingRect = new PixelRect(0, 900, 1500, 1300);
+    var swingResult = PlacementResolver.KeepDragOutOfReservedEdges(swingRect, [swingUpper, swingLower]);
+    AssertEqual(swingRect, swingResult, "两屏预留边来回推挤时取最后一轮");
+    AssertEqual(
+        swingResult,
+        PlacementResolver.KeepDragOutOfReservedEdges(swingResult, [swingUpper, swingLower]),
+        "两屏预留边来回推挤时结果可重复");
+
+    // The first constraint carries the centre onto another monitor, whose edges then apply.
+    var upper = (new PixelRect(0, 0, 1000, 800), new PixelRect(0, 0, 1000, 700));
+    var lower = (new PixelRect(0, 800, 1000, 1600), new PixelRect(0, 860, 1000, 1600));
+    var chained = PlacementResolver.KeepDragOutOfReservedEdges(new PixelRect(100, -900, 500, 900), [upper, lower]);
+    AssertEqual(new PixelRect(100, 860, 500, 2660), chained, "中心换屏后按新屏再约束");
+    AssertEqual(
+        chained,
+        PlacementResolver.KeepDragOutOfReservedEdges(chained, [upper, lower]),
+        "中心换屏后的结果再算一次不变");
+    AssertEqual(
+        new PixelRect(300, 540, 500, 740),
+        PlacementResolver.KeepDragOutOfReservedEdges(new PixelRect(300, 600, 500, 800), [leftScreen, rightScreen]),
+        "中心在有预留的屏幕上受限");
+    AssertEqual(
+        new PixelRect(300, 600, 500, 800),
+        PlacementResolver.KeepDragOutOfReservedEdges(new PixelRect(300, 600, 500, 800), []),
+        "没有显示器时原样返回");
 }
 
 static void TestKeepOutOfReservedEdges()
@@ -1234,6 +1330,189 @@ static void TestDockItemStateMapping()
     var unpinnedOnly = DockItemComposer.Compose([], groups);
     AssertEqual(2, unpinnedOnly.Count, "没有固定项时只列出运行分组");
     Assert(!unpinnedOnly[0].IsPinned, "纯运行项不应有固定身份");
+}
+
+static void TestPinnedNameCanonicalizedOnNormalize()
+{
+    const string weixinPath = @"C:\Program Files\Tencent\Weixin\Weixin.exe";
+    const string dingtalkPath = @"C:\Apps\DingDing\DingtalkLauncher.exe";
+    const string weixinExeNamePath = @"D:\ExeSuffix\Weixin\Weixin.exe";
+    const string workWeixinPath = @"D:\Work\Weixin\Weixin.exe";
+    const string dualWeixinPath = @"D:\Dual\Weixin\Weixin.exe";
+    const string launcherWeixinPath = @"D:\Launcher\Weixin\Weixin.exe";
+    const string chatBridgePath = @"D:\Tools\ChatBridge.exe";
+    const string portablePath = @"D:\Tools\Portable.exe";
+    const string dingTalkClientPath = @"D:\Apps\DingTalkClient.exe";
+    const string blankWeixinPath = @"D:\Blank\Weixin\Weixin.exe";
+    const string paddedWorkWeixinPath = @"D:\Padded\Weixin\Weixin.exe";
+    const string hiddenWeixinPath = @"D:\Hidden\Weixin\Weixin.exe";
+
+    (string SavedName, string? ExecutablePath, string Expected)[] ruleCases =
+    [
+        ("Weixin", weixinPath, "微信"),
+        ("DingtalkLauncher", dingtalkPath, "钉钉"),
+        ("Weixin.exe", weixinExeNamePath, "微信"),
+        ("  weixin.EXE  ", weixinExeNamePath, "微信"),
+        ("工作微信", workWeixinPath, "工作微信"),
+        ("  工作微信  ", paddedWorkWeixinPath, "  工作微信  "),
+        ("Weixin 2", dualWeixinPath, "Weixin 2"),
+        ("Launcher", launcherWeixinPath, "Launcher"),
+        ("WeChat", chatBridgePath, "WeChat"),
+        ("Portable", portablePath, "Portable"),
+        ("DingtalkLauncher", dingTalkClientPath, "DingtalkLauncher"),
+        ("Weixin", null, "Weixin"),
+        ("  Weixin  ", null, "  Weixin  "),
+        ("Weixin", "   ", "Weixin")
+    ];
+    foreach (var (savedName, executablePath, expected) in ruleCases)
+    {
+        AssertEqual(
+            expected,
+            DockPinRules.CanonicalizeDisplayName(savedName, executablePath),
+            $"显示名归一结果不符合预期（saved={savedName}, exe={executablePath ?? "<null>"}）");
+    }
+
+    var state = new DockState
+    {
+        PinnedApps =
+        [
+            new DockPinnedApp { DisplayName = "Weixin", ExecutablePath = weixinPath },
+            new DockPinnedApp { DisplayName = "DingtalkLauncher", ExecutablePath = dingtalkPath },
+            new DockPinnedApp { DisplayName = "Weixin.exe", ExecutablePath = weixinExeNamePath },
+            new DockPinnedApp { DisplayName = "工作微信", ExecutablePath = workWeixinPath },
+            new DockPinnedApp { DisplayName = "Weixin 2", ExecutablePath = dualWeixinPath },
+            new DockPinnedApp { DisplayName = "Launcher", ExecutablePath = launcherWeixinPath },
+            new DockPinnedApp { DisplayName = "WeChat", ExecutablePath = chatBridgePath },
+            new DockPinnedApp { DisplayName = "Portable", ExecutablePath = portablePath },
+            new DockPinnedApp { DisplayName = "DingtalkLauncher", ExecutablePath = dingTalkClientPath },
+            new DockPinnedApp { DisplayName = "Weixin", AppUserModelId = "Tencent.Weixin.Pin" },
+            DockPinRules.CreateFromPath(@"D:\WeChat")!,
+            new DockPinnedApp { DisplayName = "  ", ExecutablePath = blankWeixinPath },
+            new DockPinnedApp { DisplayName = "  工作微信  ", ExecutablePath = paddedWorkWeixinPath },
+            new DockPinnedApp { DisplayName = "  Weixin  ", AppUserModelId = "Tencent.Weixin.Padded" }
+        ],
+        HiddenApps =
+        [
+            new DockPinnedApp { DisplayName = "Weixin", ExecutablePath = hiddenWeixinPath }
+        ]
+    };
+    string[] expectedNames =
+    [
+        "微信",
+        "钉钉",
+        "微信",
+        "工作微信",
+        "Weixin 2",
+        "Launcher",
+        "WeChat",
+        "Portable",
+        "DingtalkLauncher",
+        "Weixin",
+        "WeChat",
+        "微信",
+        "工作微信",
+        "Weixin"
+    ];
+
+    var pinsBefore = state.PinnedApps.ToArray();
+    var identityKeysBefore = pinsBefore.Select(DockPinRules.IdentityKey).ToArray();
+
+    DockPinRules.Normalize(state);
+    AssertEqual(pinsBefore.Length, state.PinnedApps.Count, "归一不应改变固定项数量");
+    for (var index = 0; index < pinsBefore.Length; index++)
+    {
+        Assert(ReferenceEquals(pinsBefore[index], state.PinnedApps[index]), "归一应保留原固定项顺序与实例");
+        AssertEqual(expectedNames[index], state.PinnedApps[index].DisplayName, "归一后的固定项显示名应符合规则");
+        AssertEqual(identityKeysBefore[index], DockPinRules.IdentityKey(state.PinnedApps[index]), "归一不得改变固定项身份键");
+    }
+    AssertEqual("Weixin", state.HiddenApps.Single().DisplayName, "隐藏列表中的名称不应被固定项归一规则改写");
+
+    DockPinRules.Normalize(state);
+    AssertEqual(pinsBefore.Length, state.PinnedApps.Count, "重复归一不应改变固定项数量");
+    Assert(state.PinnedApps.Select(pin => pin.DisplayName).SequenceEqual(expectedNames), "重复归一应保持幂等");
+    Assert(state.PinnedApps.Select(DockPinRules.IdentityKey).SequenceEqual(identityKeysBefore), "重复归一不得改变身份键");
+    AssertEqual("Weixin", state.HiddenApps.Single().DisplayName, "重复归一后隐藏列表名称应保持不变");
+
+    var notRunning = DockItemComposer.Compose(state.PinnedApps, []);
+    AssertEqual(state.PinnedApps.Count, notRunning.Count, "未运行时固定项数量应保持不变");
+    for (var index = 0; index < state.PinnedApps.Count; index++)
+    {
+        Assert(notRunning[index].IsPinned && !notRunning[index].IsRunning, "未运行固定项状态应为仅固定");
+        AssertEqual(expectedNames[index], notRunning[index].DisplayName, "未运行固定项应使用归一后的名称");
+        Assert(ReferenceEquals(notRunning[index].Pinned, state.PinnedApps[index]), "组合结果应保留原固定项引用");
+        AssertEqual(identityKeysBefore[index], notRunning[index].Key, "未运行固定项身份键应保持不变");
+    }
+
+    var groups = WindowGrouping.Group(
+    [
+        Window(101, 1001, "微信", null, weixinPath),
+        Window(102, 1002, "钉钉", null, dingtalkPath),
+        Window(103, 1003, "微信", null, weixinExeNamePath),
+        Window(104, 1004, "微信", null, workWeixinPath),
+        Window(105, 1005, "微信", null, dualWeixinPath),
+        Window(106, 1006, "微信", null, launcherWeixinPath),
+        Window(107, 1007, "ChatBridge", null, chatBridgePath),
+        Window(108, 1008, "Portable", null, portablePath),
+        Window(109, 1009, "DingTalkClient", null, dingTalkClientPath)
+    ]);
+    var running = DockItemComposer.Compose(state.PinnedApps, groups);
+    AssertEqual(state.PinnedApps.Count, running.Count, "固定项匹配运行窗口后不应产生多余运行项");
+    for (var index = 0; index < state.PinnedApps.Count; index++)
+    {
+        var shouldRun = index < 9;
+        Assert(running[index].IsPinned && running[index].IsRunning == shouldRun, "固定项运行状态应与窗口快照一致");
+        AssertEqual(expectedNames[index], running[index].DisplayName, "运行中与未运行固定项均应使用归一后的名称");
+        Assert(ReferenceEquals(running[index].Pinned, state.PinnedApps[index]), "匹配窗口后应保留原固定项引用");
+    }
+
+    var trayRunning = DockItemComposer.Compose(state.PinnedApps, [], runningTrayExecutables: [weixinPath]);
+    AssertEqual(state.PinnedApps.Count, trayRunning.Count, "托盘后台运行的固定项不应生成重复图标");
+    Assert(trayRunning[0].IsPinned && trayRunning[0].IsRunning && trayRunning[0].IsRunningInBackground,
+        "托盘驻留的固定微信应标为后台运行");
+    AssertEqual("微信", trayRunning[0].DisplayName, "托盘驻留的固定微信应使用归一后的名称");
+
+    var unnormalized = new DockPinnedApp { DisplayName = "Weixin", ExecutablePath = weixinPath };
+    var direct = DockItemComposer.Compose([unnormalized], []);
+    AssertEqual("Weixin", direct[0].DisplayName, "组合阶段应直接使用固定项已保存的显示名");
+
+    var temp = Path.Combine(Path.GetTempPath(), $"BingLan-dock-pin-name-{Guid.NewGuid():N}");
+    try
+    {
+        Directory.CreateDirectory(temp);
+        var store = new LocalStateStore(temp);
+        File.WriteAllText(
+            store.StatePath,
+            $$"""
+            {
+              "SchemaVersion": {{AppState.CurrentSchemaVersion}},
+              "Dock": {
+                "PinnedApps": [
+                  { "DisplayName": "Weixin", "ExecutablePath": "C:\\Program Files\\Tencent\\Weixin\\Weixin.exe" },
+                  { "DisplayName": "工作微信", "ExecutablePath": "D:\\Work\\Weixin\\Weixin.exe" },
+                  { "DisplayName": "  工作微信  ", "ExecutablePath": "D:\\Padded\\Weixin\\Weixin.exe" },
+                  { "DisplayName": "  Weixin  ", "AppUserModelId": "Tencent.Weixin.Padded" }
+                ],
+                "HiddenApps": [
+                  { "DisplayName": "Weixin", "ExecutablePath": "D:\\Hidden\\Weixin\\Weixin.exe" }
+                ]
+              }
+            }
+            """);
+        var loaded = store.Load();
+        AssertEqual(4, loaded.Dock.PinnedApps.Count, "加载状态文件应保留全部固定项");
+        AssertEqual("微信", loaded.Dock.PinnedApps[0].DisplayName, "加载旧配置时应将程序文件名归一为规范名称");
+        AssertEqual("工作微信", loaded.Dock.PinnedApps[1].DisplayName, "加载旧配置时应保留自定义名称");
+        AssertEqual("工作微信", loaded.Dock.PinnedApps[2].DisplayName, "加载旧配置时应去掉自定义名称的首尾空白");
+        AssertEqual("Weixin", loaded.Dock.PinnedApps[3].DisplayName, "加载旧配置时无程序路径固定项应去掉名称首尾空白");
+        AssertEqual("Weixin", loaded.Dock.HiddenApps.Single().DisplayName, "加载旧配置时隐藏列表不应被改写名称");
+    }
+    finally
+    {
+        if (Directory.Exists(temp))
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
 }
 
 static void TestDockBackgroundRunning()
@@ -2020,6 +2299,100 @@ static void TestDockPinLauncherStub()
     var exact = new DockPinnedApp { DisplayName = "GRP", ExecutablePath = @"D:\App\GRP\main\current\GRP.exe" };
     var both = DockItemComposer.Compose([launcher, exact], [dingTalk]);
     Assert(both[1].IsRunning && !both[0].IsRunning, "精确固定项应优先于启动器匹配");
+}
+
+static void TestDockPinSteamWindowHost()
+{
+    static WindowGroup Group(string exe, string? appUserModelId = null, long handle = 1, uint pid = 100) =>
+        WindowGrouping.Group([Window(handle, pid, "Steam", appUserModelId, exe)]).Single();
+
+    static void AssertMerged(DockPinnedApp pin, WindowGroup group, string reason)
+    {
+        Assert(DockPinRules.MatchesLauncherStub(pin, group), $"{reason}：MatchesLauncherStub 应返回真");
+        var items = DockItemComposer.Compose([pin], [group]);
+        AssertEqual(1, items.Count, $"{reason}：Compose 应合并为单个条目");
+        Assert(items[0].IsPinned && items[0].IsRunning, $"{reason}：合并条目应同时带固定项与运行状态");
+        AssertEqual(group.Key, items[0].Group?.Key, $"{reason}：合并条目应认领对应窗口分组");
+    }
+
+    static void AssertNotMerged(DockPinnedApp pin, WindowGroup group, string reason)
+    {
+        Assert(!DockPinRules.MatchesLauncherStub(pin, group), $"{reason}：MatchesLauncherStub 应返回假");
+        var items = DockItemComposer.Compose([pin], [group]);
+        AssertEqual(2, items.Count, $"{reason}：Compose 应保持两个条目");
+        Assert(items[0].IsPinned && items[0].Group is null, $"{reason}：固定项不应认领该窗口分组");
+        Assert(!items[1].IsPinned && items[1].Group?.Key == group.Key, $"{reason}：窗口分组应单独留在运行区");
+    }
+
+    const string steamExe = @"C:\Program Files (x86)\Steam\steam.exe";
+    const string win64Helper = @"C:\Program Files (x86)\Steam\bin\cef\cef.win64\steamwebhelper.exe";
+    const string win7Helper = @"C:\Program Files (x86)\Steam\bin\cef\cef.win7x64\steamwebhelper.exe";
+
+    var steamPin = new DockPinnedApp { DisplayName = "Steam", ExecutablePath = steamExe };
+
+    // 应合并：win64、win7x64、窗口带 AUMID、其他目录与大小写不同。
+    var win64Group = Group(win64Helper);
+    AssertMerged(steamPin, win64Group, "固定 Steam 匹配 cef.win64 下的 steamwebhelper");
+    AssertMerged(steamPin, Group(win7Helper), "固定 Steam 匹配 cef.win7x64 下的 steamwebhelper");
+
+    var aumidHelperGroup = Group(win64Helper, appUserModelId: "Valve.Steam");
+    Assert(aumidHelperGroup.Key.StartsWith("aumid:", StringComparison.OrdinalIgnoreCase),
+        "前置条件：带应用标识的窗口分组键应以 aumid: 开头");
+    AssertMerged(steamPin, aumidHelperGroup, "窗口带应用标识、固定项无应用标识时应合并");
+
+    var customSteamPin = new DockPinnedApp { DisplayName = "Steam", ExecutablePath = @"F:\steam\Steam.exe" };
+    AssertMerged(customSteamPin, Group(@"F:\steam\bin\cef\cef.win64\SteamWebHelper.exe"),
+        "安装路径与大小写不同时应合并");
+
+    // 不应合并：固定项带 AUMID、辅助程序不在固定项目录之下、同目录下其他程序、未列入表的前缀程序。
+    var steamPinWithAumid = new DockPinnedApp
+    {
+        DisplayName = "Steam",
+        AppUserModelId = "Valve.Steam.Pinned",
+        ExecutablePath = steamExe
+    };
+    AssertNotMerged(steamPinWithAumid, win64Group, "固定项带应用标识时不应合并");
+
+    var otherDriveSteamPin = new DockPinnedApp { DisplayName = "Steam", ExecutablePath = @"C:\Games\Steam\steam.exe" };
+    AssertNotMerged(otherDriveSteamPin, Group(@"D:\Other\bin\steamwebhelper.exe"),
+        "steamwebhelper 不在固定项目录之下时不应合并");
+    AssertNotMerged(otherDriveSteamPin, Group(@"C:\Games\Steam2\bin\steamwebhelper.exe"),
+        "仅路径前缀相同但不在固定项目录之下时不应合并");
+
+    AssertNotMerged(steamPin, Group(@"C:\Program Files (x86)\Steam\bin\gameoverlayui.exe"),
+        "固定项目录下的 gameoverlayui 不应合并");
+    AssertNotMerged(steamPin, Group(@"C:\Program Files (x86)\Steam\steamerrorreporter.exe"),
+        "固定项目录下的 steamerrorreporter 不应合并");
+
+    var keePassPin = new DockPinnedApp { DisplayName = "KeePass", ExecutablePath = @"D:\VaultClients\KeePass.exe" };
+    AssertNotMerged(keePassPin, Group(@"D:\VaultClients\bin\KeePassXC.exe"),
+        "未列入表的程序即使名字为前缀也不应合并");
+
+    // steam.exe 自己有窗口分组时，固定项认领自己的分组，steamwebhelper 单独成项（两种顺序均成立）。
+    var steamSelfGroup = Group(steamExe, handle: 1, pid: 100);
+    var helperGroup = Group(win64Helper, handle: 2, pid: 101);
+    WindowGroup[][] orders = [[steamSelfGroup, helperGroup], [helperGroup, steamSelfGroup]];
+    foreach (var order in orders)
+    {
+        var withSelfWindow = DockItemComposer.Compose([steamPin], order);
+        AssertEqual(2, withSelfWindow.Count, "steam 自身有窗口时应保持两个条目");
+        Assert(withSelfWindow[0].IsPinned, "首项应为固定的 Steam");
+        AssertEqual(steamSelfGroup.Key, withSelfWindow[0].Group?.Key, "固定的 Steam 应认领自身的窗口分组");
+        Assert(!withSelfWindow[1].IsPinned, "steamwebhelper 分组应单独成项");
+        AssertEqual(helperGroup.Key, withSelfWindow[1].Group?.Key, "单独成项的应为 steamwebhelper 分组");
+    }
+
+    // 同时固定 steam.exe 与 steamwebhelper.exe 时，窗口分组归 steamwebhelper 固定项。
+    var helperPin = new DockPinnedApp { DisplayName = "Steam Helper", ExecutablePath = win64Helper };
+    var bothPinned = DockItemComposer.Compose([steamPin, helperPin], [helperGroup]);
+    AssertEqual(2, bothPinned.Count, "同时固定两者时应保持两个条目");
+    Assert(bothPinned[0].IsPinned && bothPinned[0].Group is null, "steam 固定项不应抢占 steamwebhelper 固定项的分组");
+    Assert(bothPinned[1].IsPinned && bothPinned[1].IsRunning, "steamwebhelper 固定项应显示运行中");
+    AssertEqual(helperGroup.Key, bothPinned[1].Group?.Key, "窗口分组应归 steamwebhelper 固定项");
+
+    // MatchesExecutablePath 不受此规则影响。
+    Assert(!DockPinRules.MatchesExecutablePath(steamPin, win64Helper),
+        "MatchesExecutablePath 对 steam.exe 与 steamwebhelper.exe 仍应返回假");
 }
 
 static void TestDockBounceRules()
@@ -3103,6 +3476,102 @@ static void TestTopLevelWindowFilterRules()
             width: 800,
             height: 600),
         "无 WS_EX_APPWINDOW 的工具窗口不应纳入");
+}
+
+static void TestAttentionWindowDirectActivationRule()
+{
+    var externalToolDialog = new AttentionWindowFacts(
+        Exists: true,
+        IsVisible: true,
+        IsCloaked: false,
+        IsTopLevel: true,
+        IsShellWindow: false,
+        IsOwnProcess: false,
+        IsNoActivate: false,
+        IsMinimized: false,
+        IsLayeredClickThrough: false,
+        IsDisabled: false,
+        HasTitle: false,
+        Width: 480,
+        Height: 600);
+
+    Assert(
+        WindowActivationRules.ShouldActivateAttentionWindowDirectly(externalToolDialog),
+        "工具窗口样式、无标题、尺寸正常的外部顶层窗口（如系统对话框）应可直接激活");
+
+    Assert(
+        WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { IsMinimized = true, Width = 0, Height = 0 }),
+        "已最小化的外部顶层正常窗口应可直接激活并还原");
+
+    Assert(
+        WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { IsDisabled = true, HasTitle = true }),
+        "带标题的禁用外部顶层窗口应可直接激活");
+
+    Assert(
+        !WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { Exists = false }),
+        "已销毁的窗口句柄即使其余属性仍为有效值也不应直接激活");
+
+    Assert(
+        !WindowActivationRules.ShouldActivateAttentionWindowDirectly(default),
+        "空窗口事实不应直接激活");
+
+    Assert(
+        !WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { IsVisible = false }),
+        "不可见的窗口不应直接激活");
+
+    Assert(
+        !WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { IsCloaked = true }),
+        "DWM cloaked 的窗口不应直接激活");
+
+    Assert(
+        !WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { IsTopLevel = false }),
+        "子窗口（非顶层）不应直接激活");
+
+    Assert(
+        !WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { IsShellWindow = true }),
+        "桌面外壳窗口不应直接激活");
+
+    Assert(
+        !WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { IsOwnProcess = true }),
+        "冰蓝自身进程的窗口不应直接激活");
+
+    Assert(
+        !WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { IsNoActivate = true }),
+        "带 WS_EX_NOACTIVATE 的窗口不应直接激活");
+
+    Assert(
+        !WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { IsLayeredClickThrough = true }),
+        "未最小化的分层点击穿透窗口不应直接激活");
+
+    Assert(
+        !WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { IsDisabled = true, HasTitle = false }),
+        "未最小化且禁用无标题的辅助窗口不应直接激活");
+
+    Assert(
+        !WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { Width = 1, Height = 1 }),
+        "未最小化且尺寸不大于 1px 的窗口不应直接激活");
+
+    Assert(
+        !WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { Width = 0, Height = 600 }),
+        "未最小化且宽度为 0 的窗口不应直接激活");
+
+    Assert(
+        !WindowActivationRules.ShouldActivateAttentionWindowDirectly(
+            externalToolDialog with { Width = 480, Height = 0 }),
+        "未最小化且高度为 0 的窗口不应直接激活");
 }
 
 static void TestSelectActivationTarget()
