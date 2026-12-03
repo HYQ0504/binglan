@@ -2057,7 +2057,12 @@ public partial class FileBoxWindow : WidgetWindowBase
             };
             if (handler.Icon is { } icon)
             {
-                item.Icon = icon;
+                item.Icon = new System.Windows.Controls.Image
+                {
+                    Source = icon,
+                    Width = 16,
+                    Height = 16,
+                };
             }
             item.Click += OpenWithHandler_Click;
             parentItem.Items.Add(item);
