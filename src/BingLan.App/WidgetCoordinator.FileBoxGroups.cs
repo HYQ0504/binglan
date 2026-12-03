@@ -68,11 +68,6 @@ public sealed partial class WidgetCoordinator
     private void WireFileBoxWindowEvents(FileBoxWindow window)
     {
         WireFileBoxMappings(window);
-        window.EdgeDockToggled += (box, enabled) =>
-        {
-            _edgeDock.ToggleEdgeDock(box, enabled);
-            RefreshFileBoxOverlapOcclusion();
-        };
         window.EdgeDockFileDragNear += box => _edgeDock.RevealImmediatelyForDrag(box);
         window.MergeRequested += (source, target) => MergeFileBoxes(source, target);
         window.DetachTabRequested += (host, tab) => DetachFileBoxTab(host, tab);

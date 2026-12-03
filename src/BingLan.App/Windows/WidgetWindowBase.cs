@@ -2552,6 +2552,11 @@ public class WidgetWindowBase : Window
 
     internal virtual string? DeleteBlockedReason => null;
 
+    /// <summary>
+    /// Whether the context menu offers the card lock. File boxes keep this in Settings only.
+    /// </summary>
+    internal virtual bool OffersLockMenuItem => true;
+
     private ContextMenu BuildContextMenu()
     {
         var menu = new ContextMenu();
@@ -2577,7 +2582,10 @@ public class WidgetWindowBase : Window
 
         menu.Items.Add(appSettings);
         menu.Items.Add(rename);
-        menu.Items.Add(lockPosition);
+        if (OffersLockMenuItem)
+        {
+            menu.Items.Add(lockPosition);
+        }
         PopulateContextMenu(menu);
         menu.Items.Add(new Separator());
         menu.Items.Add(delete);

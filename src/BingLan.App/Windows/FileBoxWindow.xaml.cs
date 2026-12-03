@@ -213,6 +213,9 @@ public partial class FileBoxWindow : WidgetWindowBase
 
     internal bool IsEdgeDocked => State.EdgeDockSide is not null;
 
+    // Box toggles (lock, hover expand, idle hide, edge dock, hover-switch) live in Settings.
+    internal override bool OffersLockMenuItem => false;
+
     private bool _edgeDockExpanded;
 
     // The saved docking preference stays checked while a shared interior edge temporarily shows a full box.
@@ -232,8 +235,6 @@ public partial class FileBoxWindow : WidgetWindowBase
         || _externalDragOver
         || IsDraggingOrResizing;
 
-    internal event Action<FileBoxWindow, bool>? EdgeDockToggled;
-
     internal event Action<FileBoxWindow, bool>? EdgeDockStateChanged;
 
     internal event Action<FileBoxWindow>? EdgeDockFileDragNear;
@@ -243,40 +244,34 @@ public partial class FileBoxWindow : WidgetWindowBase
 
     protected override void PopulateContextMenu(System.Windows.Controls.ContextMenu menu)
     {
-        var hoverExpand = new System.Windows.Controls.MenuItem
-        {
-            Header = "悬停标题栏自动展开",
-            IsCheckable = true
-        };
-        hoverExpand.Click += (_, _) => SetHoverExpand(hoverExpand.IsChecked);
+        // Sorting, pasting and icon refresh live here so the box behaves like the desktop
+        // surface it stands in for; the card-level toggles stay in Settings only.
+        var sortMenu = new System.Windows.Controls.MenuItem { Header = "排序" };
+        var sortManual = new System.Windows.Controls.MenuItem { Header = "手动调整（保留当前顺序）" };
+        sortManual.Click += async (_, _) => await ApplySort(FileMappingSortMode.Manual);
+        var sortName = new System.Windows.Controls.MenuItem { Header = "按名称" };
+        sortName.Click += async (_, _) => await ApplySort(FileMappingSortMode.Name);
+        var sortType = new System.Windows.Controls.MenuItem { Header = "按类型" };
+        sortType.Click += async (_, _) => await ApplySort(FileMappingSortMode.Type);
+        var sortModified = new System.Windows.Controls.MenuItem { Header = "按修改时间（新的在前）" };
+        sortModified.Click += async (_, _) => await ApplySort(FileMappingSortMode.Modified);
+        sortMenu.Items.Add(sortManual);
+        sortMenu.Items.Add(sortName);
+        sortMenu.Items.Add(sortType);
+        sortMenu.Items.Add(sortModified);
 
-        var hideWhenIdle = new System.Windows.Controls.MenuItem
-        {
-            Header = "平时隐藏（移入显示）",
-            IsCheckable = true
-        };
-        hideWhenIdle.Click += (_, _) => SetHideWhenIdle(hideWhenIdle.IsChecked);
+        var paste = new System.Windows.Controls.MenuItem { Header = "粘贴（加入本盒，不复制文件）" };
+        paste.Click += async (_, _) => await PasteClipboardIntoBoxAsync();
 
-        var edgeDock = new System.Windows.Controls.MenuItem
-        {
-            Header = "贴边隐藏",
-            IsCheckable = true
-        };
-        edgeDock.Click += (_, _) => EdgeDockToggled?.Invoke(this, edgeDock.IsChecked);
+        var refreshIcons = new System.Windows.Controls.MenuItem { Header = "刷新图标" };
+        refreshIcons.Click += (_, _) =>
+            _ = ProbeTilesAsync(_items.ToArray(), loadMissingIcons: false, forceReloadIcon: true);
 
         var mergeInto = new System.Windows.Controls.MenuItem
         {
             Header = "合并到其他文件收纳盒",
             Visibility = Visibility.Collapsed
         };
-
-        var hoverSwitch = new System.Windows.Controls.MenuItem
-        {
-            Header = "悬停标签自动切换",
-            IsCheckable = true,
-            Visibility = Visibility.Collapsed
-        };
-        hoverSwitch.Click += (_, _) => SetHoverSwitchTabs(hoverSwitch.IsChecked);
 
         var detachTab = new System.Windows.Controls.MenuItem
         {
@@ -306,11 +301,8 @@ public partial class FileBoxWindow : WidgetWindowBase
 
         menu.Opened += (_, _) =>
         {
-            hoverExpand.IsChecked = State.HoverExpand;
-            hoverExpand.IsEnabled = !IsEdgeDocked;
-            hideWhenIdle.IsChecked = State.HideWhenIdle;
-            hideWhenIdle.IsEnabled = !IsEdgeDocked;
-            edgeDock.IsChecked = IsEdgeDocked;
+            paste.Visibility = IsUnclaimedDesktop ? Visibility.Collapsed : Visibility.Visible;
+            paste.IsEnabled = ClipboardHasFileDropList();
 
             mergeInto.Items.Clear();
             foreach (var other in OtherBoxes())
@@ -331,23 +323,61 @@ public partial class FileBoxWindow : WidgetWindowBase
 
             var groupedVisibility = IsGrouped ? Visibility.Visible : Visibility.Collapsed;
             groupSeparator.Visibility = groupedVisibility;
-            hoverSwitch.Visibility = groupedVisibility;
-            hoverSwitch.IsChecked = State.HoverSwitchTabs;
             detachTab.Visibility = groupedVisibility;
             splitGroup.Visibility = groupedVisibility;
             deleteTab.Visibility = groupedVisibility;
         };
 
-        menu.Items.Add(hoverExpand);
-        menu.Items.Add(hideWhenIdle);
-        menu.Items.Add(edgeDock);
+        menu.Items.Add(sortMenu);
+        menu.Items.Add(paste);
+        menu.Items.Add(refreshIcons);
         menu.Items.Add(mergeInto);
         menu.Items.Add(groupSeparator);
-        menu.Items.Add(hoverSwitch);
         menu.Items.Add(detachTab);
         menu.Items.Add(splitGroup);
         menu.Items.Add(deleteTab);
         AddUnclaimedDesktopMenuItems(menu);
+    }
+
+    /// <summary>
+    /// Adds the clipboard's files and folders to this box as references; the originals stay
+    /// where they are, matching the way a box holds pointers rather than copies.
+    /// </summary>
+    private async Task PasteClipboardIntoBoxAsync()
+    {
+        string[] paths;
+        try
+        {
+            if (!System.Windows.Clipboard.ContainsFileDropList())
+            {
+                SetOperationStatus("剪贴板里没有可以加入的文件");
+                return;
+            }
+            paths = System.Windows.Clipboard.GetFileDropList().Cast<string>().ToArray();
+        }
+        catch (Exception)
+        {
+            // The clipboard can be locked by another process for a few hundred milliseconds.
+            SetOperationStatus("剪贴板暂时被其他程序占用，稍后再试");
+            return;
+        }
+        if (paths.Length == 0)
+        {
+            return;
+        }
+        await AddMappingsWithStatusAsync(paths);
+    }
+
+    private static bool ClipboardHasFileDropList()
+    {
+        try
+        {
+            return System.Windows.Clipboard.ContainsFileDropList();
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     protected override bool SuppressLayeredClip => IsEdgeDocked && !IsEdgeDockExpanded;
