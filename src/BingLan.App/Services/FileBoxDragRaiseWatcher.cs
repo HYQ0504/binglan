@@ -6,12 +6,12 @@ using BingLan.Core.Desktop;
 namespace BingLan.App.Services;
 
 /// <summary>
-/// Keeps a visible file box lifted above ordinary windows in exactly two situations: while the
-/// pointer is on the box itself, and while the user is dragging a file or folder out of Explorer
-/// or off the desktop, so a maximised Explorer window can no longer hide the drop target. Both
-/// boosts end as soon as the condition goes away, which puts the box straight back into the
-/// desktop layer; outside them the boxes keep their normal z-order and never float over other
-/// applications.
+/// Keeps a visible file box lifted above ordinary windows while the pointer is on it, while a
+/// file or folder is being dragged, and — importantly — for the whole time a box is expanded.
+/// An expanded box is being interacted with, so an ordinary window must not hide its contents;
+/// folding it back to a title bar ends the boost immediately and returns it to the desktop layer.
+/// Hover and drag boosts likewise end as soon as their condition goes away. Outside these states
+/// the boxes keep their normal z-order and never float over other applications.
 /// </summary>
 internal sealed class FileBoxDragRaiseWatcher : IDisposable
 {
@@ -238,8 +238,9 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
     }
 
     /// <summary>
-    /// Applies the boost set for this tick: everything visible while a file drag is running,
-    /// plus the box the pointer is actually on. Boxes that no longer qualify drop straight back.
+    /// Applies the boost set for this tick: every visible box while a file drag is running, the box
+    /// the pointer is actually on, and every box that is currently expanded. Boxes that no longer
+    /// qualify (folded, hidden, or covered) drop straight back on the next tick.
     /// </summary>
     private void Sync(bool dragging, DockNativeMethods.NativePoint point)
     {
@@ -259,7 +260,7 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
                     continue;
                 }
 
-                if (needAll || handle == hovered)
+                if (needAll || handle == hovered || box.ShouldRaiseWhileExpanded)
                 {
                     desired[handle] = box;
                 }

@@ -27,6 +27,20 @@ public partial class FileBoxWindow
 
     internal bool IsIdleHideTimerRunning => _idleHideTimer.IsEnabled;
 
+    /// <summary>
+    /// An expanded box is being interacted with, so it must stay above ordinary windows for as
+    /// long as it is open. Collapsing drops it back to the desktop layer on the next watcher tick.
+    /// Boxes that are visually hidden (idle-transparent, occluded by another expanded box, docked
+    /// but not revealed, or the unclaimed-desktop layer) are excluded: floating an invisible
+    /// window would steal clicks without showing anything.
+    /// </summary>
+    internal bool ShouldRaiseWhileExpanded =>
+        !State.IsCollapsed
+        && !IsIdleHiddenVisual
+        && !IsOccludedByExpandedBox
+        && !IsUnclaimedDesktop
+        && (!IsEdgeDocked || IsEdgeDockExpanded);
+
     internal void TouchOverlapRecency() => _overlapRecencyOrder = System.Diagnostics.Stopwatch.GetTimestamp();
 
     internal void NotifyOverlapLayoutChanged() => OverlapLayoutChanged?.Invoke(this);
