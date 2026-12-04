@@ -34,6 +34,8 @@ Run("倒数日字段持久化与 v39 迁移", TestTodoCountdownPersistence);
 Run("待办临期判定、今日排列与关联文件", TestTodoDueSoonAndLinks);
 Run("待办截止时间与分钟倒计时", TestTodoDeadlines);
 Run("常驻待办与未完成待办跨天保留", TestTodoPersistentAndCarryOver);
+Run("待办周报文本", TestTodoWeeklyReport);
+Run("文件盒与总览卡图标大小档位", TestIconSizeLevels);
 if (Environment.GetEnvironmentVariable("BINGLAN_TODO_LEGACY_SAMPLE_PATH") is { Length: > 0 })
 {
     Run("真实待办副本日期迁移", TestLegacyTodoSampleMigration);
@@ -72,6 +74,7 @@ Run("三种桌面模式编排 Dock 与任务栏", TestDesktopModes);
 Run("Dock 与悬浮图标形变动效规格", DockMorphTests.Run);
 Run("Dock 智能隐藏的延迟与最大化立即收起", DockSmartHideTests.Run);
 Run("顶端信息条模型、持久化与编排", TopBarTests.Run);
+Run("顶栏多原因抑制与桌面图标可见自动隐藏规则", TopBarVisibilityTests.Run);
 Run("托盘折叠区按需加载、同进程去重、降级和焦点", TestTrayOverflowBootstrap);
 Run("顶栏托盘左键按完全隐藏状态选择面板", TestTrayButtonRules);
 Run("Win11 原生托盘折叠区重定位几何与跨屏重夹紧规则", TrayOverflowPlacementTests.Run);
@@ -102,6 +105,7 @@ Run("PR-2 核心回归：休眠误报消除与纵向双屏任务栏上界约束"
 Run("更新版本号与每日检查节奏", UpdateServiceTests.TestVersionAndSchedule);
 Run("更新发布信息解析与安全过滤", UpdateServiceTests.TestReleaseParsing);
 Run("检查更新结果与请求内容（离线桩）", UpdateServiceTests.TestCheck);
+Run("更新后清理下载的安装包与旧安装日志", UpdateServiceTests.TestLeftoverCleanup);
 Run("更新安装包大小与 SHA-256 校验", UpdateServiceTests.TestVerifiedDownload);
 Run("更新设置 v20 迁移与保存", UpdateServiceTests.TestStateMigration);
 Run("更新检查 302 发现零 API 调用与 HEAD 回退", UpdateServiceTests.TestRedirectDiscoverySkipsApiWhenUpToDate);
@@ -1311,7 +1315,7 @@ static void TestTodoPersistentAndCarryOver()
     var today = new DateTime(2026, 11, 25);
     var yesterday = today.AddDays(-1);
     var tomorrow = today.AddDays(1);
-    var widget = new TodoWidgetState();
+    var widget = new TodoWidgetState { CarryOverIncomplete = false };
 
     var pinned = TodoService.Add(widget, "买猫粮", yesterday);
     var plainPast = TodoService.Add(widget, "昨日未完成", yesterday);
@@ -1357,8 +1361,8 @@ static void TestTodoPersistentAndCarryOver()
         var store = new LocalStateStore(temp);
         File.WriteAllText(store.StatePath, """{ "SchemaVersion": 63, "TodoWidgets": [{ "Items": [{ "Text": "旧待办" }] }] }""");
         var migrated = store.Load();
-        Assert(!migrated.TodoWidgets[0].CarryOverIncomplete && !migrated.TodoWidgets[0].Items[0].IsPersistent,
-            "旧数据升级后跨天保留与单条常驻应默认关闭");
+        Assert(migrated.TodoWidgets[0].CarryOverIncomplete && !migrated.TodoWidgets[0].Items[0].IsPersistent,
+            "缺少该字段的旧数据升级后跨天保留随新默认开启，单条常驻保持关闭");
 
         var saved = new AppState { TodoWidgets = [widget] };
         store.Save(saved);
@@ -1372,6 +1376,83 @@ static void TestTodoPersistentAndCarryOver()
     {
         Directory.Delete(temp, true);
     }
+}
+
+static void TestIconSizeLevels()
+{
+    Assert(IconSizeRules.LauncherIcon(IconSizeLevel.Standard) == 44d
+        && IconSizeRules.LauncherTileWidth(IconSizeLevel.Standard) == 110d
+        && IconSizeRules.LauncherTileHeight(IconSizeLevel.Standard) == 95d
+        && IconSizeRules.FileBoxIcon(IconSizeLevel.Standard) == 43d
+        && IconSizeRules.FileBoxTileHeight(IconSizeLevel.Standard) == 82d
+        && IconSizeRules.FileBoxTileMinWidth(IconSizeLevel.Standard) == 66d,
+        "标准档必须等于升级前的固定尺寸");
+    foreach (var pair in new (Func<IconSizeLevel, double> Size, string Name)[]
+    {
+        (IconSizeRules.LauncherIcon, "总览卡图标"), (IconSizeRules.LauncherTileWidth, "总览卡格宽"),
+        (IconSizeRules.LauncherTileHeight, "总览卡格高"), (IconSizeRules.FileBoxIcon, "文件盒图标"),
+        (IconSizeRules.FileBoxTileHeight, "文件盒格高"), (IconSizeRules.FileBoxTileMinWidth, "文件盒最小格宽")
+    })
+    {
+        Assert(pair.Size(IconSizeLevel.Small) < pair.Size(IconSizeLevel.Standard)
+            && pair.Size(IconSizeLevel.Standard) < pair.Size(IconSizeLevel.Large),
+            $"{pair.Name}应按 小 < 标准 < 大 递增");
+    }
+    Assert(IconSizeRules.LauncherIcon((IconSizeLevel)99) == 44d, "无效档位应回到标准");
+    Assert(new FileBoxState().IconSize == IconSizeLevel.Standard && new LauncherPreferencesState().IconSize == IconSizeLevel.Standard,
+        "图标大小默认应为标准档");
+
+    var temp = Path.Combine(Path.GetTempPath(), $"BingLan-iconsize-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(temp);
+    try
+    {
+        var store = new LocalStateStore(temp);
+        var state = new AppState();
+        state.FileBoxes.Add(new FileBoxState { IconSize = IconSizeLevel.Large });
+        state.LauncherPreferences.IconSize = IconSizeLevel.Small;
+        store.Save(state);
+        var reloaded = store.Load();
+        Assert(reloaded.FileBoxes.Single().IconSize == IconSizeLevel.Large
+            && reloaded.LauncherPreferences.IconSize == IconSizeLevel.Small,
+            "图标大小应在保存重载后保留");
+    }
+    finally
+    {
+        Directory.Delete(temp, true);
+    }
+}
+
+static void TestTodoWeeklyReport()
+{
+    var monday = new DateTime(2026, 11, 30);
+    var widget = new TodoWidgetState();
+    TodoItemState Item(string text, DateTime? date, bool done, TodoItemKind kind = TodoItemKind.Todo, int order = 0) =>
+        new() { Text = text, Date = date, IsCompleted = done, Kind = kind, Order = order };
+    widget.Items =
+    [
+        Item("写方案", monday.AddDays(1), true, order: 1),
+        Item("改  图\n表", monday, true, order: 0),
+        Item("评审", monday.AddDays(2), false, order: 2),
+        Item("上周遗留", monday.AddDays(-3), false, order: 3),
+        Item("上周已完成", monday.AddDays(-3), true, order: 4),
+        Item("下周事项", monday.AddDays(8), false, order: 5),
+        Item("例会", monday.AddDays(1), false, TodoItemKind.Event, order: 6),
+        Item("无日期旧数据", null, false, order: 7)
+    ];
+
+    var report = TodoReportRules.BuildWeeklyReport(widget, monday);
+    var lines = report.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();
+    Assert(lines[0] == "# 周报（2026-11-30 ~ 2026-12-06）", "周报标题应含起止日期");
+    Assert(lines.Contains("## 已完成（2）") && lines.Contains("## 未完成（1）") && lines.Contains("## 往期遗留（1）"),
+        "周报应分已完成、未完成和往期遗留三段并带数量");
+    Assert(lines.IndexOf("- 11-30 周一 改 图 表") < lines.IndexOf("- 12-01 周二 写方案"), "同一段内应按日期排序且文本折成单行");
+    Assert(lines.Contains("- 12-02 周三 评审") && lines.Contains("- 11-27 周五 上周遗留"), "未完成与遗留应列出日期和星期");
+    Assert(!report.Contains("下周事项") && !report.Contains("例会") && !report.Contains("无日期旧数据") && !report.Contains("上周已完成"),
+        "未来日期、行程、无日期和往期已完成的条目不应进入周报");
+
+    var empty = TodoReportRules.BuildWeeklyReport(new TodoWidgetState(), monday);
+    Assert(empty.EndsWith("本周没有待办记录。", StringComparison.Ordinal), "没有记录时应给出空周提示");
+    Assert(new TodoWidgetState().CarryOverIncomplete, "新待办卡片应默认开启未完成跨天保留");
 }
 
 static void TestLegacyTodoSampleMigration()
@@ -2797,10 +2878,11 @@ static void TestTaskbarCompatibility()
         ready with { WindowsBuild = 26300, WindowsUpdateRevision = 9711 }) is { IsSupported: true, SubstituteMode: null },
         "已验证的 26300.9711 应支持 XAML 透明");
     var affected = ready with { WindowsBuild = 26300, WindowsUpdateRevision = 9974 };
-    Assert(TaskbarCompatibility.Assess(TaskbarMode.Transparent, affected).SubstituteMode == TaskbarMode.Blur
-        && TaskbarCompatibility.Assess(TaskbarMode.Transparent, affected with { WindowsUpdateRevision = null }).SubstituteMode == TaskbarMode.Blur
+    Assert(TaskbarCompatibility.Assess(TaskbarMode.Transparent, affected) is { IsSupported: true, SubstituteMode: null },
+        "真机验证过的 26300.9974 应支持 XAML 透明");
+    Assert(TaskbarCompatibility.Assess(TaskbarMode.Transparent, affected with { WindowsUpdateRevision = null }).SubstituteMode == TaskbarMode.Blur
         && TaskbarCompatibility.Assess(TaskbarMode.Transparent, affected with { WindowsUpdateRevision = 9975 }).SubstituteMode == TaskbarMode.Blur,
-        "26300.9974、未验证或无法确认的 26300 修订号应使用窗口模糊");
+        "未验证或无法确认的 26300 修订号应使用窗口模糊");
     Assert(TaskbarCompatibility.Assess(TaskbarMode.SmartHide, affected).SubstituteMode is null
         && TaskbarCompatibility.Assess(TaskbarMode.SystemDefault, affected).SubstituteMode is null,
         "原生任务栏的其他模式不需要 XAML 会话");
@@ -3485,6 +3567,83 @@ static void TestTodoViewPlacementRules()
     var (lWeekLeft, lWeekTop) = TodoViewPlacementRules.ComputeToggledPosition(leftList, 520, 460, work);
     Assert(Math.Abs(lWeekLeft - 40) < 0.01 && Math.Abs(lWeekTop - 100) < 0.01,
         "左侧待办展开周历应保持左沿不动并向右展开");
+}
+
+static void TestTeardownIsolation()
+{
+    var executed = new List<string>();
+    var loggedErrors = new List<string>();
+    var failureCount = TeardownIsolation.RunAll(
+        [
+            ("Step1", () => executed.Add("Step1")),
+            ("TaskbarFullHide", () =>
+            {
+                executed.Add("TaskbarFullHide");
+                throw new InvalidOperationException("simulated full-hide dispose failure");
+            }),
+            ("TaskbarAdapter", () => executed.Add("TaskbarAdapter")),
+            ("Shutdown", () => executed.Add("Shutdown"))
+        ],
+        (step, _) => loggedErrors.Add(step));
+
+    Assert(failureCount == 1, $"应统计到 1 步失败，实际 {failureCount}");
+    Assert(executed.SequenceEqual(["Step1", "TaskbarFullHide", "TaskbarAdapter", "Shutdown"]),
+        $"单步异常不应阻断后续任务栏恢复与退出步骤，实际执行：{string.Join(",", executed)}");
+    Assert(loggedErrors.SequenceEqual(["TaskbarFullHide"]),
+        $"应精确记录失败步骤名，实际：{string.Join(",", loggedErrors)}");
+
+    var oomPropagated = false;
+    try
+    {
+        TeardownIsolation.RunStep("Oom", () => throw new OutOfMemoryException("oom"));
+    }
+    catch (OutOfMemoryException)
+    {
+        oomPropagated = true;
+    }
+    Assert(oomPropagated, "OutOfMemoryException 不得被收尾隔离吞掉");
+}
+
+static void TestTrayAttentionOrphanMatching()
+{
+    Assert(TrayAttentionMatchRules.MatchesAttentionLabel("微信", "微信"), "完全相等应匹配");
+    Assert(TrayAttentionMatchRules.MatchesAttentionLabel("微信 - 2 条新消息", "微信"), "短横分隔状态应匹配");
+    Assert(TrayAttentionMatchRules.MatchesAttentionLabel("企业微信: 方波", "企业微信"), "冒号分隔账号应匹配");
+    Assert(!TrayAttentionMatchRules.MatchesAttentionLabel("微信输入法", "微信"), "词边界保护：微信不得误匹配微信输入法");
+    Assert(!TrayAttentionMatchRules.MatchesAttentionLabel("微信开发者工具", "微信"), "词边界保护：微信不得误匹配微信开发者工具");
+
+    // 双开微信：账号 1 有 PID，账号 2 为 GUID-only 孤儿图标；相邻还有微信输入法与企业微信。
+    var candidates = new TrayAttentionCandidate[]
+    {
+        new(0, 1001, @"C:\Weixin\Weixin.exe", "微信"),
+        new(1, 0, null, "微信 - 新消息"),
+        new(2, 0, null, "微信输入法"),
+        new(3, 0, null, "企业微信: 方波")
+    };
+    var orphanHints = new TrayAttentionOrphanHint[]
+    {
+        new(new HashSet<uint> { 1001 }, ["微信", "Weixin"]),
+        new(new HashSet<uint> { 2002 }, ["微信", "Weixin"]),
+        new(new HashSet<uint> { 3003 }, ["企业微信", "WXWork"])
+    };
+    var highlighted = TrayAttentionMatchRules.FindHighlightedIndices(
+        candidates,
+        new HashSet<uint> { 1001, 2002, 3003 },
+        orphanHints: orphanHints);
+    Assert(highlighted.SetEquals([0, 1, 3]),
+        $"双开微信与企业微信应唯一点亮且不误亮微信输入法，实际：{string.Join(",", highlighted)}");
+
+    // 歧义保护：存在两个未绑定“微信”孤儿图标时，宁漏不错。
+    var ambiguousCandidates = new TrayAttentionCandidate[]
+    {
+        new(0, 0, null, "微信"),
+        new(1, 0, null, "微信: 账号2")
+    };
+    var ambiguousHighlighted = TrayAttentionMatchRules.FindHighlightedIndices(
+        ambiguousCandidates,
+        new HashSet<uint> { 2002 },
+        orphanHints: [new TrayAttentionOrphanHint(new HashSet<uint> { 2002 }, ["微信"])]);
+    Assert(ambiguousHighlighted.Count == 0, "多于一个未绑定同名孤儿图标时不得模糊点亮");
 }
 
 static void Assert(bool condition, string message)

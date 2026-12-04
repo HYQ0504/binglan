@@ -518,7 +518,7 @@ public static class DockPinRules
                 && DockQuitRules.MatchesSquirrelTarget(directory, squirrelTarget, executable);
     }
 
-    private static bool IsKnownWindowHostPair(string pinnedPath, string windowPath)
+    internal static bool IsKnownWindowHostPair(string pinnedPath, string windowPath)
     {
         if (!WindowHostExecutableNames.TryGetValue(Path.GetFileName(pinnedPath), out var hostName)
             || !string.Equals(Path.GetFileName(windowPath), hostName, StringComparison.OrdinalIgnoreCase)

@@ -115,7 +115,12 @@ internal static class UnclaimedDesktopTests
         File.SetAttributes(keep, FileAttributes.Normal);
         Refresh();
 
-        var state = new AppState { CleanDesktopEnabled = true, FileBoxes = [view, ordinary] };
+        var state = new AppState
+        {
+            CleanDesktopEnabled = true,
+            FileBoxAutomationEnabled = false,
+            FileBoxes = [view, ordinary]
+        };
         Assert(UnclaimedDesktopRules.ShouldWatchMappings(state)
             && UnclaimedDesktopRules.IsAutomationEffective(state)
             && !UnclaimedDesktopRules.ShouldAutoCollectIntoOrdinaryBoxes(state)
@@ -218,7 +223,7 @@ internal static class UnclaimedDesktopTests
         {
             IsUnclaimedDesktop = true, Title = "旧标题", CollectFolders = true,
             CollectExtensions = [".txt"], GroupId = Guid.NewGuid(), IsActiveTab = true,
-            DesktopCategory = DesktopGroupCategory.Folders, IsHidden = true,
+            DesktopCategory = DesktopGroupCategory.Folders, IsHidden = true, HideWhenIdle = true,
             Placement = new WindowPlacement { Left = 155, Top = 85, Width = 400, Height = 280 }
         };
         state.FileBoxes.Add(view);
@@ -229,7 +234,7 @@ internal static class UnclaimedDesktopTests
         Assert(restored.Id == view.Id && restored.Title == UnclaimedDesktopRules.Title
             && restored.ScreenKey is null && restored.GroupId is null && !restored.IsActiveTab
             && !restored.CollectFolders && restored.CollectExtensions.Count == 0
-            && restored.DesktopCategory == DesktopGroupCategory.None && !restored.IsHidden
+            && restored.DesktopCategory == DesktopGroupCategory.None && !restored.IsHidden && !restored.HideWhenIdle
             && restored.Placement.Left == 155 && restored.Placement.Width == 400,
             "保存后应保留唯一的主屏视图和布局，并清除分类、组合和单卡隐藏设置");
     }
@@ -308,6 +313,32 @@ internal static class UnclaimedDesktopTests
         Reconcile();
         Assert(UnclaimedDesktopRules.IsTemporarilyHidden(state, view),
             "保存时先删后写不应让已暂时隐藏的项目唤回盒子");
+        Assert(UnclaimedDesktopRules.DescribeStatus(state, view).Short == "已暂时隐藏",
+            "已暂时隐藏时设置里写明原因");
+        UnclaimedDesktopRules.ClearDismissed(state);
+        Assert(UnclaimedDesktopRules.DescribeStatus(state, view).Short == "显示中", "未隐藏时状态为显示中");
+        Assert(UnclaimedDesktopRules.DescribeStatus(state, new FileBoxState()).Short == "暂无文件", "无文件时状态为暂无文件");
+        state.UnclaimedDesktopEnabled = false;
+        Assert(UnclaimedDesktopRules.DescribeStatus(state, view).Short == "已关闭", "关闭开关时状态为已关闭");
+        state.CleanDesktopEnabled = false;
+        Assert(UnclaimedDesktopRules.DescribeStatus(state, view).Short == "未启用", "未隐藏桌面图标时状态为未启用");
+        state.CleanDesktopEnabled = true;
+        state.UnclaimedDesktopEnabled = true;
+        UnclaimedDesktopRules.Dismiss(state, view);
+
+        var hintState = new AppState
+        {
+            FileBoxAutomationEnabled = false,
+            FileBoxes = [new FileBoxState { CollectExtensions = [".xlsx"] }]
+        };
+        Assert(new AppState().FileBoxAutomationEnabled && !UnclaimedDesktopRules.ShouldShowAutoCollectHint(new AppState()),
+            "新装默认开启自动归位且不弹升级提示");
+        Assert(UnclaimedDesktopRules.ShouldShowAutoCollectHint(hintState), "仍关闭自动归位且有盒子能接收时提示一次");
+        hintState.FileBoxAutoCollectHintShown = true;
+        Assert(!UnclaimedDesktopRules.ShouldShowAutoCollectHint(hintState), "提示过或用户自己切换过就不再提示");
+        hintState.FileBoxAutoCollectHintShown = false;
+        hintState.FileBoxes = [new FileBoxState()];
+        Assert(!UnclaimedDesktopRules.ShouldShowAutoCollectHint(hintState), "没有盒子设置收纳规则时不打扰");
 
         UnclaimedDesktopRules.SetEnabled(state, false);
         Assert(state.UnclaimedDesktopDismissedPaths.Count == 0, "切换开关清除暂时隐藏记录");

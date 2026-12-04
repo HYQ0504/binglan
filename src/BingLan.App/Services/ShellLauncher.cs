@@ -13,6 +13,18 @@ namespace BingLan.App.Services;
 /// </summary>
 internal static class ShellLauncher
 {
+    /// <summary>
+    /// Grants foreground activation permission to the next spawned shell target while the
+    /// triggering BingLan popup or panel still holds foreground ownership.
+    /// </summary>
+    internal static void AllowLaunchedForeground()
+    {
+        if (Application.Current?.Dispatcher.CheckAccess() == true)
+        {
+            _ = DockNativeMethods.AllowSetForegroundWindow(DockNativeMethods.AsfwAny);
+        }
+    }
+
     /// <summary>Starts the target; the task carries the failure, or null on success.</summary>
     internal static Task<Exception?> StartAsync(ProcessStartInfo start)
     {

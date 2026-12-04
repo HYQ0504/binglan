@@ -169,6 +169,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             }
             RefreshAutoCollapseTimer();
             RefreshHoverRevealState();
+            NotifyOverlapLayoutChanged();
         };
         DragLeave += (_, _) =>
         {
@@ -185,6 +186,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             RefreshAutoCollapseTimer();
             RefreshHoverExpandTimer();
             RefreshHoverRevealState();
+            NotifyOverlapLayoutChanged();
         };
         Loaded += FileBoxWindow_Loaded;
         PreviewKeyDown += FileBoxWindow_PreviewKeyDown;
@@ -450,6 +452,10 @@ public partial class FileBoxWindow : WidgetWindowBase
 
     protected override bool IsHitTestPointInside(System.Windows.Point point)
     {
+        if (IsOccludedByExpandedBox)
+        {
+            return false;
+        }
         if (IsEdgeDocked && !IsEdgeDockExpanded && State.EdgeDockSide is { } side)
         {
             var width = ActualWidth;
@@ -800,9 +806,31 @@ public partial class FileBoxWindow : WidgetWindowBase
         NotifyStateChanged();
     }
 
+    internal void SetIconSize(IconSizeLevel level)
+    {
+        level = IconSizeRules.Normalize(level);
+        if (State.IconSize == level)
+        {
+            return;
+        }
+        State.IconSize = level;
+        ApplyIconSize();
+        NotifyStateChanged();
+    }
+
+    private void ApplyIconSize()
+    {
+        var level = State.IconSize;
+        Resources["FileTileIconSize"] = IconSizeRules.FileBoxIcon(level);
+        Resources["FileTileHeight"] = IconSizeRules.FileBoxTileHeight(level);
+        Resources["FileTileMinWidth"] = IconSizeRules.FileBoxTileMinWidth(level);
+        Resources["FileTileIconRow"] = new GridLength(IconSizeRules.FileBoxIconRow(level));
+    }
+
     /// <summary>Applies the item template and panel that match the box's view mode.</summary>
     private void ApplyViewMode()
     {
+        ApplyIconSize();
         var list = State.ViewMode == FileBoxViewMode.List;
         FileList.ItemTemplate = (DataTemplate)FindResource(list ? "FileRowTemplate" : "FileTileTemplate");
         FileList.ItemContainerStyle = null;
@@ -912,6 +940,7 @@ public partial class FileBoxWindow : WidgetWindowBase
         RefreshTabStripLayout();
         RefreshAutoCollapseTimer();
         RefreshHoverRevealState();
+        NotifyOverlapLayoutChanged();
         if (_initialIconLoadStarted)
         {
             return;
@@ -1831,6 +1860,7 @@ public partial class FileBoxWindow : WidgetWindowBase
         _singleClickFileTiles.Remove(button);
         _isTileOrFileDragActive = true;
         RefreshAutoCollapseTimer();
+        NotifyOverlapLayoutChanged();
         DragOutStarted?.Invoke();
         var droppedEffect = System.Windows.DragDropEffects.None;
         try
@@ -1852,6 +1882,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             _isTileOrFileDragActive = false;
             RefreshAutoCollapseTimer();
             RefreshHoverRevealState();
+            NotifyOverlapLayoutChanged();
             DragOutEnded?.Invoke();
         }
 

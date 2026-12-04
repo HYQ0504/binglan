@@ -86,6 +86,58 @@ public sealed class TopBarAttentionQueue
         return (ordered.Take(shownCount).ToList(), count - shownCount);
     }
 
+    /// <summary>
+    /// Computes how many attention indicators fit on the bar without crowding sibling modules
+    /// or collapsing the centered search entry. When the search entry is centered, the side
+    /// hosting the attention module is capped symmetrically to match
+    /// <see cref="TopBarSearchRules.ComputeCenteredEntryWidth"/>.
+    /// </summary>
+    public static int ComputeDisplayCapacity(
+        int pendingCount,
+        double surfaceWidth,
+        double otherSameSideWidth,
+        double oppositeSideWidth,
+        bool centeredSearchActive,
+        bool iconOnly,
+        int maxCeiling = Models.TopBarState.MaximumAttentionApps)
+    {
+        if (pendingCount <= 0 || maxCeiling <= 0)
+        {
+            return 0;
+        }
+
+        if (!double.IsFinite(surfaceWidth) || surfaceWidth <= 0d)
+        {
+            return Math.Min(pendingCount, Math.Min(6, maxCeiling));
+        }
+
+        var safeSameSide = double.IsFinite(otherSameSideWidth) ? Math.Max(0d, otherSameSideWidth) : 0d;
+        var safeOpposite = double.IsFinite(oppositeSideWidth) ? Math.Max(0d, oppositeSideWidth) : 0d;
+        var room = centeredSearchActive
+            ? ((surfaceWidth - TopBarSearchRules.MinCenteredEntryWidth - TopBarSearchRules.CenteredEntryMargin) / 2d) - safeSameSide
+            : surfaceWidth - safeOpposite - safeSameSide - TopBarSearchRules.CenteredEntryMargin;
+
+        if (!double.IsFinite(room) || room <= 0d)
+        {
+            return 1;
+        }
+
+        var itemWidth = iconOnly ? 40d : 150d;
+        var limit = Math.Min(pendingCount, maxCeiling);
+        var capacity = Math.Clamp((int)Math.Floor(room / itemWidth), 1, limit);
+        if (capacity < pendingCount)
+        {
+            // Reserve room for the "+N" overflow badge so the badge itself never crowds the
+            // centered search entry when indicators overflow.
+            const double overflowBadgeWidth = 32d;
+            var roomWithOverflow = room - overflowBadgeWidth;
+            capacity = roomWithOverflow <= 0d
+                ? 1
+                : Math.Clamp((int)Math.Floor(roomWithOverflow / itemWidth), 1, limit);
+        }
+        return capacity;
+    }
+
     private bool RemoveDeadHandles(HashSet<nint> dead)
     {
         if (dead.Count == 0 || _entries.Count == 0)

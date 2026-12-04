@@ -87,6 +87,12 @@ public enum TopBarNetworkDisplayMode
     IconAndWifiName
 }
 
+public enum PeripheralBatterySource
+{
+    BatteryHub = 0,
+    MyFinderCache = 1
+}
+
 /// <summary>The top bar's read-only modules, in display order. The search box sits in
 /// the bar's centre regardless of this order; its kind is here so it shares the module
 /// switch machinery with the rest.</summary>
@@ -122,7 +128,7 @@ public sealed class TopBarModuleSwitches
     public bool Clock { get; set; } = true;
     public bool Search { get; set; } = true;
     public bool TrayOverflow { get; set; } = true;
-    // 外设电量需要配置本机 BatteryHub，默认关闭。
+    // 外设电量需要配置本机数据源，默认关闭。
     public bool PeripheralBattery { get; set; }
     // 电源按钮默认开启：点击即显示睡眠 / 重启 / 关机。
     public bool Power { get; set; } = true;
@@ -226,6 +232,9 @@ public sealed class TopBarState
     /// <summary>Path to the local BatteryHub executable. Theme packages omit this setting.</summary>
     public string? BatteryHubExecutablePath { get; set; }
 
+    /// <summary>Data source for the peripheral battery module. Machine-local; never exported with a theme.</summary>
+    public PeripheralBatterySource PeripheralBatterySource { get; set; } = PeripheralBatterySource.BatteryHub;
+
     /// <summary>Custom search URL template with a <c>{0}</c> query placeholder used when
     /// <see cref="SearchEngine"/> is <c>"custom"</c>. Machine-local; never exported with a theme.</summary>
     public string? SearchCustomUrl { get; set; }
@@ -289,7 +298,8 @@ public static class TopBarRules
         TopBarModuleKind.TrayOverflow,
         TopBarModuleKind.InputMethod,
         TopBarModuleKind.Attention,
-        TopBarModuleKind.Clock
+        TopBarModuleKind.Clock,
+        TopBarModuleKind.Power
     ];
 
     public static bool IsOrderable(TopBarModuleKind kind) =>
@@ -911,6 +921,10 @@ public static class TopBarRules
         if (!Enum.IsDefined(state.DisplayMode))
         {
             state.DisplayMode = TopBarDisplayMode.FullWidth;
+        }
+        if (!Enum.IsDefined(state.PeripheralBatterySource))
+        {
+            state.PeripheralBatterySource = PeripheralBatterySource.BatteryHub;
         }
         if (state.VolumeStyle is { } volumeStyle && !Enum.IsDefined(volumeStyle))
         {

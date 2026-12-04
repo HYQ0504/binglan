@@ -3,6 +3,7 @@ using BingLan.App.Dock;
 using BingLan.App.Windows;
 using BingLan.Core.Models;
 using BingLan.Core.Services;
+using BingLan.Core.TopBar;
 using Microsoft.Win32;
 using System.Windows.Threading;
 
@@ -67,6 +68,13 @@ internal sealed class TopBarHost : IDisposable
     }
 
     internal bool HasWindow => _windows.Count > 0;
+
+    internal bool HasConfiguredTargets() =>
+        SurfaceMonitorTargetResolver.ResolveTargets(
+            _state.MonitorKey,
+            _state.IsEnabled,
+            ReadScreenPreferences?.Invoke(),
+            preferences => preferences.TopBarEnableMode).Count > 0;
 
     internal bool TryOpenTrayForApplication(nint monitorHandle, IReadOnlySet<uint>? focusedAttentionProcessIds = null)
     {

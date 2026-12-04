@@ -759,7 +759,8 @@ internal sealed class TrayOverflowController : IDisposable
                 if (IsVisible)
                 {
                     _ownsPanel = true;
-                    await CloseOwnedPanelCoreAsync(focus, revealTaskbar: true);
+                    using var lateSilentScope = ShellSurfaceService.BeginSilentTrayBootstrapScope();
+                    await CloseOwnedPanelCoreAsync(focus, revealTaskbar: false, acquireSilentLease: true);
                     return;
                 }
                 if (_ownsPanel || Environment.TickCount64 >= deadline) return;
@@ -1097,7 +1098,7 @@ internal sealed class TrayOverflowController : IDisposable
         return await CloseOwnedPanelCoreAsync(null, revealTaskbar: false);
     }
 
-    private async Task<bool> CloseOwnedPanelCoreAsync(BootstrapFocus? focus, bool revealTaskbar)
+    private async Task<bool> CloseOwnedPanelCoreAsync(BootstrapFocus? focus, bool revealTaskbar, bool acquireSilentLease = false)
     {
         if (focus is null) CancelPendingReclamp();
         if (IsVisible && (focus is null || focus.IsCurrentExplorer))

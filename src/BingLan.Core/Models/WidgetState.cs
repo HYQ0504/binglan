@@ -159,9 +159,9 @@ public sealed class TodoWidgetState
 
     /// <summary>
     /// Whether incomplete to-dos from earlier calendar days automatically carry over into
-    /// today's list until completed or deleted. Off by default.
+    /// today's list until completed or deleted. On by default; cards saved earlier keep their stored choice.
     /// </summary>
-    public bool CarryOverIncomplete { get; set; }
+    public bool CarryOverIncomplete { get; set; } = true;
 
     /// <summary>Whether the card is folded up to its title bar.</summary>
     public bool IsCollapsed { get; set; }
@@ -475,6 +475,9 @@ public sealed class FileBoxState
 
     /// <summary>Whether mappings show as tiles or as a compact list; tiles by default.</summary>
     public FileBoxViewMode ViewMode { get; set; }
+
+    /// <summary>How large the tile view draws icons; the standard size by default.</summary>
+    public IconSizeLevel IconSize { get; set; }
 
     /// <summary>The height to unfold to, in DIPs; 0 while it has never been folded.</summary>
     public double ExpandedHeight { get; set; }

@@ -1,24 +1,20 @@
 <div align="center">
 
-<p align="center">
-  <img src="docs/images/brand-header.png" width="880" alt="冰蓝桌面：Windows 11 桌面信息、待办与周历、文件收纳盒与冰蓝 Dock">
-</p>
+<img src="docs/images/icon.png" width="76" height="76" alt="冰蓝桌面图标">
 
 # 冰蓝桌面
 
-[官网](https://binglan.win) · [English](README_en.md) · [下载](https://binglan.win) · [快速开始](#快速开始) · [使用说明](docs/USER-GUIDE.md) · [开发说明](docs/DEVELOPMENT.md) · [许可证](#许可证)
+**在一个轻量应用里管理 Windows 11 桌面信息、待办、文件收纳、Dock 与任务栏。**
 
-**在一个应用里管理 Windows 11 桌面上的信息卡片、待办、文件分组、Dock 和任务栏。**
+[官方网站与演示](https://binglan.win) · [下载 v0.9.11](https://github.com/keros68/binglan/releases/tag/v0.9.11) · [使用说明](docs/USER-GUIDE.md) · [开发说明](docs/DEVELOPMENT.md) · [English](README_en.md)
 
 </div>
 
-冰蓝桌面是基于 .NET 10 与 WPF 的 Windows 11 桌面伴侣，替代原先分别用于桌面信息、文件收纳、Dock 和任务栏美化的多个工具。桌面模块共用一个主进程、一个托盘图标和一个设置中心。
-
 <p align="center">
-  <img src="docs/images/desktop.jpg" alt="冰蓝桌面：快捷入口、折叠的文件收纳盒、居中时钟、性能与天气、待办、问候语和 Dock">
+  <img src="docs/images/desktop.jpg" alt="冰蓝桌面实拍：顶部信息条、文件收纳盒与待办、时钟天气、实时音频频谱、快捷入口与冰蓝 Dock">
 </p>
 
-## 功能
+冰蓝桌面基于 .NET 10 与 WPF，用单一进程和一个设置中心替代分散的桌面小组件、文件整理、Dock 和任务栏美化工具。核心功能无需管理员权限，退出后恢复任务栏和桌面图标原状。完整演示与国内直连下载见 **[binglan.win](https://binglan.win)**。
 
 - **桌面信息**：时间日期、问候语、天气、CPU / RAM / 网络为独立卡片，字体、字号、颜色和位置可分别调整；时间日期提供经典、极简大数字、日期海报、纵向数字四种排版预设，可调整水平对齐、12/24 小时制与日期显示。问候语可关闭时段问候，仅显示称呼。卡片固定在桌面层，不会盖住其他程序窗口，Win+D 后仍保持可见。
 - **待办与便签**：待办卡片可在今日列表和多周日历（1–5 周，带农历）之间切换，两者共用同一批任务，并可折叠为带未完成数量摘要（全部完成时显示“已全部完成”）的标题栏。支持截止日期与时间、行程、倒数日、关联文件、单条右键「跨天常驻」与卡片级「未完成待办跨天保留」（未完成前不随日期刷走），临近截止的事项自动高亮。便签支持多行文字。
@@ -38,16 +34,14 @@
 - **设置中心**：左侧导航不分组命名：首页「桌面方案」在最上，接着按屏幕位置从上到下依次是桌面卡片、顶部信息、冰蓝 Dock、任务栏设置，再是冰蓝总览、外观样式和多屏设置，最后一条分隔线之后是通用设置三组共九页，记住上次打开的页面（旧配置自动迁移，不出现空白页）；首页提供「我想…」常用任务直达入口（换外观、开关 Dock/顶栏、设天气城市、改快捷键、隐藏桌面图标、整理桌面文件）；总览卡、Dock、顶部信息页仅留一行外观摘要与“去调整 ›”入口直达外观样式页；“桌面卡片”页提供清晰的左侧选中指示与列表溢出提示，详情顶部固定操作栏直接露出改名（文件收纳盒/待办/便签与桌面卡片双向同步，自动清理不可见控制字符并防同类型重名，右键列表条目可快速重命名）、显示/隐藏、锁定位置、恢复默认位置与删除/从桌面移除；每页低频项折叠在“更多选项”中，支持搜索（Ctrl+F，保留“桌面组件”“顶栏与底栏”“清爽桌面”“分组盒”“速览”“Dock 外观”“顶栏颜色”“总览卡透明”等旧词与同义词）并自动展开定位。
 
 <p align="center">
-  <img src="docs/images/materials.png" width="860" alt="冰蓝桌面三种内置材质对比：浅色玻璃、深色玻璃和纯透明（无底板）推荐效果">
+  <img src="docs/images/settings.png" width="760" alt="冰蓝桌面设置中心（0.9.4）：桌面方案页、快捷任务入口与左侧导航">
 </p>
-
-各功能的详细用法见[使用说明](docs/USER-GUIDE.md)。
 
 <p align="center">
-  <img src="docs/images/settings.png" width="760" alt="冰蓝桌面设置中心：桌面方案页、五页导航和设置搜索">
+  <img src="docs/images/materials.png" width="840" alt="冰蓝桌面三种内置材质对比：浅色玻璃、深色玻璃和纯透明推荐效果">
 </p>
 
-## 快速开始
+## 下载与快速开始
 
 稳定版：[v0.9.3](https://github.com/keros68/binglan/releases/tag/v0.9.3) · [官网下载](https://binglan.win) · [安装版](https://github.com/keros68/binglan/releases/download/v0.9.3/BingLan-Setup-0.9.3.exe) · [免安装版](https://github.com/keros68/binglan/releases/download/v0.9.3/BingLan-0.9.3-portable.zip)。
 
@@ -57,18 +51,18 @@
 4. 首次启动后按引导选择布局和常用应用。之后可从托盘图标或卡片右键菜单打开设置中心。
 5. 卸载安装版：在设置“通用设置”页展开“更多选项”点“卸载…”，或在开始菜单搜索“卸载冰蓝桌面”；免安装版退出后删除文件夹即可。
 
-系统要求：Windows 11 x64；Windows 10 版本 2004 及以上可安装使用，任务栏样式（透明、模糊、自动隐藏）已接入但尚未经 Windows 10 真机验证，设置窗口不显示 Mica 材质。各模块的详细用法见[使用说明](docs/USER-GUIDE.md)。
+系统要求：Windows 11 x64；Windows 10 版本 2004 及以上可运行（任务栏样式尚未经 Windows 10 真机验证，设置窗不显示 Mica 材质）。
 
-## 隐私
+## 隐私与边界
 
-- 不采集遥测；待办、便签、文件路径、应用列表和窗口标题只保存在本机 `%LOCALAPPDATA%\BingLanWidgets`。
-- 天气城市由用户手动搜索选择。先查内置离线城市库，本地无匹配时才向 Open-Meteo 提交搜索词，失败或无结果时再查 OpenStreetMap Nominatim。Open-Meteo 预报只使用所选地点的坐标。冰蓝不使用 IP 或设备位置定位。[城市数据来源与许可](docs/CITY-DATA.md#在线搜索数据)
-- 每天自动检查一次新版本（可在设置“通用设置”页关闭），优先向官网镜像（`dl.binglan.win`）查询最新版本号，不可用时自动回退 GitHub，不发送个人数据；发现新版本只提示，由你决定是否下载安装。
-- 文件收纳盒的添加、排序和移除只改变映射，不移动、重命名或删除原文件。
+- **本地存储**：无遥测，待办、便签、文件路径、应用列表与窗口标题仅留在 `%LOCALAPPDATA%\BingLanWidgets`。
+- **手动选城**：不使用 IP 或设备定位，天气城市由用户手动搜索选择（[城市数据来源与许可](docs/CITY-DATA.md#在线搜索数据)）。
+- **安全映射**：文件收纳盒的添加、排序与移除只操作路径映射，不动原文件；删除原文件默认关闭且每次确认。
+- **可选检查更新**：每天检查一次版本号（优先 `dl.binglan.win`，不可用时回退 GitHub），可在通用设置关闭。
 
 ## 从源码构建
 
-依赖 .NET 10 SDK、PowerShell 7；打安装包另需 Inno Setup 6 和 Visual Studio 2022 C++ 生成工具。
+依赖 .NET 10 SDK 与 PowerShell 7；打包另需 Inno Setup 6 和 Visual Studio 2022 C++ 生成工具。
 
 ```powershell
 dotnet build .\BingLan.slnx -c Release
@@ -76,12 +70,8 @@ dotnet run --project .\tests\BingLan.SmokeTests\BingLan.SmokeTests.csproj -c Rel
 pwsh -NoProfile -File .\installer\build.ps1 -Version 0.9.3
 ```
 
-完整测试命令、技术方案和当前实现见[开发说明](docs/DEVELOPMENT.md)。打包说明包含[自包含安装包和轻量便携包](docs/INSTALLER.md)。
-
-## 作者与参与
-
-作者 keros68，官方网站 <https://binglan.win>，仓库地址 <https://github.com/keros68/binglan>，欢迎提交 PR。设置中心“通用设置”页“更多选项”中的“打开官网”和“打开仓库”可直接访问。
+架构说明与测试命令见 [开发说明](docs/DEVELOPMENT.md)，打包选项见 [安装包说明](docs/INSTALLER.md)。
 
 ## 许可证
 
-[PolyForm Noncommercial 1.0.0](LICENSE)，Copyright © 2026 keros68。可用于个人学习、研究和其他非商业用途；商业使用需另行取得授权。内置字体和其他第三方内容的许可见 [NOTICE](NOTICE.md)。
+采用 [PolyForm Noncommercial 1.0.0](LICENSE) 许可证，Copyright © 2026 keros68。允许个人学习、研究及其他非商业用途免费使用，商业使用需另行获得书面授权。随包分发的字体与第三方声明见 [NOTICE](NOTICE.md)。

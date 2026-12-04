@@ -55,6 +55,49 @@ public class WidgetWindowBase : Window
     private DragState? _drag;
     internal BingLan.Core.Dock.PixelRect? LastDragStartBounds { get; private set; }
 
+    private bool _isOccludedByExpandedBox;
+
+    /// <summary>
+    /// Whether an expanded file box currently covers this card. The card is hidden for the
+    /// session only: placement, visibility state and desktop-layer ownership stay untouched,
+    /// and the visual comes back the moment the box no longer covers it.
+    /// </summary>
+    internal bool IsOccludedByExpandedBox => _isOccludedByExpandedBox;
+
+    /// <summary>The element that carries the whole card; hiding it leaves an empty window.</summary>
+    protected virtual FrameworkElement? OcclusionVisual => Content as FrameworkElement;
+
+    /// <summary>Whether an expanded neighbor may temporarily hide this card.</summary>
+    internal virtual bool CanBeOccludedByExpandedBox => true;
+
+    /// <summary>A card the user is moving, editing or typing into never disappears under a box.</summary>
+    internal bool IsOcclusionInteractionActive =>
+        IsDraggingOrResizing || IsKeyboardFocusWithin || IsWidgetSelected;
+
+    internal void SetOccludedByExpandedBox(bool occluded)
+    {
+        if (_isOccludedByExpandedBox == occluded)
+        {
+            return;
+        }
+
+        _isOccludedByExpandedBox = occluded;
+        if (OcclusionVisual is { } visual)
+        {
+            // Keep Window.IsVisible true and placement untouched; hiding the root visual inside
+            // this AllowsTransparency window makes all pixels alpha=0 (click-through, invisible)
+            // without altering persisted state, desktop-layer ownership or Alt+Tab.
+            visual.Visibility = occluded ? Visibility.Hidden : Visibility.Visible;
+            visual.IsHitTestVisible = !occluded;
+        }
+
+        OnOcclusionChanged(occluded);
+    }
+
+    internal virtual void OnOcclusionChanged(bool occluded)
+    {
+    }
+
     internal void ClearLastDragStartBounds() => LastDragStartBounds = null;
 
     // Where the pointer has the card during a move, before reserved screen edges hold it
@@ -652,11 +695,21 @@ public class WidgetWindowBase : Window
         _placement = placement;
     }
 
+    internal event Action<WidgetWindowBase, bool>? SelectionChanged;
+
+    /// <summary>Whether a subclass animation currently owns the root Content's CacheMode.</summary>
+    internal virtual bool IsBodyCacheInUse => false;
+
     public void ApplySelection(bool isSelected)
     {
+        var wasSelected = IsWidgetSelected;
         _selectedByFocus = false;
         SetValue(IsWidgetSelectedPropertyKey, isSelected);
         OnSelectionChanged(isSelected);
+        if (wasSelected != isSelected)
+        {
+            SelectionChanged?.Invoke(this, isSelected);
+        }
     }
 
     public void ApplyWidgetLock(bool isLocked)
@@ -1722,6 +1775,12 @@ public class WidgetWindowBase : Window
         Func<BingLan.Core.Dock.PixelRect, BingLan.Core.Dock.PixelRect?> targetFor,
         string? layout = null)
     {
+        if (!KeepDragOutOfReservedEdges)
+        {
+            _displacedFrom = null;
+            return;
+        }
+
         // A work area can change without moving the window, so centre again here.
         ApplyHorizontalCentering();
         layout ??= WindowScreenRecovery.CurrentLayout();
@@ -1831,7 +1890,8 @@ public class WidgetWindowBase : Window
 
     private void EnsureTaskbarSafeBounds(bool preferClampHeight = false, bool keepTopFixedOnBottom = false)
     {
-        if (_source is null ||
+        if (!KeepDragOutOfReservedEdges ||
+            _source is null ||
             _source.IsDisposed ||
             _isApplyingTaskbarSafeBounds ||
             WindowState != WindowState.Normal)
@@ -1965,6 +2025,7 @@ public class WidgetWindowBase : Window
         {
             if (!ReferenceEquals(other, this)
                 && other.IsVisible
+                && other is not FileBoxWindow { IsOccludedByExpandedBox: true }
                 && other._source is { } source
                 && DockNativeMethods.GetWindowRect(source.Handle, out var bounds))
             {
@@ -2197,6 +2258,7 @@ public class WidgetWindowBase : Window
             Right = snapped.Right,
             Bottom = snapped.Bottom
         };
+        DragPointerBounds = new BingLan.Core.Dock.PixelRect(target.Left, target.Top, target.Right, target.Bottom);
         TaskbarEdgeGuard.ConstrainRect(ref target);
         DragPointerBounds = new BingLan.Core.Dock.PixelRect(target.Left, target.Top, target.Right, target.Bottom);
         if (KeepDragOutOfReservedEdges && _moveSession is { } moveSession)
@@ -2328,7 +2390,7 @@ public class WidgetWindowBase : Window
     private void EnableDragBitmapCache()
     {
         _dragCacheReleaseTimer?.Stop();
-        if (Content is UIElement content && content.CacheMode is null)
+        if (!IsBodyCacheInUse && Content is UIElement content && content.CacheMode is null)
         {
             content.CacheMode = new System.Windows.Media.BitmapCache { SnapsToDevicePixels = true };
         }
@@ -2336,7 +2398,7 @@ public class WidgetWindowBase : Window
 
     private void ScheduleDragBitmapCacheRelease()
     {
-        if (Content is not UIElement { CacheMode: not null })
+        if (IsBodyCacheInUse || Content is not UIElement { CacheMode: not null })
         {
             return;
         }
@@ -2349,7 +2411,7 @@ public class WidgetWindowBase : Window
                 (_, _) =>
                 {
                     _dragCacheReleaseTimer?.Stop();
-                    if (_drag is null && Content is UIElement content)
+                    if (_drag is null && !IsBodyCacheInUse && Content is UIElement content)
                     {
                         content.CacheMode = null;
                     }
@@ -2365,7 +2427,7 @@ public class WidgetWindowBase : Window
     {
         _dragCacheReleaseTimer?.Stop();
         _dragCacheReleaseTimer = null;
-        if (Content is UIElement content)
+        if (!IsBodyCacheInUse && Content is UIElement content)
         {
             content.CacheMode = null;
         }
@@ -2417,7 +2479,25 @@ public class WidgetWindowBase : Window
         return result.Bounds;
     }
 
-    protected virtual bool IsHitTestPointInside(Point point) => IsInsideRoundedSurface(point);
+    protected virtual bool IsHitTestPointInside(Point point) =>
+        !_isOccludedByExpandedBox && IsInsideRoundedSurface(point);
+
+    internal bool IsScreenPointInsideHitArea(int screenX, int screenY)
+    {
+        if (!IsVisible || _isOccludedByExpandedBox)
+        {
+            return false;
+        }
+
+        try
+        {
+            return IsHitTestPointInside(PointFromScreen(new Point(screenX, screenY)));
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
 
     private nint HandleHitTest(nint lParam, ref bool handled)
     {

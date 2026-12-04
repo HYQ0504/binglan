@@ -15,10 +15,18 @@ internal sealed partial class TrayPanelWindow : Window
     private static readonly TimeSpan LoadingPromptDelay = TimeSpan.FromMilliseconds(300);
     private readonly CancellationTokenSource _lifetime = new();
     private readonly List<Button> _entryButtons = [];
+    private readonly Dictionary<Button, SuppressedToolTipState> _suppressedToolTips = [];
+
+    private sealed class SuppressedToolTipState(object? originalToolTip, System.Windows.Threading.DispatcherTimer timer)
+    {
+        public object? OriginalToolTip { get; set; } = originalToolTip;
+        public System.Windows.Threading.DispatcherTimer Timer { get; } = timer;
+    }
     private TrayPanelEntry[]? _shown;
     private HashSet<int> _highlightedIndices = [];
     private IReadOnlySet<uint>? _focusedAttentionProcessIds;
     private HashSet<uint> _expandedLiveAttentionProcessIds = [];
+    private List<BingLan.Core.TopBar.TrayAttentionOrphanHint> _expandedOrphanHints = [];
     private bool _resolvingAttentionInstances;
     private bool _refreshing;
     private int _refreshVersion;
@@ -34,6 +42,7 @@ internal sealed partial class TrayPanelWindow : Window
     private readonly bool _anchored;
     internal bool PreferMenuAbove { get; set; }
     internal bool IsRequestingContextMenu => _requestingContextMenu;
+    internal bool IsContextMenuOpen => _requestingContextMenu || TrayContextMenuPlacement.IsTrackedMenuOpen();
     internal Action? OpenWindowsTray { get; init; }
     internal Func<IReadOnlySet<uint>>? ReadAttentionProcessIds { get; init; }
     internal bool IsLoadingHiddenIcons => _loadingHiddenIcons;
@@ -41,6 +50,7 @@ internal sealed partial class TrayPanelWindow : Window
     internal void SetFocusedAttentionProcessIds(IReadOnlySet<uint>? processIds)
     {
         _focusedAttentionProcessIds = processIds;
+        _ = ExpandLiveAttentionProcessIdsAsync();
         if (_shown is not null)
         {
             ApplyAttentionHighlights(_shown);
@@ -90,6 +100,8 @@ internal sealed partial class TrayPanelWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _closed = true;
+        ClearSuppressedToolTips();
+        TrayContextMenuPlacement.CancelPending();
         _lifetime.Cancel();
         _lifetime.Dispose();
         base.OnClosed(e);
@@ -268,6 +280,7 @@ internal sealed partial class TrayPanelWindow : Window
             var focusedIndex = _entryButtons.FindIndex(button => button.IsKeyboardFocused);
             var focusedIdentity = focusedIndex >= 0 ? _shown?[focusedIndex].Identity : null;
             Entries.Children.Clear();
+            ClearSuppressedToolTips();
             _entryButtons.Clear();
             for (var i = 0; i < entries.Length; i++)
             {
@@ -301,12 +314,20 @@ internal sealed partial class TrayPanelWindow : Window
 
     private async Task ExpandLiveAttentionProcessIdsAsync()
     {
-        if (_closed || _resolvingAttentionInstances || ReadAttentionProcessIds is null)
+        if (_closed || _resolvingAttentionInstances)
         {
             return;
         }
-        var raw = ReadAttentionProcessIds.Invoke();
-        if (raw.Count == 0)
+        var seeds = new HashSet<uint>();
+        if (_focusedAttentionProcessIds is { Count: > 0 } focused)
+        {
+            seeds.UnionWith(focused);
+        }
+        if (ReadAttentionProcessIds?.Invoke() is { Count: > 0 } live)
+        {
+            seeds.UnionWith(live);
+        }
+        if (seeds.Count == 0)
         {
             return;
         }
@@ -315,21 +336,32 @@ internal sealed partial class TrayPanelWindow : Window
         try
         {
             var token = _lifetime.Token;
-            var seedPids = raw.ToArray();
-            var expanded = await Task.Run(() =>
+            var seedPids = seeds.ToArray();
+            var (expanded, orphanHints) = await Task.Run(() =>
             {
                 var all = new HashSet<uint>(seedPids);
+                var hints = new List<BingLan.Core.TopBar.TrayAttentionOrphanHint>();
                 foreach (var pid in seedPids)
                 {
                     if (token.IsCancellationRequested) break;
                     if (pid == 0) continue;
                     var resolved = Dock.WindowCommandService.ResolveInstanceProcessIds(pid);
+                    resolved.Add(pid);
                     all.UnionWith(resolved);
+
+                    var executablePath = Dock.WindowCatalog.ExecutablePathOf(pid);
+                    if (string.IsNullOrWhiteSpace(executablePath)) continue;
+                    var labels = AttentionLabelCandidates(executablePath);
+                    if (labels.Length > 0)
+                    {
+                        hints.Add(new BingLan.Core.TopBar.TrayAttentionOrphanHint(resolved, labels));
+                    }
                 }
-                return all;
+                return (all, hints);
             }, token);
             if (_closed) return;
             _expandedLiveAttentionProcessIds = expanded;
+            _expandedOrphanHints = orphanHints;
             if (_shown is not null)
             {
                 ApplyAttentionHighlights(_shown);
@@ -343,6 +375,22 @@ internal sealed partial class TrayPanelWindow : Window
         {
             _resolvingAttentionInstances = false;
         }
+    }
+
+    private static string[] AttentionLabelCandidates(string executablePath)
+    {
+        var labels = new List<string>(3);
+        void Add(string? value)
+        {
+            var trimmed = value?.Trim();
+            if (string.IsNullOrEmpty(trimmed) || trimmed.Length < 2) return;
+            if (!labels.Contains(trimmed, StringComparer.OrdinalIgnoreCase)) labels.Add(trimmed);
+        }
+
+        Add(Dock.DockAppResolver.GetFileDescription(executablePath));
+        Add(TrayLocalAliases.ReadPeMetadata(executablePath).Product);
+        Add(System.IO.Path.GetFileNameWithoutExtension(executablePath));
+        return labels.ToArray();
     }
 
     private HashSet<int> ComputeHighlightedIndices(TrayPanelEntry[] entries)
@@ -366,9 +414,12 @@ internal sealed partial class TrayPanelWindow : Window
         }
 
         var candidates = entries
-            .Select((entry, index) => new BingLan.Core.TopBar.TrayAttentionCandidate(index, entry.OwnerProcessId, entry.ExecutablePath))
+            .Select((entry, index) => new BingLan.Core.TopBar.TrayAttentionCandidate(index, entry.OwnerProcessId, entry.ExecutablePath, entry.Name))
             .ToArray();
-        return BingLan.Core.TopBar.TrayAttentionMatchRules.FindHighlightedIndices(candidates, activePids);
+        return BingLan.Core.TopBar.TrayAttentionMatchRules.FindHighlightedIndices(
+            candidates,
+            activePids,
+            orphanHints: _expandedOrphanHints);
     }
 
     private Button CreateEntry(TrayPanelEntry entry, bool hasAttention)
@@ -380,6 +431,7 @@ internal sealed partial class TrayPanelWindow : Window
         button.PreviewMouseRightButtonUp += async (_, e) =>
         {
             e.Handled = true;
+            SuppressHoverToolTip(button);
             await InvokeAsync(identity, contextMenu: true, button);
         };
         button.PreviewKeyDown += async (_, e) =>
@@ -391,12 +443,73 @@ internal sealed partial class TrayPanelWindow : Window
         return button;
     }
 
+    /// <summary>
+    /// Temporarily dismisses a tile's hover tooltip when its context menu opens so the tooltip
+    /// does not paint over the menu. Repeated right-clicks extend the suppression timer without
+    /// losing the original tooltip content.
+    /// </summary>
+    private void SuppressHoverToolTip(Button button)
+    {
+        if (_suppressedToolTips.TryGetValue(button, out var existing))
+        {
+            existing.Timer.Stop();
+            existing.Timer.Start();
+            return;
+        }
+
+        var original = button.ToolTip;
+        ToolTipService.SetIsEnabled(button, false);
+        if (original is not null)
+        {
+            button.ToolTip = null;
+        }
+
+        var timer = new System.Windows.Threading.DispatcherTimer(
+            System.Windows.Threading.DispatcherPriority.Background,
+            Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(1200)
+        };
+        var state = new SuppressedToolTipState(original, timer);
+        _suppressedToolTips[button] = state;
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (_suppressedToolTips.Remove(button, out var current))
+            {
+                if (button.ToolTip is null)
+                {
+                    button.ToolTip = current.OriginalToolTip;
+                }
+                ToolTipService.SetIsEnabled(button, true);
+            }
+        };
+        timer.Start();
+    }
+
+    private void ClearSuppressedToolTips()
+    {
+        foreach (var entry in _suppressedToolTips.Values)
+        {
+            entry.Timer.Stop();
+        }
+        _suppressedToolTips.Clear();
+    }
+
     private void UpdateEntry(Button button, TrayPanelEntry entry, bool hasAttention = false)
     {
         var name = entry.Name.Trim();
         var location = entry.Source == "existing-overflow" ? "折叠区" : "常显区";
         var label = name.Length == 0 ? "未命名的托盘图标" : name;
-        button.ToolTip = hasAttention ? $"{label} · 有新消息提醒\n{location}" : $"{label}\n{location}";
+        var tooltipText = hasAttention ? $"{label} · 有新消息提醒\n{location}" : $"{label}\n{location}";
+        if (_suppressedToolTips.TryGetValue(button, out var suppressed))
+        {
+            suppressed.OriginalToolTip = tooltipText;
+        }
+        else
+        {
+            button.ToolTip = tooltipText;
+        }
         AutomationProperties.SetName(button, hasAttention ? $"{label}（有新消息提醒）" : label);
         UIElement visual;
         var image = entry.Thumbnail;
@@ -503,6 +616,14 @@ internal sealed partial class TrayPanelWindow : Window
         _offerNativeTrayAfterAction = false;
         _actionMessage = null;
         UpdateStatus();
+        TrayContextMenuPlacement.DismissTrackedMenu();
+        if (contextMenu)
+        {
+            // Grant foreground handoff while TrayPanelWindow still holds the foreground lock so
+            // target apps calling SetForegroundWindow + TrackPopupMenu (KB135788) receive real
+            // foreground activation and dismiss cleanly when the user clicks outside the menu.
+            Services.ShellLauncher.AllowLaunchedForeground();
+        }
         string? result = null;
         try
         {
@@ -546,10 +667,14 @@ internal sealed partial class TrayPanelWindow : Window
                 Services.RuntimeDiagnostics.Record("Tray", $"invoke context={contextMenu} result={result}");
             }
             if (_closed) return;
-            if (_anchored && result is ("invoked" or "context-opened"))
+            if (_anchored && result == "invoked")
             {
                 Close();
                 return;
+            }
+            if (_anchored && result == "context-opened")
+            {
+                _ = DismissWithContextMenuAsync();
             }
             if (result == "element-unavailable")
             {
@@ -578,6 +703,45 @@ internal sealed partial class TrayPanelWindow : Window
                 _offerNativeTrayAfterAction = contextMenu && result != "element-unavailable" && _actionMessage is not null;
                 UpdateStatus();
             }
+        }
+    }
+
+    /// <summary>
+    /// Keeps the anchored tray panel open behind a tracked context menu (mirroring the native
+    /// Windows tray overflow) and closes the panel as soon as the menu dismisses without focus
+    /// returning to the panel.
+    /// </summary>
+    private async Task DismissWithContextMenuAsync()
+    {
+        var token = _lifetime.Token;
+        var seen = false;
+        var unseenAttempts = 0;
+        while (!token.IsCancellationRequested && !_closed)
+        {
+            try
+            {
+                await Task.Delay(50, token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            if (_closed || token.IsCancellationRequested) return;
+            if (TrayContextMenuPlacement.IsTrackedMenuOpen())
+            {
+                seen = true;
+                TrayContextMenuPlacement.KeepBelowTrackedMenu(new WindowInteropHelper(this).Handle);
+                continue;
+            }
+            if (!seen && ++unseenAttempts < 20)
+            {
+                continue;
+            }
+            if (!IsActive)
+            {
+                Close();
+            }
+            return;
         }
     }
 }

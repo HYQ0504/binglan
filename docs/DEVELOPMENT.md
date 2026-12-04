@@ -21,14 +21,15 @@
 ## 技术与架构边界
 
 - **运行环境**：由 [global.json](../global.json) 固定 .NET 10 SDK，目标框架 `net10.0-windows`；不依赖 WinForms 或 `Microsoft.Windows.SDK.NET.Ref` 托管投影。最低支持 Windows 10 2004（Build 19041），Windows 11 原生特性（Mica、Composition 毛玻璃、XAML 任务栏适配）在不支持的系统或高对比度模式下自动回退。
-- **单宿主与共享服务**：桌面模块共用单一进程与托盘图标，天气、性能、窗口追踪与持久化由共享服务集中管理，避免每个窗口独立轮询；仅在启用「完全隐藏原生任务栏」时运行无界面的 `BingLan.TaskbarGuard.exe` 守护进程用于在宿主异常退出后恢复原生任务栏，以及在用户手动启用「允许 Dock 控制管理员窗口」并确认一次 UAC 后按需运行轻量原生 `BingLan.ElevatedWindowHelper.exe`（仅处理顶层窗口还原/聚焦/最小化白名单，无启动项、随主进程退出）。
+- **单宿主与共享服务**：桌面模块共用单一进程与托盘图标，天气、性能、窗口追踪与持久化由共享服务集中管理，避免每个窗口独立轮询；仅在启用「完全隐藏原生任务栏」时运行无界面的轻量原生 `BingLan.TaskbarGuard.exe` 守护进程用于在宿主异常退出后调用主程序恢复原生任务栏，以及在用户手动启用「允许 Dock 控制管理员窗口」并确认一次 UAC 后按需运行轻量原生 `BingLan.ElevatedWindowHelper.exe`（仅处理顶层窗口还原/聚焦/最小化白名单，无启动项、随主进程退出）。
 - **持久化与迁移**：用户状态保存在 `%LOCALAPPDATA%\BingLanWidgets\widgets.json`，通过 `SchemaVersion` 向前迁移，使用临时文件原子替换并保留 `.bak` 与自动备份。主题导出自动剥离称呼、城市、待办、文件路径与本机偏好。
 - **隐私与安全约束**：
   - 核心功能不需要管理员权限；
   - 文件收纳盒默认只记录路径，添加、排序和移除映射不修改磁盘原文件；
   - 天气城市由用户手动搜索选择（离线城市库优先，见 [城市数据来源与许可](CITY-DATA.md)），不使用 IP 或设备定位；
   - 默认无遥测，本地数据与窗口标题不上传；
-  - 任务栏与桌面图标适配支持禁用、正常退出与异常崩溃恢复。
+  - 任务栏与桌面图标适配支持禁用、正常退出与异常崩溃恢复；
+  - 顶栏可选能力约束：电源模块默认关闭，重启/关机走两步确认与非强制 Win32 链路（共用 `SeShutdownPrivilege` 作用域），睡眠调用 `SetSuspendState` 并在不支持时提供原生电源对话框回退；“显示桌面图标时隐藏顶栏”使用 Explorer 范围 WinEvent 事件驱动，在完全隐藏原生任务栏配置/运行/恢复期间自动让位；外设电量支持显式切换 `BatteryHub.exe` 或固定路径只读的本机 MyFinder 缓存（`%LOCALAPPDATA%\MyFinderDeviceBattery\wireless-cache.json`，校验重解析点与打开句柄最终路径，来源与路径均不进主题包）。
 
 ## 构建与运行
 
@@ -36,7 +37,7 @@
 
 - .NET 10 SDK
 - PowerShell 7（`pwsh`）
-- Visual Studio 2022 C++ x64 生成工具与 Windows SDK（用于编译 `BingLan.Composition`、`BingLan.Taskbar.Xaml`、`BingLan.TrayContextNative` 和 `BingLan.ElevatedWindowHelper`）
+- Visual Studio 2022 C++ x64 生成工具与 Windows SDK（用于编译 `BingLan.Composition`、`BingLan.Taskbar.Xaml`、`BingLan.TrayContextNative`、`BingLan.TaskbarGuard` 和 `BingLan.ElevatedWindowHelper`）
 - Inno Setup 6（仅打安装包时需要）
 
 构建整个解决方案：

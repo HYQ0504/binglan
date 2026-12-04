@@ -231,6 +231,8 @@ public partial class SettingsWindow : Window
             _initializingNavigation = false;
         }
         Closing += (_, _) => CommitPendingChanges();
+        StateChanged += (_, _) => UpdateSettingsRevealedFileBox(
+            WindowState == WindowState.Minimized ? null : _selectedComponentEntry?.Window as FileBoxWindow);
         Closed += (_, _) => { _isClosed = true; InvalidatePendingReveal(); StopQuickActionTimers(); CancelSearch(); UnsubscribeObservedWidgetTitles(); };
         Deactivated += (_, _) => SettingsSearchPopup.IsOpen = false;
         // Back from Windows' own taskbar or visual-effects settings: show what is there now.
@@ -553,6 +555,21 @@ public partial class SettingsWindow : Window
         _selectedComponentEntry = entry;
         UpdateSettingsRevealedFileBox(entry.Window as FileBoxWindow);
         ScrollSelectedComponentIntoView(entry);
+        UnclaimedDesktopPanel.Visibility = entry.IsUnclaimedDesktop ? Visibility.Visible : Visibility.Collapsed;
+        if (entry.IsUnclaimedPlaceholder)
+        {
+            SelectedWidgetAppearanceHost.Content = null;
+            FileBoxCollectPanel.Visibility = Visibility.Collapsed;
+            FileBoxDesktopHintPanel.Visibility = Visibility.Collapsed;
+            BuiltInComponentHeaderBar.Visibility = Visibility.Collapsed;
+            BuiltInComponentEditorPanel.Visibility = Visibility.Collapsed;
+            SelectedWidgetHeaderBar.Visibility = Visibility.Collapsed;
+            SelectedWidgetEditorPanel.Visibility = Visibility.Collapsed;
+            UpdateMoveScreenControls(null);
+            RefreshUnclaimedDesktopSettings();
+            ComponentDetailsScrollViewer.ScrollToTop();
+            return;
+        }
         if (entry.Kind is { } kind)
         {
             SelectedWidgetAppearanceHost.Content = null;
@@ -659,7 +676,8 @@ public partial class SettingsWindow : Window
         SelectedWidgetAppearanceHost.Content = panel;
         UpdateSelectedWidgetHeaderBarState(entry);
         ResetComponentMoreFolds();
-        SelectedWidgetMoreFold.Visibility = fileBox is not null ? Visibility.Visible : Visibility.Collapsed;
+        // 未归类视图的整理与原文件选项都不适用，折叠区里没有内容，不显示空的“更多选项”。
+        SelectedWidgetMoreFold.Visibility = fileBox is { IsUnclaimedDesktop: false } ? Visibility.Visible : Visibility.Collapsed;
         SelectedWidgetOwnLookFold.IsExpanded = UpdateSelectedWidgetOwnLookSummary(entry.Window);
         BuiltInComponentHeaderBar.Visibility = Visibility.Collapsed;
         BuiltInComponentEditorPanel.Visibility = Visibility.Collapsed;
@@ -1617,6 +1635,19 @@ public partial class SettingsWindow : Window
     /// Opens the components page with one kind selected, for deep links from surfaces
     /// that show a card's data without the card itself, like the top bar.
     /// </summary>
+    public void ShowUnclaimedDesktopSettings()
+    {
+        SelectNavigationPage("Components");
+        ShowPage("Components");
+        RefreshComponentList();
+        if (DesktopComponentList.ItemsSource is IEnumerable<DesktopComponentSettingsEntry> entries
+            && entries.FirstOrDefault(entry => entry.IsUnclaimedDesktop) is { } unclaimed)
+        {
+            DesktopComponentList.SelectedItem = unclaimed;
+            ScrollSelectedComponentIntoView(unclaimed);
+        }
+    }
+
     public void ShowComponentSettings(DesktopComponentKind kind)
     {
         var previousSelection = _selectedComponentEntry;
@@ -1715,6 +1746,7 @@ public partial class SettingsWindow : Window
             var list = box.State.ViewMode == FileBoxViewMode.List;
             FileBoxTilesRadio.IsChecked = !list;
             FileBoxListRadio.IsChecked = list;
+            SelectIconSize(FileBoxIconSizeComboBox, box.State.IconSize);
             FileBoxAutoCollapseCheckBox.IsChecked = box.State.AutoCollapse;
             FileBoxHoverExpandCheckBox.IsChecked = box.State.HoverExpand;
             FileBoxHoverExpandCheckBox.IsEnabled = !box.IsEdgeDocked;
@@ -1729,6 +1761,7 @@ public partial class SettingsWindow : Window
                     && Math.Abs(option - delaySeconds) < 0.001d)
                 ?? FileBoxAutoCollapseDelayComboBox.Items.OfType<ComboBoxItem>().FirstOrDefault(item => item.Tag as string == "5");
 
+            FileBoxHideWhenIdleRow.Visibility = box.IsUnclaimedDesktop ? Visibility.Collapsed : Visibility.Visible;
             FileBoxHideWhenIdleCheckBox.IsChecked = box.State.HideWhenIdle;
             FileBoxHideWhenIdleCheckBox.IsEnabled = !box.IsEdgeDocked;
             FileBoxIdleHideDelayRow.Visibility = box.State.HideWhenIdle && !box.IsEdgeDocked
@@ -1983,6 +2016,18 @@ public partial class SettingsWindow : Window
             ComponentSettingsStatusText.Text =
                 $"“{box.State.Title}”自动收起时间已设为 {FileBoxAutoCollapseRules.FormatShortDelay(seconds)}";
         }
+    }
+
+    private void FileBoxIconSize_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingViewMode || _selectedComponentEntry?.Window is not FileBoxWindow box
+            || ReadIconSize(FileBoxIconSizeComboBox) is not { } level)
+        {
+            return;
+        }
+
+        box.SetIconSize(level);
+        ComponentSettingsStatusText.Text = $"已保存“{box.State.Title}”的图标大小";
     }
 
     private void FileBoxViewMode_Changed(object sender, RoutedEventArgs e)
@@ -2840,6 +2885,7 @@ public partial class SettingsWindow : Window
         }
 
         _maintenance.SetFileBoxAutomation(FileBoxAutomationCheckBox.IsChecked == true);
+        RefreshUnclaimedDesktopSettings();
     }
 
     private void FileBoxDeleteOriginalsCheckBox_Changed(object sender, RoutedEventArgs e)
@@ -3482,6 +3528,7 @@ public partial class SettingsWindow : Window
             TaskbarPopupPanel.Visibility = !_taskbarState.FullHide && _taskbarState.Mode == TaskbarMode.SmartHide
                 ? Visibility.Visible
                 : Visibility.Collapsed;
+            UpdateTopBarDesktopIconsHint();
         }
         finally
         {
@@ -3964,6 +4011,8 @@ public partial class SettingsWindow : Window
             TopBarAdvancedBehaviorPanel.IsEnabled = state.IsEnabled;
             TopBarReserveRadio.IsChecked = state.VisibilityMode == TopBarVisibilityMode.ReserveTopEdge;
             TopBarSmartHideRadio.IsChecked = state.VisibilityMode == TopBarVisibilityMode.SmartHide;
+            TopBarHideWhenDesktopIconsVisibleCheckBox.IsChecked = state.HideWhenDesktopIconsVisible;
+            UpdateTopBarDesktopIconsHint();
             TopBarPositionComboBox.SelectedIndex = state.ShowAtBottom ? 1 : 0;
             ApplyTopBarPositionWording(state.ShowAtBottom);
             TopBarHeightSlider.Value = Math.Clamp(
@@ -4001,6 +4050,8 @@ public partial class SettingsWindow : Window
         state.VisibilityMode = TopBarSmartHideRadio.IsChecked == true
             ? TopBarVisibilityMode.SmartHide
             : TopBarVisibilityMode.ReserveTopEdge;
+        state.HideWhenDesktopIconsVisible = TopBarHideWhenDesktopIconsVisibleCheckBox?.IsChecked == true;
+        UpdateTopBarDesktopIconsHint();
         if (ReferenceEquals(sender, TopBarPositionComboBox) && TopBarPositionComboBox.SelectedIndex >= 0)
         {
             state.ShowAtBottom = TopBarPositionComboBox.SelectedIndex == 1;
@@ -4015,6 +4066,20 @@ public partial class SettingsWindow : Window
         LoadTopBarVisualEditor();
         ApplyTopBarChange(state.IsEnabled ? "已应用" : "顶部信息条已关闭");
         RefreshAppearanceOverrides();
+    }
+
+    internal void RefreshTopBarDesktopIconsHint() => UpdateTopBarDesktopIconsHint();
+
+    private void UpdateTopBarDesktopIconsHint()
+    {
+        if (TopBarHideDesktopIconsHintText is null)
+        {
+            return;
+        }
+
+        TopBarHideDesktopIconsHintText.Visibility = _taskbarState.FullHide
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void ApplyTopBarPositionWording(bool atBottom)
@@ -4960,7 +5025,20 @@ public partial class SettingsWindow : Window
         entries.AddRange(windows
             .Where(window => !TryGetDesktopComponentKind(window, out _))
             .Select(CreateWidgetEntry));
+        if (!_widgetProvider().OfType<FileBoxWindow>().Any(box => box.IsUnclaimedDesktop))
+        {
+            entries.Add(new DesktopComponentSettingsEntry(
+                UnclaimedDesktopRules.Title,
+                "未归类文件",
+                _maintenance.ReadUnclaimedDesktopStatus().Short,
+                null,
+                null)
+            {
+                IsUnclaimedPlaceholder = true
+            });
+        }
 
+        var previousWasUnclaimed = _selectedComponentEntry?.IsUnclaimedDesktop == true;
         DesktopComponentList.ItemsSource = entries;
         if (entries.Any(entry => entry.Window is FileBoxWindow))
         {
@@ -4968,6 +5046,10 @@ public partial class SettingsWindow : Window
         }
         var selected = preferredWindow is not null
             ? entries.FirstOrDefault(entry => ReferenceEquals(entry.Window, preferredWindow))
+            : null;
+        // The unclaimed box comes and goes as a window; the selection stays on it.
+        selected ??= previousWasUnclaimed && preferredKind is null
+            ? entries.FirstOrDefault(entry => entry.IsUnclaimedDesktop)
             : null;
         selected ??= preferredKind is { } requestedKind
             ? entries.FirstOrDefault(entry => entry.Kind == requestedKind)
@@ -5294,6 +5376,12 @@ public partial class SettingsWindow : Window
         public string Status { get; } = status;
         public DesktopComponentKind? Kind { get; } = kind;
         public WidgetWindowBase? Window { get; } = window;
+
+        /// <summary>The unclaimed-desktop box has no window while off, empty or temporarily hidden.</summary>
+        public bool IsUnclaimedPlaceholder { get; init; }
+
+        public bool IsUnclaimedDesktop =>
+            IsUnclaimedPlaceholder || Window is FileBoxWindow { IsUnclaimedDesktop: true };
 
         public event PropertyChangedEventHandler? PropertyChanged;
     }

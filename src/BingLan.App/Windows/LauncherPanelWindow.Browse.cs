@@ -115,6 +115,28 @@ public partial class LauncherPanelWindow
         SearchBox.Focus();
     }
 
+    internal bool IsAtGroups => _queryWasEmpty && _activeTab == LauncherMainTab.Groups;
+
+    /// <summary>
+    /// Switches an already-open panel to "我的分组" without altering
+    /// <see cref="LauncherPreferencesState.LastTab"/>.
+    /// </summary>
+    internal void NavigateToGroups()
+    {
+        if (_closed || _dismissing)
+        {
+            return;
+        }
+        if (!string.IsNullOrEmpty(SearchBox.Text))
+        {
+            SearchBox.Text = string.Empty;
+        }
+        _queryWasEmpty = true;
+        SwitchMainTab(LauncherMainTab.Groups, persist: false);
+        Activate();
+        SearchBox.Focus();
+    }
+
     private void SwitchMainTab(LauncherMainTab tab, bool persist = true)
     {
         if (!_queryWasEmpty)
@@ -359,13 +381,26 @@ public partial class LauncherPanelWindow
         var items = new List<object>();
         var width = Width - PanelContentGrid.Margin.Left - PanelContentGrid.Margin.Right - BrowseNavigation.Width
             - NavigationSurface.Margin.Right - SystemParameters.VerticalScrollBarWidth;
-        var pinnedLimit = Math.Clamp((int)(width / LauncherGridPanel.TileWidth), 1, 8);
-        var pinned = _preferences.FavoriteMode == LauncherFavoriteMode.Off
-            ? new HashSet<PanelRow>()
-            : _rows.Where(row => row.IsFavorite).Take(pinnedLimit).ToHashSet();
+        var pinnedLimit = Math.Clamp((int)(width / IconSizeRules.LauncherTileWidth(_preferences.IconSize)), 1, 8);
+        var common = new List<PanelRow>();
+        if (_preferences.FavoriteMode != LauncherFavoriteMode.Off)
+        {
+            common.AddRange(_rows.Where(row => row.IsFavorite).Take(pinnedLimit));
+            if (_preferences.AutoFrequentApps)
+            {
+                // Free slots go to what the user opens most, so the row is useful before
+                // anything has been starred.
+                var taken = common.ToHashSet();
+                common.AddRange(LauncherFrequentRules.PickAutomatic(
+                    _rows.Where(row => !taken.Contains(row)),
+                    row => _preferences.GetOpenCount(row.Entry.Candidate.Path),
+                    pinnedLimit - common.Count));
+            }
+        }
+        var pinned = common.ToHashSet();
         if (pinned.Count > 0)
         {
-            AddSection(items, "常用", _rows.Where(pinned.Contains));
+            AddSection(items, "常用", common);
         }
 
         if (_preferences.AppsSortByName)
@@ -602,7 +637,7 @@ public partial class LauncherPanelWindow
         {
             _iconLoadQueued = false;
             if (_closed || _dismissing || ResultViewport is not { } viewport) return;
-            var buffer = IsListViewActive() ? LauncherGridPanel.ListRowHeight * 2 : LauncherGridPanel.TileHeight;
+            var buffer = IsListViewActive() ? LauncherGridPanel.ListRowHeight * 2 : IconSizeRules.LauncherTileHeight(_preferences.IconSize);
             var top = viewport.VerticalOffset;
             var bottom = top + viewport.ViewportHeight + buffer;
             var rows = TilePositions().Where(tile => tile.Bounds.Bottom > top && tile.Bounds.Top < bottom)

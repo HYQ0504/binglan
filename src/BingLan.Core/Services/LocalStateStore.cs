@@ -32,6 +32,7 @@ public sealed class LocalStateStore
     private byte[]? _deferredSnapshot;
     private Task<Exception?>? _deferredWriter;
     private byte[]? _lastSavedState;
+    private byte[]? _lastValidBackupState;
     private (byte[] Bytes, string Path)? _stateArchive;
     private bool _loadedFromUnavailableState;
 
@@ -262,6 +263,25 @@ public sealed class LocalStateStore
             }
 
             var bytes = getSnapshot();
+            if (rotateCurrentPrimary
+                && primary.SchemaVersion == AppState.CurrentSchemaVersion
+                && !primary.MigratedDates
+                && primary.Bytes is not null
+                && bytes.AsSpan().SequenceEqual(primary.Bytes))
+            {
+                var existingBackup = ReadStateFile(backupPath, _lastValidBackupState);
+                if (existingBackup.Status == StateFileStatus.Valid
+                    && existingBackup.SchemaVersion <= AppState.CurrentSchemaVersion)
+                {
+                    _lastSavedState = primary.Bytes;
+                    _lastValidBackupState = existingBackup.SchemaVersion == AppState.CurrentSchemaVersion
+                        && !existingBackup.MigratedDates
+                        ? existingBackup.Bytes
+                        : null;
+                    return;
+                }
+            }
+
             Directory.CreateDirectory(DataDirectory);
 
             // 全程只覆盖内容，不写临时文件、不重命名、不删除任何文件。
@@ -284,10 +304,12 @@ public sealed class LocalStateStore
                 else if (migrationBackup.Status == StateFileStatus.Invalid)
                 {
                     WriteBackup("widgets-unreadable", migrationBackup.Bytes!);
+                    _lastValidBackupState = null;
                 }
                 else if (migrationBackup.SchemaVersion > AppState.CurrentSchemaVersion)
                 {
                     ArchiveState(NewerSchemaBackup, migrationBackup.Bytes!);
+                    _lastValidBackupState = null;
                 }
                 OverwriteBytes(StatePath, bytes);
             }

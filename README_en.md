@@ -1,24 +1,20 @@
 <div align="center">
 
-<p align="center">
-  <img src="docs/images/brand-header.png" width="880" alt="BingLan Desktop: desktop info cards, to-dos with weekly calendar, file groups, and dock for Windows 11">
-</p>
+<img src="docs/images/icon.png" width="76" height="76" alt="BingLan Desktop Icon">
 
 # BingLan Desktop
 
-[Website](https://binglan.win) · [简体中文](README.md) · [Download](https://binglan.win) · [Get started](#get-started) · [User guide (Chinese)](docs/USER-GUIDE.md) · [Development (Chinese)](docs/DEVELOPMENT.md) · [License](#license)
+**Manage desktop info cards, to-dos, file groups, a dock, and the taskbar on Windows 11 from one lightweight app.**
 
-**Manage desktop info cards, to-dos, file groups, a dock, and the taskbar on Windows 11 from one app.**
+[Website & Demo](https://binglan.win) · [Download v0.9.11](https://github.com/keros68/binglan/releases/tag/v0.9.11) · [User Guide (ZH)](docs/USER-GUIDE.md) · [Development (ZH)](docs/DEVELOPMENT.md) · [简体中文](README.md)
 
 </div>
 
-BingLan Desktop (冰蓝桌面) is a Windows 11 desktop companion built with .NET 10 and WPF. It replaces separate tools for desktop info widgets, file organizing, a dock, and taskbar styling. The desktop modules share a main process, one tray icon, and one settings window.
-
 <p align="center">
-  <img src="docs/images/desktop.jpg" alt="BingLan desktop: quick launch, folded file groups, centred clock, performance and weather, to-dos, greeting, and the dock">
+  <img src="docs/images/desktop.jpg" alt="BingLan Desktop: top bar, folded file groups and to-dos, centered clock and weather, live audio spectrum, quick launch, and glass dock">
 </p>
 
-## Features
+BingLan Desktop (冰蓝桌面) is built with .NET 10 and WPF to replace separate tools for desktop widgets, file organizing, a dock, and taskbar styling in a single process and settings window. Core features require no administrator rights and restore the native taskbar and desktop icons on exit. Live demo and mirror downloads are available at **[binglan.win](https://binglan.win)**.
 
 - **System tray**: On Windows 11, clicking the top-bar tray button opens Explorer's native overflow popup relocated right beside the button (with DWM shadow compensation, bottom-bar flip, multi-monitor clamping), preserving native icon rendering and right-click menus; clicking again dismisses it. While the native taskbar is fully hidden, clicking opens BingLan's tray panel directly, which lists both the icons pinned to the taskbar and the overflow icons; the first time it opens it fills in the overflow icons by itself without showing the native taskbar. When no overflow chevron is available or native invocation fails, x64 falls back to BingLan's tray panel automatically. Right-clicking the tray button opens BingLan's tray panel or Windows taskbar settings; while the native taskbar is fully hidden it instead offers the native Windows tray (the taskbar is revealed temporarily while the overflow is open), Windows taskbar settings, and temporary native taskbar reveal. Multi-instance unread alerts such as dual WeChat continue to focus directly or highlight in BingLan's tray panel.
 - **Audio spectrum**: Enable the spectrum in Desktop Cards. By default, a thin horizontal line rests on the desktop when playback is silent. During playback, bars rise from the line, with bass in the center and higher notes toward the edges. You can also choose mirrored bars or a continuous curve that fades out during silence. Both bar styles support live width adjustment from 25% to 80%, with a default of 40%. Audio is processed locally.
@@ -37,18 +33,17 @@ BingLan Desktop (冰蓝桌面) is a Windows 11 desktop companion built with .NET
 - **Settings**: five pages (Desktop scheme, Appearance, Desktop components, Top & bottom bars, General) with search (Ctrl+F).
 
 <p align="center">
-  <img src="docs/images/materials.png" width="860" alt="Three built-in card materials in BingLan Desktop: light glass, dark glass, and recommended clear look">
+  <img src="docs/images/settings.png" width="760" alt="BingLan Desktop Settings (0.9.4): desktop scheme page, quick task actions, and sidebar navigation">
 </p>
-
-See the [user guide (Chinese)](docs/USER-GUIDE.md) for details.
 
 <p align="center">
-  <img src="docs/images/settings.png" width="760" alt="BingLan settings: desktop scheme page, five-page navigation and settings search">
+  <img src="docs/images/materials.png" width="840" alt="Built-in card materials in BingLan Desktop: light glass, dark glass, and recommended clear look">
 </p>
 
-The interface is in Simplified Chinese.
+## Download & quick start
 
-## Get started
+- **Website**: **[binglan.win](https://binglan.win)** (direct mirror downloads for installer and portable builds).
+- **GitHub Releases**: [v0.9.11](https://github.com/keros68/binglan/releases/tag/v0.9.11) · [Installer](https://github.com/keros68/binglan/releases/download/v0.9.11/BingLan-Setup-0.9.11.exe) · [Portable](https://github.com/keros68/binglan/releases/download/v0.9.11/BingLan-0.9.11-portable.zip) · `SHA256SUMS.txt`
 
 Stable version: [v0.9.3](https://github.com/keros68/binglan/releases/tag/v0.9.3) · [Website](https://binglan.win) · [Installer](https://github.com/keros68/binglan/releases/download/v0.9.3/BingLan-Setup-0.9.3.exe) · [Portable](https://github.com/keros68/binglan/releases/download/v0.9.3/BingLan-0.9.3-portable.zip).
 
@@ -58,18 +53,16 @@ Stable version: [v0.9.3](https://github.com/keros68/binglan/releases/tag/v0.9.3)
 4. On first launch, pick a layout and your common apps. Settings open from the tray icon or any card's right-click menu.
 5. Uninstall (installer version): click “卸载…” at the bottom of Settings → 通用设置, or search the Start menu for “卸载冰蓝桌面”. Portable: exit the app and delete its folder.
 
-Requires Windows 11 x64. Windows 10 version 2004 or later also works. The taskbar styles (transparent, blur, auto-hide) are implemented for it but not yet verified on a real Windows 10 machine, and the settings window has no Mica material. See the [user guide (Chinese)](docs/USER-GUIDE.md) for details.
+## Privacy & boundaries
 
-## Privacy
-
-- No telemetry. To-dos, notes, file paths, app lists, and window titles stay on this computer under `%LOCALAPPDATA%\BingLanWidgets`.
-- Choose a weather city by submitting a search. If the bundled offline list has no match, BingLan sends the search term to Open-Meteo and tries OpenStreetMap Nominatim if the first search fails or finds nothing. Open-Meteo forecasts use only the coordinates of the selected city. BingLan does not use your IP address or device location to determine where you are. [City data sources and licenses](docs/CITY-DATA.md#在线搜索数据)
-- Once a day the app checks the release mirror (`dl.binglan.win`, falling back to GitHub Releases) for the latest version number without sending personal data (can be turned off under Settings → 通用设置). A new version is only announced; you decide whether to download and install it.
-- Adding, sorting, or removing items in a file group changes only the mapping. Original files are never moved, renamed, or deleted.
+- **Local only**: no telemetry; to-dos, notes, file paths, app lists, and window titles stay in `%LOCALAPPDATA%\BingLanWidgets`.
+- **Manual weather city**: no IP or device geolocation ([city data sources & licenses](docs/CITY-DATA.md#在线搜索数据)).
+- **Non-destructive file groups**: adding, sorting, or removing items changes mappings only; deleting originals is opt-in and always asks first.
+- **Optional update checks**: checks once daily via `dl.binglan.win` (falling back to GitHub) without sending personal data; toggleable in General settings.
 
 ## Build from source
 
-Requires the .NET 10 SDK and PowerShell 7. Building the installer also needs Inno Setup 6 and the Visual Studio 2022 C++ build tools.
+Requires the .NET 10 SDK and PowerShell 7; packaging also needs Inno Setup 6 and the Visual Studio 2022 C++ build tools.
 
 ```powershell
 dotnet build .\BingLan.slnx -c Release
@@ -77,8 +70,8 @@ dotnet run --project .\tests\BingLan.SmokeTests\BingLan.SmokeTests.csproj -c Rel
 pwsh -NoProfile -File .\installer\build.ps1 -Version 0.9.3
 ```
 
-Full test commands, the technical design, and the current implementation are in the [development notes (Chinese)](docs/DEVELOPMENT.md); installer details are in [docs/INSTALLER.md](docs/INSTALLER.md).
+See [Development notes (Chinese)](docs/DEVELOPMENT.md) and [Installer guide (Chinese)](docs/INSTALLER.md) for details.
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE), Copyright © 2026 keros68. Free for personal learning, research, and other noncommercial use; commercial use requires a separate licence. Bundled fonts and other third-party content are listed in [NOTICE](NOTICE.md).
+[PolyForm Noncommercial 1.0.0](LICENSE), Copyright © 2026 keros68. Free for personal learning, research, and other noncommercial use; commercial use requires a separate licence. Third-party fonts and notices are listed in [NOTICE](NOTICE.md).

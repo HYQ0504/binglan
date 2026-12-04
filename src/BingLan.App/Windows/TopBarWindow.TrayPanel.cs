@@ -390,7 +390,7 @@ public partial class TopBarWindow
                 if (ReferenceEquals(_trayPanel, panel) && !panel.IsActive
                     && !pressingAnchor && !(anchor.IsPressed && IsCursorOverTrayPanelAnchor(anchor)))
                 {
-                    if (!panel.IsRequestingContextMenu && !panel.IsLoadingHiddenIcons) CloseTrayPanel();
+                    if (!panel.IsContextMenuOpen && !panel.IsLoadingHiddenIcons) CloseTrayPanel();
                 }
             });
         };
@@ -451,6 +451,7 @@ public partial class TopBarWindow
     private void CheckTrayPanelDismissal()
     {
         if (_trayPanel is not { IsVisible: true, IsLoadingHiddenIcons: false } panel) return;
+        if (panel.IsContextMenuOpen) return;
         // The bar and some other desktop surfaces process clicks without taking focus.
         var leftPressed = TopBarNativeMethods.IsMouseButtonDown(TopBarNativeMethods.LeftMouseButton);
         var rightPressed = TopBarNativeMethods.IsMouseButtonDown(TopBarNativeMethods.RightMouseButton);

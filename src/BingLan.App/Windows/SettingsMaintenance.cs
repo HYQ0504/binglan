@@ -91,6 +91,7 @@ public sealed class SettingsMaintenance
 {
     public Action<bool>? SetTaskbarFullHide { get; init; }
     public Func<(bool CanChange, string Status)>? TaskbarFullHideStatus { get; init; }
+    public Func<bool>? ForceRefreshPeripheralBattery { get; init; }
     public bool CanChangeStartup { get; init; }
     public Func<bool> IsStartupEnabled { get; init; } = () => false;
     public Action<bool> SetStartupEnabled { get; init; } = _ => { };
@@ -151,6 +152,14 @@ public sealed class SettingsMaintenance
     public Action<bool> SetLauncherShowRecentFiles { get; init; } = _ => { };
     public Func<bool> IsLauncherUseEverything { get; init; } = () => false;
     public Action<bool> SetLauncherUseEverything { get; init; } = _ => { };
+    public Func<BingLan.Core.Models.LauncherDefaultTab> GetLauncherDefaultTab { get; init; } =
+        () => BingLan.Core.Models.LauncherDefaultTab.Last;
+    public Action<BingLan.Core.Models.LauncherDefaultTab> SetLauncherDefaultTab { get; init; } = _ => { };
+    public Func<BingLan.Core.Models.IconSizeLevel> GetLauncherIconSize { get; init; } =
+        () => BingLan.Core.Models.IconSizeLevel.Standard;
+    public Action<BingLan.Core.Models.IconSizeLevel> SetLauncherIconSize { get; init; } = _ => { };
+    public Func<bool> IsLauncherAutoFrequentApps { get; init; } = () => true;
+    public Action<bool> SetLauncherAutoFrequentApps { get; init; } = _ => { };
     public Func<BingLan.Core.Models.LauncherFavoriteMode> GetLauncherFavoriteMode { get; init; } =
         () => BingLan.Core.Models.LauncherFavoriteMode.FollowDock;
     public Action<BingLan.Core.Models.LauncherFavoriteMode> SetLauncherFavoriteMode { get; init; } = _ => { };
@@ -177,6 +186,7 @@ public sealed class SettingsMaintenance
     public Func<bool> IsCleanDesktopEnabled { get; init; } = () => false;
 
     public Func<(bool Enabled, bool Frameless, bool TemporarilyHidden)> ReadUnclaimedDesktopSettings { get; init; } = () => (true, true, false);
+    public Func<(string Short, string Detail)> ReadUnclaimedDesktopStatus { get; init; } = () => ("显示中", string.Empty);
 
     public Action<bool> SetUnclaimedDesktopEnabled { get; init; } = _ => { };
 

@@ -253,6 +253,21 @@ public static class FileMappingService
             unclaimed.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<string>)pair.Value));
     }
 
+    /// <summary>
+    /// What one box's own "自动整理" may apply from a desktop distribution: the paths routed
+    /// to <paramref name="boxIds"/>, and how many other items belong to other boxes or to
+    /// no box at all and so stay where they are.
+    /// </summary>
+    public static (IReadOnlyDictionary<Guid, IReadOnlyList<string>> Mine, int Elsewhere) SliceForBoxes(
+        DesktopDistribution distribution, IReadOnlySet<Guid> boxIds)
+    {
+        var mine = distribution.ByBox.Where(pair => boxIds.Contains(pair.Key))
+            .ToDictionary(pair => pair.Key, pair => pair.Value);
+        var elsewhere = distribution.ByBox.Where(pair => !boxIds.Contains(pair.Key)).Sum(pair => pair.Value.Count)
+            + distribution.Unclaimed.Sum(pair => pair.Value.Count);
+        return (mine, elsewhere);
+    }
+
     /// <summary>Reads the current file type of desktop notification paths before routing.</summary>
     public static PreparedDesktopEntries PrepareAutomaticDesktopEntries(IEnumerable<string> paths)
     {
@@ -448,6 +463,19 @@ public static class FileMappingService
         }
         return gone;
     }
+
+    /// <summary>
+    /// Paths a box refuses to auto-collect because the user took that file out of it. The
+    /// refusal is about one file: once it is gone, a new file with the same name (a fresh
+    /// "新建 Microsoft Excel 工作表.xlsx") is another file and must be collected again.
+    /// </summary>
+    public static IReadOnlySet<string> CollectGoneAutoCollectionExclusions(IEnumerable<string> excludedPaths) =>
+        excludedPaths.Where(path => IsGone(path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    public static int RemoveAutoCollectionExclusions(IEnumerable<FileBoxState> boxes, IReadOnlySet<string> paths) =>
+        paths.Count == 0
+            ? 0
+            : boxes.Sum(box => box.AutoCollectExcludedPaths.RemoveAll(paths.Contains));
 
     /// <summary>Extensions of in-progress downloads and temp files; not collected yet.</summary>
     private static readonly HashSet<string> PartialDownloadExtensions = new(

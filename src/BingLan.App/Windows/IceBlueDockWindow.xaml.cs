@@ -14,6 +14,7 @@ using BingLan.App.Interop;
 using BingLan.App.Services;
 using BingLan.Core.Dock;
 using BingLan.Core.Models;
+using BingLan.Core.Services;
 using Button = System.Windows.Controls.Button;
 using DataObject = System.Windows.DataObject;
 using DragDropEffects = System.Windows.DragDropEffects;
@@ -71,6 +72,7 @@ public partial class IceBlueDockWindow : Window
     private (bool Start, bool Launcher, bool Desktop, bool TaskView, bool QuickSettings) _renderedCommandButtons;
     private nint _handle;
     private bool _closing;
+    private CancellationTokenSource? _quickLinkWatchCts;
     internal bool IsClosingOrClosed => _closing;
     private bool _isChangingVisibilityByApp;
     private bool _refreshRunning;
@@ -79,6 +81,8 @@ public partial class IceBlueDockWindow : Window
     private bool _menuOpen;
     private bool _hintOpen;
     private bool _revealPending;
+    private int _revealPendingGeneration;
+    private string? _revealPendingItemKey;
     private string? _revealPendingKey;
     private bool _suppressedBySystemMenu;
     private bool _hiddenBySmartHide;
@@ -378,7 +382,9 @@ public partial class IceBlueDockWindow : Window
     internal Func<ScreenSurfacePreferences?>? GetOrCreateScreenPreferences { get; init; }
 
     internal event Action? SettingsRequested;
+    internal event Action? AppSettingsRequested;
     internal event Action? LauncherRequested;
+    internal bool IsInteractiveQa { get; init; }
     internal bool LauncherEnabled { get; set; } = true;
 
     internal Func<IReadOnlyList<(Guid Id, string Title)>>? ReadFileBoxes { get; init; }
@@ -884,6 +890,7 @@ public partial class IceBlueDockWindow : Window
     private void OnClosing(object? sender, CancelEventArgs e)
     {
         _closing = true;
+        CancelQuickLinkWatch();
         InvalidatePendingInvocations();
         if (_openMenu is { } menu)
         {
@@ -1322,6 +1329,8 @@ public partial class IceBlueDockWindow : Window
 
     private async Task OpenQuickLinkMenuAsync()
     {
+        CancelQuickLinkWatch();
+        var beforePopups = ShellSurfaceNativeMethods.SnapshotVisibleExplorerTaskbarPopups();
         switch (await ShellSurfaceService.OpenQuickLinkMenuAsync())
         {
             case ShellSurfaceResult.ElevatedForeground:
@@ -1330,6 +1339,116 @@ public partial class IceBlueDockWindow : Window
             case ShellSurfaceResult.Failed:
                 CommandFailed?.Invoke("无法打开 Windows 系统快捷菜单，请稍后重试。");
                 break;
+            case ShellSurfaceResult.Opened:
+                await WatchQuickLinkPopupAsync(beforePopups);
+                break;
+        }
+    }
+
+    private void CancelQuickLinkWatch()
+    {
+        var previous = Interlocked.Exchange(ref _quickLinkWatchCts, null);
+        if (previous is null)
+        {
+            return;
+        }
+
+        try
+        {
+            previous.Cancel();
+        }
+        finally
+        {
+            previous.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// The Win+X flyout is an Explorer XAML popup that does not always take the foreground
+    /// or enter the topmost band, so the topmost dock can paint over its lower edge. Capture
+    /// the specific opened popup and keep only that handle above the dock until it closes.
+    /// </summary>
+    private async Task WatchQuickLinkPopupAsync(IReadOnlySet<nint> beforePopups)
+    {
+        var cts = new CancellationTokenSource();
+        var previous = Interlocked.Exchange(ref _quickLinkWatchCts, cts);
+        if (previous is not null)
+        {
+            try { previous.Cancel(); } finally { previous.Dispose(); }
+        }
+
+        var token = cts.Token;
+        nint trackedPopup = 0;
+        uint trackedThreadId = 0;
+        uint trackedProcessId = 0;
+        string? trackedClassName = null;
+        var promotedFromNonTopmost = false;
+        try
+        {
+            for (var waitAttempt = 0; waitAttempt < 12 && !_closing && !token.IsCancellationRequested; waitAttempt++)
+            {
+                await Task.Delay(120, token);
+                if (_closing || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                if (ShellSurfaceNativeMethods.TryGetVisibleExplorerTaskbarPopup(out var found, beforePopups))
+                {
+                    trackedPopup = found;
+                    break;
+                }
+            }
+
+            if (trackedPopup == 0)
+            {
+                return;
+            }
+
+            if (!ShellSurfaceNativeMethods.TryCapturePopupIdentity(
+                    trackedPopup,
+                    out trackedThreadId,
+                    out trackedProcessId,
+                    out var capturedClassName))
+            {
+                trackedPopup = 0;
+                return;
+            }
+            trackedClassName = capturedClassName;
+
+            promotedFromNonTopmost = !ShellSurfaceNativeMethods.IsTopmost(trackedPopup);
+            while (!_closing && !token.IsCancellationRequested)
+            {
+                if (!ShellSurfaceNativeMethods.IsSameVisibleExplorerTaskbarPopup(
+                        trackedPopup,
+                        trackedThreadId,
+                        trackedProcessId,
+                        trackedClassName))
+                {
+                    break;
+                }
+
+                ShellSurfaceNativeMethods.RaiseAboveTopmost(trackedPopup);
+                await Task.Delay(150, token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            if (promotedFromNonTopmost && trackedPopup != 0 && trackedClassName is not null)
+            {
+                ShellSurfaceNativeMethods.RestoreNoTopmost(
+                    trackedPopup,
+                    trackedThreadId,
+                    trackedProcessId,
+                    trackedClassName);
+            }
+            if (Interlocked.CompareExchange(ref _quickLinkWatchCts, null, cts) == cts)
+            {
+                cts.Dispose();
+            }
         }
     }
 
@@ -1928,10 +2047,12 @@ public partial class IceBlueDockWindow : Window
         var launchTarget = item.LaunchTarget;
         // A rapid second click on the same tray-resident app while its wake/confirm loop is still
         // in flight must not cancel the in-flight BeginInvocation() and swallow both clicks.
-        if (_revealPending
-            && item.Group is null
-            && !string.IsNullOrWhiteSpace(_revealPendingKey)
-            && string.Equals(_revealPendingKey, launchTarget?.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+        if (TrayAppRevealRules.ShouldIgnoreRapidRepeatClick(
+                _revealPending,
+                _revealPendingItemKey,
+                _revealPendingKey,
+                item.Key,
+                launchTarget?.ExecutablePath))
         {
             return;
         }
@@ -2006,7 +2127,7 @@ public partial class IceBlueDockWindow : Window
             var targetPin = launchTarget ?? CreateTransientRevealPin(item, latest.ExecutablePath, displayName);
             if (targetPin is not null)
             {
-                await RevealOrLaunchWithAttentionAsync(targetPin, latest, latestInstancePids, anchor, generation, cancellationToken);
+                await RevealOrLaunchWithAttentionAsync(item.Key, targetPin, latest, latestInstancePids, anchor, generation, cancellationToken);
             }
             else
             {
@@ -2085,20 +2206,29 @@ public partial class IceBlueDockWindow : Window
             return;
         }
 
-        // A second click while a tray app is being raised would send its toggle
-        // hotkey again and hide the window that is just coming back.
-        if (_revealPending)
+        if (IsCurrentAppLaunchTarget(launchTarget))
+        {
+            OpenAppSettingsFromDock();
+            return;
+        }
+
+        // A second click while the same invocation is still raising a tray app is ignored;
+        // a newer generation supersedes any previous cancelled wake cleanly.
+        if (_revealPending && _revealPendingGeneration == generation)
         {
             return;
         }
 
         _revealPending = true;
+        _revealPendingGeneration = generation;
+        _revealPendingItemKey = item.Key;
         _revealPendingKey = launchTarget.ExecutablePath;
         try
         {
             var revealResult = await WindowCommandService.RevealOrLaunchAsync(
                 launchTarget,
-                launchCooldown: _launchCooldown);
+                launchCooldown: _launchCooldown,
+                cancellationToken: cancellationToken);
             if (!IsInvocationCurrent(generation))
             {
                 return;
@@ -2131,8 +2261,12 @@ public partial class IceBlueDockWindow : Window
         }
         finally
         {
-            _revealPending = false;
-            _revealPendingKey = null;
+            if (_revealPendingGeneration == generation)
+            {
+                _revealPending = false;
+                _revealPendingItemKey = null;
+                _revealPendingKey = null;
+            }
         }
     }
 
@@ -2233,7 +2367,8 @@ public partial class IceBlueDockWindow : Window
         }
         if (item.Pinned is { } pinned)
         {
-            return groups.FirstOrDefault(group => DockPinRules.Matches(pinned, group));
+            return groups.FirstOrDefault(group => DockPinRules.Matches(pinned, group))
+                ?? groups.FirstOrDefault(group => DockPinRules.MatchesLauncherStub(pinned, group));
         }
         return null;
     }
@@ -2249,6 +2384,7 @@ public partial class IceBlueDockWindow : Window
     }
 
     private async Task RevealOrLaunchWithAttentionAsync(
+        string itemKey,
         DockPinnedApp targetPin,
         AttentionEntry latest,
         IReadOnlySet<uint> instanceProcessIds,
@@ -2256,19 +2392,22 @@ public partial class IceBlueDockWindow : Window
         int generation,
         CancellationToken cancellationToken)
     {
-        if (_revealPending)
+        if (_revealPending && _revealPendingGeneration == generation)
         {
             return;
         }
 
         _revealPending = true;
+        _revealPendingGeneration = generation;
+        _revealPendingItemKey = itemKey;
         _revealPendingKey = targetPin.ExecutablePath;
         try
         {
             var result = await WindowCommandService.RevealOrLaunchAsync(
                 targetPin,
                 preferredProcessId: latest.ProcessId != 0 ? latest.ProcessId : null,
-                launchCooldown: _launchCooldown);
+                launchCooldown: _launchCooldown,
+                cancellationToken: cancellationToken);
             if (result.NoLiveWindows && _attention.Discard(latest))
             {
                 RefreshAttentionBadges();
@@ -2314,8 +2453,12 @@ public partial class IceBlueDockWindow : Window
         }
         finally
         {
-            _revealPending = false;
-            _revealPendingKey = null;
+            if (_revealPendingGeneration == generation)
+            {
+                _revealPending = false;
+                _revealPendingItemKey = null;
+                _revealPendingKey = null;
+            }
         }
     }
 
@@ -2405,9 +2548,33 @@ public partial class IceBlueDockWindow : Window
     private async void LaunchNewInstance(DockItem item, string name)
     {
         var pin = item.Pinned ?? DockAppResolver.CreatePin(item, name);
+        if (IsCurrentAppLaunchTarget(pin))
+        {
+            OpenAppSettingsFromDock();
+            return;
+        }
         Report(pin is not null
             ? await WindowCommandService.LaunchAsync(pin)
             : new WindowCommandResult(false, $"{name} 不支持从 Dock 启动新实例"));
+    }
+
+    private bool IsCurrentAppLaunchTarget(DockPinnedApp? target) =>
+        SingleInstanceActivationRules.IsCurrentExecutableLaunchTarget(
+            target,
+            Environment.ProcessPath,
+            IsInteractiveQa,
+            App.CurrentHasPreviewMarker);
+
+    private void OpenAppSettingsFromDock()
+    {
+        if (AppSettingsRequested is not null)
+        {
+            AppSettingsRequested.Invoke();
+        }
+        else
+        {
+            SettingsRequested?.Invoke();
+        }
     }
 
     private ScaleTransform AddHoverZoom(Button button, UIElement icon)
@@ -3872,9 +4039,9 @@ public partial class IceBlueDockWindow : Window
         var preferred = _state.AutoIconSize
             ? DockLayoutMetrics.FitIconSize(cellCount, dividersDip, availableDip, _state.IconSize)
             : _state.IconSize;
-        // Even at the minimum icon size not everything fits: keep the overflow button and
+        // Even at the effective icon size not everything fits: keep the overflow button and
         // scroll along the dock axis instead of hiding apps for good.
-        _dockOverflowing = DockLayoutMetrics.ContentLengthForItems(cellCount, DockLayoutMetrics.MinIconDip) + dividersDip
+        _dockOverflowing = DockLayoutMetrics.ContentLengthForItems(cellCount, preferred) + dividersDip
             > availableDip;
         if (_effectiveIconSize != preferred)
         {
@@ -4051,6 +4218,7 @@ public partial class IceBlueDockWindow : Window
                 edge);
             if (reservedYield)
             {
+                _windowPreview.Close();
                 StopMagnification(animateReturn: false);
             }
             _appBar.SetFullScreenDetected(reservedYield);
@@ -4171,6 +4339,7 @@ public partial class IceBlueDockWindow : Window
         if (active)
         {
             CloseActionHint();
+            _windowPreview.Close();
             _yieldReleaseTimer.Stop();
             if (_suppressedBySystemMenu)
             {
@@ -4301,6 +4470,7 @@ public partial class IceBlueDockWindow : Window
             "Dock.Hide",
             $"begin morph={MorphEnabled} trueFullScreen={_trueFullScreenForeground} handleAllowed={_handleAllowed}");
         CloseActionHint();
+        _windowPreview.Close();
         StopMagnification(animateReturn: false);
         if (!MorphEnabled
             || _trueFullScreenForeground

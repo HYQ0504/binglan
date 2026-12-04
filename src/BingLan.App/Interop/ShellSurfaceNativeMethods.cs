@@ -611,6 +611,145 @@ internal static class ShellSurfaceNativeMethods
     internal static bool IsExplorerTaskbarPopup(nint window, string className) =>
         IsTaskbarPopupClass(className) && BingLan.Core.Dock.ShellSurfaceWindows.IsExplorer(ProcessNameOf(window));
 
+    /// <summary>Captures currently visible Explorer taskbar popups so a newly opened flyout can be distinguished.</summary>
+    internal static HashSet<nint> SnapshotVisibleExplorerTaskbarPopups()
+    {
+        var popups = new HashSet<nint>();
+        DockNativeMethods.EnumWindows((window, _) =>
+        {
+            if (IsVisibleExplorerTaskbarPopup(window))
+            {
+                popups.Add(window);
+            }
+            return true;
+        }, 0);
+        return popups;
+    }
+
+    /// <summary>
+    /// Finds a newly opened visible Explorer taskbar popup (such as the Win+X quick-link menu)
+    /// that was not present in <paramref name="excluded"/>.
+    /// </summary>
+    internal static bool TryGetVisibleExplorerTaskbarPopup(out nint popup, IReadOnlySet<nint>? excluded = null)
+    {
+        nint found = 0;
+        DockNativeMethods.EnumWindows((window, _) =>
+        {
+            if (!IsVisibleExplorerTaskbarPopup(window))
+            {
+                return true;
+            }
+
+            if (excluded is not null && excluded.Contains(window))
+            {
+                return true;
+            }
+
+            found = window;
+            return false;
+        }, 0);
+        popup = found;
+        return popup != 0;
+    }
+
+    internal static bool IsTopmost(nint window) =>
+        window != 0
+        && DockNativeMethods.IsWindow(window)
+        && (NativeMethods.GetExStyleOf(window) & NativeMethods.WsExTopmost) != 0;
+
+    internal static bool RestoreNoTopmost(
+        nint window,
+        uint expectedThreadId = 0,
+        uint expectedProcessId = 0,
+        string? expectedClassName = null)
+    {
+        if (window == 0 || !DockNativeMethods.IsWindow(window))
+        {
+            return false;
+        }
+
+        if (expectedProcessId != 0)
+        {
+            var threadId = DockNativeMethods.GetWindowThreadProcessId(window, out var processId);
+            if (processId != expectedProcessId || (expectedThreadId != 0 && threadId != expectedThreadId))
+            {
+                return false;
+            }
+        }
+
+        if (!string.IsNullOrEmpty(expectedClassName)
+            && !string.Equals(ClassNameOf(window), expectedClassName, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        const uint flags = NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate;
+        return NativeMethods.SetWindowPos(window, DockNativeMethods.HwndNoTopmost, 0, 0, 0, 0, flags);
+    }
+
+    internal static bool TryCapturePopupIdentity(
+        nint window,
+        out uint threadId,
+        out uint processId,
+        out string className)
+    {
+        threadId = DockNativeMethods.GetWindowThreadProcessId(window, out processId);
+        className = threadId != 0 && processId != 0 ? ClassNameOf(window) : string.Empty;
+        return threadId != 0 && processId != 0 && !string.IsNullOrEmpty(className);
+    }
+
+    internal static bool IsSameVisibleExplorerTaskbarPopup(
+        nint window,
+        uint expectedThreadId,
+        uint expectedProcessId,
+        string expectedClassName)
+    {
+        if (expectedThreadId == 0 || expectedProcessId == 0 || string.IsNullOrEmpty(expectedClassName))
+        {
+            return false;
+        }
+
+        return DockNativeMethods.GetWindowThreadProcessId(window, out var processId) == expectedThreadId
+            && processId == expectedProcessId
+            && string.Equals(ClassNameOf(window), expectedClassName, StringComparison.Ordinal)
+            && IsVisibleExplorerTaskbarPopup(window);
+    }
+
+    internal static bool IsVisibleExplorerTaskbarPopup(nint window)
+    {
+        if (window == 0
+            || !DockNativeMethods.IsWindow(window)
+            || !DockNativeMethods.IsWindowVisible(window)
+            || NativeMethods.IsWindowCloaked(window))
+        {
+            return false;
+        }
+
+        if (!IsExplorerTaskbarPopup(window, ClassNameOf(window)))
+        {
+            return false;
+        }
+
+        return DockNativeMethods.GetWindowRect(window, out var rect)
+            && rect.Right > rect.Left
+            && rect.Bottom > rect.Top;
+    }
+
+    /// <summary>
+    /// Promotes an Explorer popup to the top of the topmost band so a topmost dock does not
+    /// paint over a Win+X flyout while it stays open.
+    /// </summary>
+    internal static bool RaiseAboveTopmost(nint window)
+    {
+        if (window == 0 || !DockNativeMethods.IsWindow(window))
+        {
+            return false;
+        }
+
+        const uint flags = NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate;
+        return NativeMethods.SetWindowPos(window, DockNativeMethods.HwndTopmost, 0, 0, 0, 0, flags);
+    }
+
     private static bool IsTaskbarPopupClass(string className) =>
         BingLan.Core.Dock.ShellSurfaceWindows.IsTaskbarPopup(className);
 

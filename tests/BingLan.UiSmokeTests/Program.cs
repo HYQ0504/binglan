@@ -1064,7 +1064,7 @@ internal static class Program
 
     private static void TestTodoTodayCalendarMapping()
     {
-        var state = new TodoWidgetState();
+        var state = new TodoWidgetState { CarryOverIncomplete = false };
         var yesterdayOpen = TodoService.Add(state, "昨日未完成任务", DateTime.Today.AddDays(-1));
         var yesterdayCompleted = TodoService.Add(state, "昨日完成任务", DateTime.Today.AddDays(-1));
         yesterdayCompleted.IsCompleted = true;
@@ -6306,6 +6306,34 @@ internal static class Program
         finally
         {
             note.Close();
+            Pump();
+        }
+
+        var dockedBox = new FileBoxWindow(new FileBoxState
+        {
+            EdgeDockSide = FileBoxEdgeDockSide.Left
+        })
+        {
+            Left = 0,
+            Top = 260,
+            Width = 22,
+            Height = 112
+        };
+        dockedBox.Show();
+        Pump();
+        try
+        {
+            var boxHandle = new WindowInteropHelper(dockedBox).Handle;
+            GetWindowRect(boxHandle, out var before);
+            dockedBox.ApplyReservedEdges(rect => rect with { Left = rect.Left + 168, Right = rect.Right + 168 });
+            Pump();
+            GetWindowRect(boxHandle, out var after);
+            Assert(after.Left == before.Left && after.Top == before.Top,
+                "贴边隐藏的文件收纳盒不应被预留边规则从屏幕外侧边推离，否则会与贴边触发区脱节");
+        }
+        finally
+        {
+            dockedBox.Close();
             Pump();
         }
     }

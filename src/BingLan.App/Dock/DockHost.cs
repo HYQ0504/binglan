@@ -1,6 +1,7 @@
 using BingLan.App.Windows;
 using BingLan.Core.Dock;
 using BingLan.Core.Models;
+using BingLan.Core.Services;
 
 namespace BingLan.App.Dock;
 
@@ -42,6 +43,8 @@ internal sealed class DockHost : IDisposable
 
     internal event Action? ShowDesktopTriggered;
 
+    internal event Action? AppSettingsRequested;
+
     internal event Action? LauncherRequested;
 
     internal Func<IReadOnlyList<(Guid Id, string Title)>>? ReadFileBoxes { get; set; }
@@ -67,6 +70,8 @@ internal sealed class DockHost : IDisposable
     internal Func<bool>? CanRevealHiddenTaskbar { get; set; }
     internal Func<bool>? IsTemporaryTaskbarRevealActive { get; set; }
     internal Func<nint, Task<bool>>? TryRevealHiddenTaskbarAsync { get; set; }
+    internal bool IsInteractiveQa { get; set; }
+
     internal Func<bool> IsLauncherEnabled { get; set; } = () => true;
     internal Func<IReadOnlyDictionary<string, ScreenSurfacePreferences>?>? ReadScreenPreferences { get; set; }
     internal Func<string, ScreenSurfacePreferences?>? GetOrCreateScreenPreferences { get; set; }
@@ -174,8 +179,17 @@ internal sealed class DockHost : IDisposable
 
     public void Dispose()
     {
-        Close();
-        _elevatedHelper.Dispose();
+        try
+        {
+            Close();
+        }
+        finally
+        {
+            TeardownIsolation.RunStep(
+                "ElevatedHelper",
+                _elevatedHelper.Dispose,
+                static (step, exception) => Services.StartupLog.WriteCrash($"DockHost.Dispose.{step}", exception));
+        }
     }
 
     private void SyncElevatedHelperPolicy()
@@ -228,6 +242,7 @@ internal sealed class DockHost : IDisposable
             IsTemporaryTaskbarRevealActive = IsTemporaryTaskbarRevealActive,
             TryRevealHiddenTaskbarAsync = TryRevealHiddenTaskbarAsync,
             ElevatedHelper = _elevatedHelper,
+            IsInteractiveQa = IsInteractiveQa,
             LauncherEnabled = IsLauncherEnabled()
         };
         if (LauncherRequested is not null)
@@ -236,6 +251,10 @@ internal sealed class DockHost : IDisposable
         }
         window.DockStateChanged += _stateChanged;
         window.SharedItemsChanged += RefreshSharedItems;
+        if (AppSettingsRequested is not null)
+        {
+            window.AppSettingsRequested += AppSettingsRequested;
+        }
         window.SettingsRequested += _openSettings;
         window.CommandFailed += message =>
         {

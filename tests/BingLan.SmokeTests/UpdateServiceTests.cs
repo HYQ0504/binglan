@@ -826,6 +826,45 @@ internal static class UpdateServiceTests
             $"tag API 限流且降级失败时必须保留 RetryAfterUtc={resetUtc}，实际={partialResult.RetryAfterUtc}");
     }
 
+    internal static void TestLeftoverCleanup()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "BingLan-LeftoverTest-" + Guid.NewGuid().ToString("N"));
+        var downloads = Path.Combine(root, "dl");
+        var logs = Path.Combine(root, "logs");
+        Directory.CreateDirectory(downloads);
+        Directory.CreateDirectory(logs);
+        try
+        {
+            var stranger = Path.Combine(downloads, "notes.txt");
+            File.WriteAllText(stranger, "keep");
+            File.WriteAllText(Path.Combine(downloads, "BingLan-Setup-0.9.7.exe"), "old");
+            File.WriteAllText(Path.Combine(downloads, "BingLan-Setup-0.9.8.exe"), "new");
+            var start = DateTime.UtcNow.AddHours(-10);
+            for (var i = 0; i < 5; i++)
+            {
+                var log = Path.Combine(logs, $"update-install-{i}.log");
+                File.WriteAllText(log, "log");
+                File.SetLastWriteTimeUtc(log, start.AddHours(i));
+            }
+            File.WriteAllText(Path.Combine(logs, "startup.log"), "keep");
+
+            var removed = UpdateLeftoverCleaner.Clean(downloads, logs);
+            Check(removed == 6, "清掉 2 个安装包和 4 份较旧的安装日志");
+            Check(!Directory.EnumerateFiles(downloads, "BingLan-Setup-*.exe").Any() && File.Exists(stranger),
+                "安装包全部清理，其他文件不动");
+            Check(Directory.EnumerateFiles(logs, "update-install-*.log").Select(Path.GetFileName).Order()
+                    .SequenceEqual(["update-install-4.log"])
+                && File.Exists(Path.Combine(logs, "startup.log")),
+                "只保留最新 1 份安装日志，其他日志不动");
+            Check(UpdateLeftoverCleaner.Clean(Path.Combine(root, "missing"), Path.Combine(root, "missing2")) == 0,
+                "目录不存在时安静跳过");
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
     internal static void TestVerifiedDownload()
     {
         var directory = Path.Combine(Path.GetTempPath(), $"BingLan-update-{Guid.NewGuid():N}");
@@ -929,6 +968,36 @@ internal static class UpdateServiceTests
         Check(mirrorUpToDate.Status == UpdateCheckStatus.UpToDate && githubCalls == 0,
             "镜像清单版本不高于本机时直接判定最新且零次请求 GitHub");
 
+        var staleMirrorHandler = new StubHandler(request =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsoluteUri == UpdateService.MirrorLatestManifestEndpoint)
+            {
+                return Json(mirrorJson);
+            }
+            if (request.Method == HttpMethod.Head && uri.AbsoluteUri == UpdateService.LatestReleasePageEndpoint)
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = new Uri("https://github.com/keros68/binglan/releases/tag/v0.8.7");
+                return redirect;
+            }
+            if (uri.AbsoluteUri == "https://api.github.com/repos/keros68/binglan/releases/tags/v0.8.7")
+            {
+                return Json(ReleaseJson("v0.8.7", assetName: "BingLan-Setup-0.8.7.exe",
+                    downloadUrl: "https://github.com/keros68/binglan/releases/download/v0.8.7/BingLan-Setup-0.8.7.exe"));
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        var verifiedOrigin = new UpdateService(new Version(0, 8, 6), staleMirrorHandler)
+            .CheckAsync(verifyMirrorUpToDateWithOrigin: true).GetAwaiter().GetResult();
+        Check(verifiedOrigin is { Status: UpdateCheckStatus.Available, Release.Version.Build: 7 },
+            "手动检查更新在 R2 镜像陈旧时应交叉核验 GitHub 并发现新版本");
+
+        var unreachableOrigin = new UpdateService(new Version(0, 8, 6), mirrorHitHandler)
+            .CheckAsync(verifyMirrorUpToDateWithOrigin: true).GetAwaiter().GetResult();
+        Check(unreachableOrigin.Status == UpdateCheckStatus.UpToDate,
+            "手动检查更新交叉核验 GitHub 不可达时应保持镜像 UpToDate 结论不误报错");
+
         // 2. 镜像返回未知 schema_version、超时或服务错误时，无缝回退 GitHub 链路
         var invalidSchemaJson = mirrorJson.Replace("\"schema_version\":1", "\"schema_version\":99");
         var schemaFallbackHandler = new StubHandler(request =>
@@ -1025,6 +1094,52 @@ internal static class UpdateServiceTests
             Check(File.ReadAllBytes(fallbackPath).SequenceEqual(InstallerBytes)
                 && mirrorDownloadCalls == 1 && githubDownloadCalls == 1,
                 "镜像下载 502 时应自动回退 GitHub 下载并通过 SHA-256 校验");
+
+            mirrorDownloadCalls = 0;
+            githubDownloadCalls = 0;
+            var tamperedMirrorService = new UpdateService(new Version(0, 8, 5), new StubHandler(request =>
+            {
+                if (request.RequestUri!.Host.Equals(UpdateService.MirrorHost, StringComparison.OrdinalIgnoreCase))
+                {
+                    mirrorDownloadCalls++;
+                    return Bytes(Encoding.UTF8.GetBytes("installer PAYLOAD"));
+                }
+                if (request.RequestUri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+                {
+                    githubDownloadCalls++;
+                    return Bytes(InstallerBytes);
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }));
+            var tamperedFallbackPath = tamperedMirrorService.DownloadAsync(asset, directory).GetAwaiter().GetResult();
+            Check(File.ReadAllBytes(tamperedFallbackPath).SequenceEqual(InstallerBytes)
+                && mirrorDownloadCalls == 1 && githubDownloadCalls == 1,
+                "镜像下载 SHA-256 校验失败时应自动回退 GitHub 并通过校验");
+
+            mirrorDownloadCalls = 0;
+            githubDownloadCalls = 0;
+            var stallingMirrorDownload = new UpdateService(new Version(0, 8, 5), new AsyncStubHandler(async (request, ct) =>
+            {
+                if (request.RequestUri!.Host.Equals(UpdateService.MirrorHost, StringComparison.OrdinalIgnoreCase))
+                {
+                    mirrorDownloadCalls++;
+                    await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                    return Bytes(InstallerBytes);
+                }
+                if (request.RequestUri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+                {
+                    githubDownloadCalls++;
+                    return Bytes(InstallerBytes);
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }))
+            {
+                PrimaryDownloadIdleTimeout = TimeSpan.FromMilliseconds(150)
+            };
+            var timeoutFallbackPath = stallingMirrorDownload.DownloadAsync(asset, directory).GetAwaiter().GetResult();
+            Check(File.ReadAllBytes(timeoutFallbackPath).SequenceEqual(InstallerBytes)
+                && mirrorDownloadCalls == 1 && githubDownloadCalls == 1,
+                "镜像下载发生连接挂死超时且外部未取消时应自动回退 GitHub 下载成功");
 
             githubDownloadCalls = 0;
             var evilRedirectService = new UpdateService(new Version(0, 8, 5), new StubHandler(request =>

@@ -135,7 +135,11 @@ public partial class FileBoxWindow
     private void InitializeHoverReveal()
     {
         _idleHideTimer.Tick += (_, _) => OnIdleHideTimerTick();
-        IsKeyboardFocusWithinChanged += (_, _) => RefreshHoverRevealState();
+        IsKeyboardFocusWithinChanged += (_, _) =>
+        {
+            RefreshHoverRevealState();
+            NotifyOverlapLayoutChanged();
+        };
         ApplyHoverRevealVisual(animate: false);
     }
 
@@ -152,11 +156,22 @@ public partial class FileBoxWindow
             return;
         }
 
-        // Route the card shadow onto BodySurface rather than the window root so fading BodySurface
-        // to opacity 0 while idle leaves no lingering shadow halo over the #01FFFFFF hit surface.
-        BodySurface.Effect = AccessibilityThemeManager.IsHighContrastEnabled || IsFramelessVisual
-            ? null
-            : CreateCardShadowEffect(shadow);
+        // 卡片窗口的客户区就是卡片本身，投影画在卡片外侧会被窗口裁掉，实际可见的是透过
+        // 半透明底色压在卡片背后的暗色层。把 DropShadowEffect 挂在正文上每帧都要按整卡面积
+        // 重新模糊，会拖慢展开/收起收尾重绘；改用位于 BodySurface 内部的圆角底片还原暗色层，
+        // 既随 BodySurface 同步裁剪与淡入淡出，又省去逐帧模糊开销。
+        BodySurface.Effect = null;
+        if (CardShadowPlateFill is not null)
+        {
+            CardShadowPlateFill.Opacity = AccessibilityThemeManager.IsHighContrastEnabled || IsFramelessVisual
+                ? 0d
+                : shadow switch
+                {
+                    CardShadow.Soft => 0.08d,
+                    CardShadow.Strong => 0.14d,
+                    _ => 0d
+                };
+        }
     }
 
     protected override void OnSelectionChanged(bool isSelected)
