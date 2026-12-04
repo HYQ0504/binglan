@@ -56,6 +56,9 @@
 | 失效映射：改名跟随、预期删除登记、外部消失可撤销 | `FileMappingWatchService.cs`、`FileMappingService.cs` | `28b5242` |
 | 失效映射找回：按大小 + 修改时间留指纹，只列候选，点选才重连 | `MissingFileFinder.cs`（新）、`FileMappingService.cs`、`FileBoxWindow.xaml(.cs)` | `aa3ac34` |
 | 收纳盒 Ctrl+Z 撤销栈 | `FileBoxWindow.Undo.cs`（新）、`FileBoxWindow.Groups.cs` | `65f5b5e` |
+| 右键「压缩为 ZIP」：单个 / 多选都能压，落点按 Explorer 习惯，重名自动加 ` (2)` | `FileBoxWindow.Compress.cs`（新）、`FileBoxWindow.xaml(.cs)` | `a1977d8` |
+| 拖动换位：拖动时后续图标自动让位滑动，松手落位补间动画；磁贴左右各 22% 为「换位带」 | `FileBoxWindow.ReorderMotion.cs`（新）、`FileBoxWindow.xaml.cs` | `a1977d8` |
+| 显示桌面图标时 Windows 任务栏改常显、图标藏起来再还原（含注册表持久化与强杀重启兜底标记） | `WidgetCoordinator.cs`、`TaskbarAdapter.cs` | 见本轮提交 |
 
 ## 五、桌面层与 z-order
 

@@ -1321,6 +1321,50 @@ internal sealed class TaskbarAdapter : IDisposable
         return GetAutoHide() == autoHide;
     }
 
+    /// <summary>
+    /// 连注册表一起改的自动隐藏开关：只发 ABM_SETSTATE 的话，任务栏被重建（换肤、资源管理器
+    /// 重开）后会照着 StuckRects3 里的旧值把自动隐藏又打开，看着像“刚关掉就弹回来”。
+    /// </summary>
+    internal static bool SetAutoHidePersisted(bool autoHide)
+    {
+        var applied = SetAutoHide(autoHide);
+        TryPersistAutoHideSetting(autoHide);
+        return applied;
+    }
+
+    private static bool TryPersistAutoHideSetting(bool autoHide)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3",
+                writable: true);
+            if (key?.GetValue("Settings") is not byte[] settings || settings.Length <= 8)
+            {
+                return false;
+            }
+
+            const byte autoHideFlag = 0x01;
+            var updated = autoHide
+                ? (byte)(settings[8] | autoHideFlag)
+                : (byte)(settings[8] & ~autoHideFlag);
+            if (updated == settings[8])
+            {
+                return true;
+            }
+
+            settings[8] = updated;
+            key.SetValue("Settings", settings, RegistryValueKind.Binary);
+            return true;
+        }
+        catch (Exception exception) when (exception is System.Security.SecurityException
+            or UnauthorizedAccessException or IOException)
+        {
+            Debug.WriteLine($"写入任务栏自动隐藏设置失败：{exception.Message}");
+            return false;
+        }
+    }
+
     internal static bool TrySetAccent(IReadOnlyList<nint> taskbars, int accentState, out string error)
     {
         if (taskbars.Count == 0)

@@ -84,6 +84,10 @@ public sealed partial class WidgetCoordinator : IDisposable
     private readonly DesktopIconsVisibilityWatcher _desktopIconsWatcher;
     private int _desktopIconsSyncVersion;
     private int _desktopIconsConsecutiveUnknowns;
+
+    // 原生桌面图标可见期间，把 Windows 的“自动隐藏任务栏”临时关掉，等图标重新藏起来再还回去。
+    private bool _desktopIconsTaskbarRevealed;
+
     private readonly DesktopBlankHitTester _desktopBlankHitTester = new();
     private DesktopDoubleClickWatcher? _doubleClickWatcher;
     private bool _isHandlingDesktopDoubleClick;
@@ -449,6 +453,7 @@ public sealed partial class WidgetCoordinator : IDisposable
         _settingsWindow?.RefreshCleanDesktopSettings();
 
         await SyncTopBarDesktopIconsSuppressionAsync();
+
         RunShellStep("顶端信息条", _topBar.Apply);
         RunShellStep("Dock ", _dock.Apply);
         RefreshInformationCardVisibility();
@@ -476,6 +481,7 @@ public sealed partial class WidgetCoordinator : IDisposable
             }
         }
         ScheduleSave();
+        RunShellStep("任务栏随桌面图标联动", () => ApplyTaskbarAutoHideForIcons(!_state.CleanDesktopEnabled));
         if (_isHostUnexpectedlyElevated && !_interactiveQa)
         {
             _balloonClicked = () => OpenSettings("General");
@@ -2601,10 +2607,8 @@ public sealed partial class WidgetCoordinator : IDisposable
 
     private void SyncTopBarDesktopIconsWatcher()
     {
-        if (!_isExiting
-            && !_exitRequested
-            && HasEnabledTopBarTarget()
-            && _state.TopBar.HideWhenDesktopIconsVisible)
+        // 图标可见时任务栏要跟着处理，所以这个监听器不再只服务“隐藏顶栏”那一项。
+        if (!_isExiting && !_exitRequested)
         {
             _desktopIconsWatcher.Start();
         }
@@ -2673,8 +2677,7 @@ public sealed partial class WidgetCoordinator : IDisposable
         }
     }
 
-    private void ApplyDesktopIconsSuppressionResult(int version, DesktopIconsVisibility observed)
-    {
+    private void ApplyDesktopIconsSuppressionResult(int version, DesktopIconsVisibility observed)    {
         if (_isExiting || _exitRequested || version != _desktopIconsSyncVersion)
         {
             return;
@@ -2703,6 +2706,133 @@ public sealed partial class WidgetCoordinator : IDisposable
         if (observed == DesktopIconsVisibility.Unknown && shouldSuppress)
         {
             _ = RetryUnknownDesktopIconsVisibilityAsync(version);
+        }
+    }
+
+    /// <summary>
+    /// “显示桌面图标”（清爽桌面关掉、或用临时切换看原生桌面）时，把 Windows 的任务栏自动隐藏
+    /// 临时关掉让任务栏常显；图标重新藏起来后再还回去。任务栏已由冰蓝自己的模式接管时不动。
+    /// </summary>
+    private void ApplyTaskbarAutoHideForIcons(bool iconsVisible)
+    {
+        if (_isExiting || _exitRequested)
+        {
+            return;
+        }
+
+        if (iconsVisible && (_state.Taskbar.FullHide
+                             || _taskbarFullHide.IsActive
+                             || _gameModeActive
+                             || _taskbar.ActiveMode == TaskbarMode.SmartHide))
+        {
+            // 任务栏已经被“智能隐藏/彻底隐藏”接管，这里不插手，免得两边打架。
+            return;
+        }
+
+        var pendingRestore = TaskbarAutoHideMarkerExists();
+        if (iconsVisible == _desktopIconsTaskbarRevealed && !(pendingRestore && !iconsVisible))
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (iconsVisible)
+                {
+                    if (!TaskbarAdapter.IsWindowsAutoHideOn())
+                    {
+                        // 用户本来就是常显，不接管，退出时也不去改它。
+                        return;
+                    }
+
+                    if (TaskbarAdapter.SetAutoHidePersisted(false))
+                    {
+                        _desktopIconsTaskbarRevealed = true;
+                        WriteTaskbarAutoHideMarker();
+                        StartupLog.Write("显示桌面图标：任务栏改为常显");
+                    }
+                }
+                else if (TaskbarAdapter.SetAutoHidePersisted(true))
+                {
+                    _desktopIconsTaskbarRevealed = false;
+                    ClearTaskbarAutoHideMarker();
+                    StartupLog.Write("桌面图标已隐藏：任务栏恢复自动隐藏");
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                Debug.WriteLine($"任务栏自动隐藏联动失败：{exception.Message}");
+                StartupLog.Write($"任务栏联动失败 {exception.GetType().Name} {exception.Message}");
+            }
+        });
+    }
+
+    /// <summary>退出前把自己改过的任务栏自动隐藏还回去，别把用户设置留在“常显”。</summary>
+    private void RestoreDesktopIconsTaskbarAutoHide()
+    {
+        if (!_desktopIconsTaskbarRevealed && !TaskbarAutoHideMarkerExists())
+        {
+            return;
+        }
+
+        _desktopIconsTaskbarRevealed = false;
+        try
+        {
+            TaskbarAdapter.SetAutoHidePersisted(true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Debug.WriteLine($"退出时恢复任务栏自动隐藏失败：{exception.Message}");
+        }
+
+        ClearTaskbarAutoHideMarker();
+    }
+
+    /// <summary>
+    /// 记一笔“现在的常显是冰蓝换来的”。进程被强杀时没法走退出流程，
+    /// 下次启动靠这个标记把用户自己的自动隐藏还回去。
+    /// </summary>
+    private string TaskbarAutoHideMarkerPath =>
+        Path.Combine(_store.DataDirectory, "taskbar-autohide-by-icons.flag");
+
+    private bool TaskbarAutoHideMarkerExists()
+    {
+        try
+        {
+            return File.Exists(TaskbarAutoHideMarkerPath);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    private void WriteTaskbarAutoHideMarker()
+    {
+        try
+        {
+            File.WriteAllText(TaskbarAutoHideMarkerPath, DateTime.Now.ToString("O"));
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Debug.WriteLine($"写任务栏标记失败：{exception.Message}");
+        }
+    }
+
+    private void ClearTaskbarAutoHideMarker()
+    {
+        try
+        {
+            if (File.Exists(TaskbarAutoHideMarkerPath))
+            {
+                File.Delete(TaskbarAutoHideMarkerPath);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Debug.WriteLine($"清任务栏标记失败：{exception.Message}");
         }
     }
 
@@ -2992,6 +3122,7 @@ public sealed partial class WidgetCoordinator : IDisposable
                 }
                 _widgetsHiddenByNativeToggle = hidWidgets;
                 _nativeToggleVersion = _desktopToggleVersion;
+                ApplyTaskbarAutoHideForIcons(true);
                 await SyncTopBarDesktopIconsAsync();
             }
             else
@@ -3003,6 +3134,7 @@ public sealed partial class WidgetCoordinator : IDisposable
                 }
                 _temporaryNativeDesktopActive = false;
                 RestoreWidgetsHiddenByNativeToggle();
+                ApplyTaskbarAutoHideForIcons(false);
                 await SyncTopBarDesktopIconsAsync();
             }
         }
@@ -3259,6 +3391,11 @@ public sealed partial class WidgetCoordinator : IDisposable
                 SyncGlobalHotkeys();
                 ScheduleSave();
                 var iconsRestored = await _cleanDesktop.DisableAsync();
+                if (iconsRestored)
+                {
+                    ApplyTaskbarAutoHideForIcons(true);
+                }
+
                 await SyncTopBarDesktopIconsAsync();
                 return iconsRestored
                     ? "桌面图标已恢复"
@@ -3283,6 +3420,11 @@ public sealed partial class WidgetCoordinator : IDisposable
             // A successful turn-on either recorded visible icons or found them hidden with
             // a known history, so the original state is known again from here on.
             _cleanDesktopRecovered |= problem.Length == 0;
+            if (problem.Length == 0)
+            {
+                ApplyTaskbarAutoHideForIcons(false);
+            }
+
             _ = SyncDesktopDoubleClickWatcher();
             await SyncTopBarDesktopIconsAsync();
             ScheduleSave();
@@ -5280,6 +5422,10 @@ public sealed partial class WidgetCoordinator : IDisposable
             });
             RunTeardownStep("WidgetCoordinator.ExitAsync", "Peek", _peek.Dispose);
             RunTeardownStep("WidgetCoordinator.ExitAsync", "DesktopIconsWatcher", _desktopIconsWatcher.Dispose);
+            RunTeardownStep(
+                "WidgetCoordinator.ExitAsync",
+                "TaskbarAutoHideRestore",
+                RestoreDesktopIconsTaskbarAutoHide);
             RunTeardownStep("WidgetCoordinator.ExitAsync", "DesktopDoubleClick", StopDesktopDoubleClickWatcher);
             RunTeardownStep("WidgetCoordinator.ExitAsync", "Hotkeys", _hotkeys.Dispose);
             RunTeardownStep("WidgetCoordinator.ExitAsync", "MappingWatcher", _mappingWatcher.Dispose);
