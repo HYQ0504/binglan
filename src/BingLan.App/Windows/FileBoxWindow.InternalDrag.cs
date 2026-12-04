@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -59,8 +61,6 @@ public sealed partial class FileBoxWindow
 
     private FileTile? _folderHoverTarget;
 
-    private FrameworkElement? _dragLabel;
-
     private FrameworkElement? _dragSelection;
 
     private bool TryBeginPointerDrag(Button source, FileTile tile, List<FileTile> tiles)
@@ -101,13 +101,8 @@ public sealed partial class FileBoxWindow
 
         // 这里千万不要加 BitmapCache：分层窗口下缓存会在旧位置留一份快照，
         // 画面上就是「图标重合」的双影。帧率实测本来就够，不需要它。
-        // 拖起来时只让图标自己浮着：磁贴上的文字会和底下的图标文字糊在一起（重影感），
-        // 悬停提示也会在拖到一半弹出来，都在拖动期间关掉，松手还原。
-        _dragLabel = FindNamedDescendant(container, "TileName");
-        if (_dragLabel is not null)
-        {
-            _dragLabel.Opacity = 0;
-        }
+        // 拖动时名字要跟着图标一起走；悬停提示会在拖到一半弹出来，先关掉。
+        ToolTipService.SetIsEnabled(source, false);
 
         // 选中/焦点那圈边框会箍着浮起来的图标，拖动期间一起藏掉。
         _dragSelection = FindNamedDescendant(container, "SelectionHighlight");
@@ -182,7 +177,16 @@ public sealed partial class FileBoxWindow
             || screenPoint.X > ActualWidth + PointerDragOutMargin
             || screenPoint.Y > ActualHeight + PointerDragOutMargin)
         {
-            // 拖出盒子：交给系统拖放，跨盒子/拖到资源管理器都走老路。
+            // 盒子里的东西本来就是桌面上的，拖回桌面没有意义；
+            // 落到桌面上直接弹回去，别交给系统拖放（那边会复制/移动出一份副本）。
+            if (IsPointerOverDesktop())
+            {
+                FinishPointerDrag(commit: false);
+                e.Handled = true;
+                return;
+            }
+
+            // 拖出盒子去别处：交给系统拖放，跨盒子/拖到资源管理器/聊天窗口都走老路。
             HandOffToSystemDrag();
             e.Handled = true;
             return;
@@ -438,6 +442,46 @@ public sealed partial class FileBoxWindow
     }
 
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out NativePoint point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(NativePoint point);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hwnd, StringBuilder buffer, int maxCount);
+
+    /// <summary>光标当前是否压在桌面上（桌面图标藏着时是 Progman/WorkerW）。</summary>
+    private static bool IsPointerOverDesktop()
+    {
+        if (!GetCursorPos(out var cursor))
+        {
+            return false;
+        }
+
+        var hwnd = WindowFromPoint(cursor);
+        if (hwnd == IntPtr.Zero)
+        {
+            return true;
+        }
+
+        var buffer = new StringBuilder(64);
+        GetClassName(hwnd, buffer, buffer.Capacity);
+        return buffer.ToString() switch
+        {
+            "Progman" or "WorkerW" or "SHELLDLL_DefView" or "SysListView32" => true,
+            _ => false,
+        };
+    }
+
     private static FrameworkElement? FindNamedDescendant(DependencyObject root, string name)
     {
         if (root is FrameworkElement element && string.Equals(element.Name, name, StringComparison.Ordinal))
@@ -489,12 +533,6 @@ public sealed partial class FileBoxWindow
         }
 
         _dragSurface = null;
-        if (_dragLabel is not null)
-        {
-            _dragLabel.Opacity = 1;
-            _dragLabel = null;
-        }
-
         if (_dragSelection is not null)
         {
             _dragSelection.Visibility = Visibility.Visible;
