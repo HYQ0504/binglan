@@ -22,9 +22,8 @@ public sealed partial class FileBoxWindow
     /// <summary>落点判定在格子中线两侧留的死区，避免指针贴着中线时来回翻。</summary>
     private const double PointerDragHysteresis = 7;
 
-    /// <summary>对准文件夹时：被拖的那个缩到多小、淡到多透，文件夹自己放大到多少。</summary>
-    private const double FolderHoverShrinkScale = 0.7;
-    private const double FolderHoverOpacity = 0.45;
+    /// <summary>对准文件夹时：被拖的图标缩一圈（不淡化，淡了会跟后面的图标糊在一起像重影），文件夹自己放大发光。</summary>
+    private const double FolderHoverShrinkScale = 0.80;
     private const double FolderHoverFolderScale = 1.14;
 
     private sealed class PointerDragState
@@ -59,6 +58,10 @@ public sealed partial class FileBoxWindow
     private Border? _dragSurface;
 
     private FileTile? _folderHoverTarget;
+
+    private FrameworkElement? _dragLabel;
+
+    private FrameworkElement? _dragSelection;
 
     private bool TryBeginPointerDrag(Button source, FileTile tile, List<FileTile> tiles)
     {
@@ -96,9 +99,24 @@ public sealed partial class FileBoxWindow
             Opacity = 0.55,
         };
 
-        // 整体缓存成一张位图：跟手时只是搬位图，图标和文字不会因为每帧落在小数像素上
-        // 重新抗锯齿——那种每秒上百次的重新栅格化看着就是「抖」。
-        container.CacheMode = new BitmapCache();
+        // 这里千万不要加 BitmapCache：分层窗口下缓存会在旧位置留一份快照，
+        // 画面上就是「图标重合」的双影。帧率实测本来就够，不需要它。
+        // 拖起来时只让图标自己浮着：磁贴上的文字会和底下的图标文字糊在一起（重影感），
+        // 悬停提示也会在拖到一半弹出来，都在拖动期间关掉，松手还原。
+        _dragLabel = FindNamedDescendant(container, "TileName");
+        if (_dragLabel is not null)
+        {
+            _dragLabel.Opacity = 0;
+        }
+
+        // 选中/焦点那圈边框会箍着浮起来的图标，拖动期间一起藏掉。
+        _dragSelection = FindNamedDescendant(container, "SelectionHighlight");
+        if (_dragSelection is not null)
+        {
+            _dragSelection.Visibility = Visibility.Collapsed;
+        }
+
+        ToolTipService.SetIsEnabled(source, false);
         Panel.SetZIndex(container, 2000);
 
         var movingIds = tiles.Select(item => item.Mapping.Id).ToHashSet();
@@ -173,7 +191,7 @@ public sealed partial class FileBoxWindow
         var pointer = e.GetPosition(FileList);
         FollowPointer(drag, pointer);
 
-        var under = TileAtPoint(screenPoint);
+        var under = TileAtPoint(screenPoint, drag.Tiles);
         var folder = ResolveDropFolder(under);
         if (folder is not null
             && !drag.Tiles.Any(item => ReferenceEquals(item, folder))
@@ -219,7 +237,6 @@ public sealed partial class FileBoxWindow
         ExitFolderHover(drag);
         _folderHoverTarget = folder;
         SetTileScale(drag.Container, FolderHoverShrinkScale, 140);
-        SetTileOpacity(drag.Container, FolderHoverOpacity, 140);
         if (TileContainer(folder) is { } target)
         {
             SetTileScale(target, FolderHoverFolderScale, 160, springy: true);
@@ -235,7 +252,6 @@ public sealed partial class FileBoxWindow
 
         _folderHoverTarget = null;
         SetTileScale(drag.Container, PointerDragScale, 140);
-        SetTileOpacity(drag.Container, 1, 140);
         if (TileContainer(folder) is { } target)
         {
             SetTileScale(target, 1, 150);
@@ -283,16 +299,7 @@ public sealed partial class FileBoxWindow
         scale.ScaleY = value;
     }
 
-    private static void SetTileOpacity(FrameworkElement container, double to, double milliseconds)
-    {
-        var from = container.Opacity;
-        container.BeginAnimation(
-            OpacityProperty,
-            new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(milliseconds))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            });
-    }
+
 
     private static void FollowPointer(PointerDragState drag, Point pointer)
     {
@@ -431,6 +438,25 @@ public sealed partial class FileBoxWindow
     }
 
 
+    private static FrameworkElement? FindNamedDescendant(DependencyObject root, string name)
+    {
+        if (root is FrameworkElement element && string.Equals(element.Name, name, StringComparison.Ordinal))
+        {
+            return element;
+        }
+
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var index = 0; index < count; index++)
+        {
+            if (FindNamedDescendant(VisualTreeHelper.GetChild(root, index), name) is { } hit)
+            {
+                return hit;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// 每帧按当前鼠标位置校正一次跟手位移。鼠标移动事件是会被合并的，光靠在事件里更新
     /// 偶尔会「一步跳两格」，按帧取位置才跟得稳。
@@ -463,8 +489,18 @@ public sealed partial class FileBoxWindow
         }
 
         _dragSurface = null;
-        container.BeginAnimation(OpacityProperty, null);
-        container.Opacity = 1;
+        if (_dragLabel is not null)
+        {
+            _dragLabel.Opacity = 1;
+            _dragLabel = null;
+        }
+
+        if (_dragSelection is not null)
+        {
+            _dragSelection.Visibility = Visibility.Visible;
+            _dragSelection = null;
+        }
+
         var scale = TileScaleOf(container);
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);

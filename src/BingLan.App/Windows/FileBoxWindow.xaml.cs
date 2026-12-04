@@ -1424,10 +1424,18 @@ public partial class FileBoxWindow : WidgetWindowBase
         }
     }
 
-    private FileTile? TileAtPoint(System.Windows.Point point)
+    private FileTile? TileAtPoint(System.Windows.Point point, IReadOnlyList<FileTile>? excluding = null)
     {
         for (var index = 0; index < FileList.Items.Count; index++)
         {
+            if (excluding is not null
+                && FileList.Items[index] is FileTile skipped
+                && excluding.Contains(skipped))
+            {
+                // 正被拖着的那几个跟着指针走，不能算“指针下面的格子”。
+                continue;
+            }
+
             if (FileList.Items[index] is not FileTile tile
                 || FileList.ItemContainerGenerator.ContainerFromIndex(index) is not FrameworkElement container
                 || container.ActualWidth <= 0
@@ -1892,6 +1900,11 @@ public partial class FileBoxWindow : WidgetWindowBase
         if (externalPaths.Length > 0)
         {
             data.SetData(System.Windows.DataFormats.FileDrop, externalPaths);
+
+            // 不写这个的话，落到资源管理器/桌面会按“复制”处理：
+            // 桌面上的快捷方式会在 E:\桌面 多出一份同名副本（之前就重复出过一个微信）。
+            var preferred = new System.IO.MemoryStream(BitConverter.GetBytes((int)System.Windows.DragDropEffects.Move));
+            data.SetData("Preferred DropEffect", preferred);
         }
 
         _isTileOrFileDragActive = true;
