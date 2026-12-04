@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using BingLan.Core.Models;
 
@@ -20,6 +21,11 @@ public sealed partial class FileBoxWindow
 
     /// <summary>落点判定在格子中线两侧留的死区，避免指针贴着中线时来回翻。</summary>
     private const double PointerDragHysteresis = 7;
+
+    /// <summary>对准文件夹时：被拖的那个缩到多小、淡到多透，文件夹自己放大到多少。</summary>
+    private const double FolderHoverShrinkScale = 0.7;
+    private const double FolderHoverOpacity = 0.45;
+    private const double FolderHoverFolderScale = 1.14;
 
     private sealed class PointerDragState
     {
@@ -52,6 +58,8 @@ public sealed partial class FileBoxWindow
 
     private Border? _dragSurface;
 
+    private FileTile? _folderHoverTarget;
+
     private bool TryBeginPointerDrag(Button source, FileTile tile, List<FileTile> tiles)
     {
         if (_pointerDrag is not null || State.IsCollapsed)
@@ -70,21 +78,24 @@ public sealed partial class FileBoxWindow
         scale.ScaleX = PointerDragScale;
         scale.ScaleY = PointerDragScale;
 
-        // 拖动期间把磁贴整体缓存成一张位图：跟手时只是搬位图，文字/图标不会因为
-        // 每帧落在小数像素上而重新抗锯齿（那看着就是「抖」）。
-
-
-        // 按住状态下模板会把底衬换成「按下」色（偏白的整块卡片），拖起来很难看，
-        // 拖动期间钉成悬停色，松手再交还给模板。
-        // 按住状态下模板会把底衬换成「按下」色（整块偏白卡片），拖起来难看；
-        // 拖起来只要图标本身浮着，底衬和描边都透明掉，松手再交还模板。
+        // 拖起来只要图标本身浮着：按住态模板会给整块底衬铺「按下」色，这里清成透明，
+        // 松手再交还模板。投影负责把图标和底下的内容分开层次。
         _dragSurface = source.Template.FindName("TileSurface", source) as Border;
-
         if (_dragSurface is not null)
         {
-            _dragSurface.Background = new SolidColorBrush(Color.FromArgb(0xF0, 0xFF, 0xFF, 0xFF));
+            _dragSurface.Background = Brushes.Transparent;
             _dragSurface.BorderBrush = Brushes.Transparent;
         }
+
+        container.Effect = new DropShadowEffect
+        {
+            Color = Colors.Black,
+            BlurRadius = 26,
+            ShadowDepth = 5,
+            Direction = 270,
+            Opacity = 0.55,
+        };
+
         // 整体缓存成一张位图：跟手时只是搬位图，图标和文字不会因为每帧落在小数像素上
         // 重新抗锯齿——那种每秒上百次的重新栅格化看着就是「抖」。
         container.CacheMode = new BitmapCache();
@@ -172,6 +183,7 @@ public sealed partial class FileBoxWindow
             drag.TargetId = null;
             HighlightFolderTile(folder);
             ShowFolderDropHint(folder, Keyboard.Modifiers.HasFlag(ModifierKeys.Control));
+            EnterFolderHover(drag, folder);
             FileReorderIndicator.Visibility = Visibility.Collapsed;
             ClearReorderPreview();
             e.Handled = true;
@@ -180,6 +192,7 @@ public sealed partial class FileBoxWindow
 
         drag.Folder = null;
         ClearFolderDropHint();
+        ExitFolderHover(drag);
         FileReorderIndicator.Visibility = Visibility.Collapsed;
         var target = ReorderTargetAt(pointer, drag);
         drag.TargetId = target?.Id;
@@ -190,6 +203,96 @@ public sealed partial class FileBoxWindow
 
     /// <summary>让被拖的那格跟着鼠标走；面板布局没变，所以位移就是「指针 - 抓取点 - 原格子位置」。</summary>
     private static Point ToPoint(Vector vector) => new(vector.X, vector.Y);
+
+    /// <summary>
+    /// 「放进文件夹」和「换位」给两套完全不同的动作，免得手上一模一样分不清：
+    /// 换位时邻居滑开让位，拖的那个保持大；对准文件夹时拖的那个缩小变淡（像被吸进去），
+    /// 文件夹自己放大一点，松手再弹回来。
+    /// </summary>
+    private void EnterFolderHover(PointerDragState drag, FileTile folder)
+    {
+        if (ReferenceEquals(_folderHoverTarget, folder))
+        {
+            return;
+        }
+
+        ExitFolderHover(drag);
+        _folderHoverTarget = folder;
+        SetTileScale(drag.Container, FolderHoverShrinkScale, 140);
+        SetTileOpacity(drag.Container, FolderHoverOpacity, 140);
+        if (TileContainer(folder) is { } target)
+        {
+            SetTileScale(target, FolderHoverFolderScale, 160, springy: true);
+        }
+    }
+
+    private void ExitFolderHover(PointerDragState drag)
+    {
+        if (_folderHoverTarget is not { } folder)
+        {
+            return;
+        }
+
+        _folderHoverTarget = null;
+        SetTileScale(drag.Container, PointerDragScale, 140);
+        SetTileOpacity(drag.Container, 1, 140);
+        if (TileContainer(folder) is { } target)
+        {
+            SetTileScale(target, 1, 150);
+        }
+    }
+
+    /// <summary>缩放补间：从当前看到的缩放接着走，不会因为打断而跳。</summary>
+    private static void SetTileScale(FrameworkElement container, double to, double milliseconds, bool springy = false)
+    {
+        var scale = TileScaleOf(container);
+        var from = (double)scale.GetValue(ScaleTransform.ScaleXProperty);
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        scale.ScaleX = from;
+        scale.ScaleY = from;
+        if (Math.Abs(from - to) < 0.001)
+        {
+            scale.ScaleX = to;
+            scale.ScaleY = to;
+            return;
+        }
+
+        EasingFunctionBase ease = springy
+            ? new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.35 }
+            : new CubicEase { EasingMode = EasingMode.EaseOut };
+        var duration = TimeSpan.FromMilliseconds(milliseconds);
+        var horizontal = new DoubleAnimation(from, to, duration) { EasingFunction = ease };
+        horizontal.Completed += (_, _) => LandScale(scale, to);
+        var vertical = new DoubleAnimation(from, to, duration) { EasingFunction = ease };
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, horizontal);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, vertical);
+    }
+
+    private static void LandScale(ScaleTransform scale, double value)
+    {
+        // 被更新的动画顶掉时不动手，否则会把新的那一路打断。
+        if (Math.Abs((double)scale.GetValue(ScaleTransform.ScaleXProperty) - value) > 0.01)
+        {
+            return;
+        }
+
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        scale.ScaleX = value;
+        scale.ScaleY = value;
+    }
+
+    private static void SetTileOpacity(FrameworkElement container, double to, double milliseconds)
+    {
+        var from = container.Opacity;
+        container.BeginAnimation(
+            OpacityProperty,
+            new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(milliseconds))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            });
+    }
 
     private static void FollowPointer(PointerDragState drag, Point pointer)
     {
@@ -239,6 +342,22 @@ public sealed partial class FileBoxWindow
 
         ClearFolderDropHint();
         FileReorderIndicator.Visibility = Visibility.Collapsed;
+
+        // 松手落进文件夹：被拖的那份已经“吸进去”了，让文件夹弹一下收尾；
+        // 落在空处或换位，就把缩小/变淡的临时状态收回去。
+        if (commit && drag.Folder is { } hoveredFolder)
+        {
+            _folderHoverTarget = null;
+            if (TileContainer(hoveredFolder) is { } target)
+            {
+                SetTileScale(target, 1, 240, springy: true);
+            }
+        }
+        else
+        {
+            ExitFolderHover(drag);
+        }
+
         ResetDraggedAppearance(drag.Container);
         Panel.SetZIndex(drag.Container, 0);
 
@@ -344,6 +463,8 @@ public sealed partial class FileBoxWindow
         }
 
         _dragSurface = null;
+        container.BeginAnimation(OpacityProperty, null);
+        container.Opacity = 1;
         var scale = TileScaleOf(container);
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
