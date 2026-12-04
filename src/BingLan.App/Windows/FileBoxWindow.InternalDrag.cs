@@ -380,6 +380,11 @@ public sealed partial class FileBoxWindow
             if (paths.Count > 0)
             {
                 DropPathsIntoFolder(folder, paths, copyInto, drag.Payload);
+                // 搬完会重建列表，容器复用留下的偏移/缩放/投影要在下一拍清掉，
+                // 否则收尾时会有条目顶着别人的位移叠在同一个格子上。
+                Dispatcher.BeginInvoke(
+                    new Action(ResetRecycledTileTransforms),
+                    System.Windows.Threading.DispatcherPriority.Loaded);
             }
         }
         else if (commit && drag.TargetId is { } targetId)

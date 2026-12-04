@@ -134,6 +134,9 @@ public sealed partial class FileBoxWindow
             new Action(() =>
             {
                 FileList.UpdateLayout();
+                // 容器是复用的：上一条目留下的位移/放大/投影/压暗要在这里一次性清掉，
+                // 否则新条目会顶着别人的偏移画在原格外面，收尾后就是两个图标叠在一起。
+                ResetRecycledTileTransforms();
                 foreach (var tile in _items)
                 {
                     if (!before.TryGetValue(tile.Mapping.Id, out var from)
@@ -210,6 +213,36 @@ public sealed partial class FileBoxWindow
             var from = slots.PositionOf(oldIndex);
             var to = slots.PositionOf(newIndex);
             SetTileOffsetTarget(container, to.X - from.X, to.Y - from.Y);
+        }
+    }
+
+    /// <summary>重建容器后把所有复用的容器复位：位移归零、缩放回 1、去掉投影与压暗。</summary>
+    private void ResetRecycledTileTransforms()
+    {
+        foreach (var tile in _items)
+        {
+            if (TileContainer(tile) is not { } container)
+            {
+                continue;
+            }
+
+            var scale = TileScaleOf(container);
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            scale.ScaleX = 1;
+            scale.ScaleY = 1;
+
+            var translate = TileTranslateOf(container);
+            translate.BeginAnimation(TranslateTransform.XProperty, null);
+            translate.BeginAnimation(TranslateTransform.YProperty, null);
+            translate.X = 0;
+            translate.Y = 0;
+
+            container.Effect = null;
+            if (container.Opacity < 1)
+            {
+                container.Opacity = 1;
+            }
         }
     }
 

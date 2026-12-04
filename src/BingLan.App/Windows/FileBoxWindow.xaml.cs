@@ -1313,6 +1313,12 @@ public partial class FileBoxWindow : WidgetWindowBase
             AnimateReorderSettle(origins);
             NotifyStateChanged();
         }
+        else
+        {
+            // 顺序没变（落点就是原位）：让位偏移必须收回去，否则邻居会一直停在半路上。
+            ResetTileOffsetsImmediately();
+            ResetRecycledTileTransforms();
+        }
     }
     private string? _folderDropHintBefore;
 
