@@ -4,8 +4,8 @@
 
 - 基线：官方 `keros68/binglan`
 - 本地根提交：`e4363cd`（内容等于官方 v0.9.0）
-- 当前：已合并 v0.9.11，分支 `custom-v093`，HEAD `bf9ed84`
-- 自研提交：50 个（不含两次 upstream import）
+- 当前：已合并 v0.9.11，分支 `custom-v093`，HEAD `4d10b13`
+- 自研提交：51 个（不含两次 upstream import）
 
 改官方共享文件的地方，就是下次升级的冲突点。下面每条都标了关键文件。
 
@@ -67,6 +67,8 @@
 | 拖起来重影收口：拖起时隐藏文字与选中框、关 ToolTip、命中判定排除被拖磁贴（否则「对准文件夹」分支永远不触发） | `FileBoxWindow.InternalDrag.cs`、`FileBoxWindow.xaml.cs` | `d54a516` |
 | 拖动时名字跟着图标走；拖到桌面上松手直接弹回，绝不放行（盒子里的本来就是桌面上的东西） | `FileBoxWindow.InternalDrag.cs` | `e081cbf` |
 | 拖出到资源管理器时写 `Preferred DropEffect=Move`，否则系统按复制处理（曾复制出重复 `微信.lnk`） | `FileBoxWindow.xaml.cs` | `d54a516` |
+| 拖动期间指针用 `ClipCursor` 锁在盒子内（每次移动补一次裁剪 + 坐标夹取），拖出交系统拖放那条路已删，贴边时图标整块留在面板里 | `FileBoxWindow.InternalDrag.cs`、`FileBoxWindow.xaml.cs` | `4d10b13` |
+| 拖到格子外（左右留白、行尾空白、最前面）按最近一格判落点，原先判成无落点会导致「拖到第一位，第一位不让开」 | `FileBoxWindow.InternalDrag.cs` | `4d10b13` |
 
 ## 五、桌面层与 z-order
 
