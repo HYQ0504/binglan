@@ -158,6 +158,7 @@ public partial class FileBoxWindow
         if (switched)
         {
             ClearSelection();
+            ClearUndoHistory();
             ReloadItemsFromCache();
         }
 
@@ -200,6 +201,7 @@ public partial class FileBoxWindow
         RebindPlacementReference(State.Placement);
         TitleEditor.Text = State.Title;
         ApplyViewMode();
+        ClearUndoHistory();
         ReloadItemsFromCache();
         RefreshTabStripItems();
         RefreshCount();

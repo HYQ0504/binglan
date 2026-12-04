@@ -370,6 +370,7 @@ public partial class FileBoxWindow : WidgetWindowBase
         {
             return;
         }
+        PushUndo("粘贴");
         await AddMappingsWithStatusAsync(paths);
     }
 
@@ -402,6 +403,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
 
+        PushUndo("新建文件夹", created);
         await AddMappingsWithStatusAsync([created]);
     }
 
@@ -2402,11 +2404,15 @@ public partial class FileBoxWindow : WidgetWindowBase
 
     internal void RenameMapping(FileTile tile, string displayName)
     {
-        CaptureState();
+        PushUndo("重命名");
         if (FileMappingService.Rename(State, tile.Mapping.Id, displayName))
         {
             tile.RefreshName();
             NotifyStateChanged();
+        }
+        else
+        {
+            DropLastUndo();
         }
     }
 
@@ -2632,6 +2638,7 @@ public partial class FileBoxWindow : WidgetWindowBase
         {
             return;
         }
+        PushUndo("移除映射");
         AnimateTileExit(tile);
         _items.Remove(tile);
         _selectedIds.Remove(tile.Mapping.Id);
@@ -2657,6 +2664,13 @@ public partial class FileBoxWindow : WidgetWindowBase
     {
         if (IsTitleEditing)
         {
+            return;
+        }
+
+        if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            UndoLast();
             return;
         }
 
@@ -2795,6 +2809,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
 
+        PushUndo($"移除 {selected.Count} 项映射");
         foreach (var tile in selected)
         {
             AnimateTileExit(tile);
@@ -3077,6 +3092,7 @@ public partial class FileBoxWindow : WidgetWindowBase
 
         if (recycled > 0)
         {
+            PushUndoBarrier($"删除 {recycled} 项到回收站");
             if (targetTab.Id == State.Id)
             {
                 ClearSelection();
@@ -3139,9 +3155,10 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
 
-        CaptureState();
+        PushUndo("调整顺序");
         if (!FileMappingService.Move(State, tile.Mapping.Id, offset))
         {
+            DropLastUndo();
             return;
         }
 
@@ -3578,7 +3595,7 @@ public partial class FileBoxWindow : WidgetWindowBase
 
     private async Task ApplySort(FileMappingSortMode mode)
     {
-        CaptureState();
+        PushUndo("排序");
         var box = State;
         if (mode is not (FileMappingSortMode.Type or FileMappingSortMode.Modified))
         {
