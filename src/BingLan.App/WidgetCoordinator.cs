@@ -85,6 +85,7 @@ public sealed partial class WidgetCoordinator : IDisposable
     private bool _isHandlingDesktopDoubleClick;
     private readonly GlobalHotkeyHost _hotkeys;
     private readonly DesktopPeekController _peek;
+    private readonly CardLayerScheduler _layerScheduler;
     private readonly FileBoxDragRaiseWatcher _dragRaise;
     private readonly FileBoxEdgeDockController _edgeDock;
     private readonly FileMappingWatchService _mappingWatcher;
@@ -155,10 +156,14 @@ public sealed partial class WidgetCoordinator : IDisposable
         _hotkeys = new GlobalHotkeyHost();
         _hotkeys.HotkeyPressed += OnGlobalHotkeyPressed;
         _peek = new DesktopPeekController(ReturnPeekedFileBoxes, ReturnSingleFileBoxToDesktop);
+        _layerScheduler = new CardLayerScheduler(
+            System.Windows.Threading.Dispatcher.CurrentDispatcher,
+            RaiseBoxAboveForegroundNow,
+            RestoreBoxFromForegroundBoostNow);
         _dragRaise = new FileBoxDragRaiseWatcher(
             () => _windows.OfType<FileBoxWindow>().ToList(),
-            RaiseBoxAboveForeground,
-            RestoreBoxFromForegroundBoost,
+            box => _layerScheduler.RequestRaise(box),
+            box => _layerScheduler.RequestRestore(box),
             DragRaiseSuppressed);
         _dragRaise.Start();
         _edgeDock = new FileBoxEdgeDockController(_peek, _windows, ScheduleSave, GetFileBoxOwnerDeviceName);
@@ -2589,12 +2594,20 @@ public sealed partial class WidgetCoordinator : IDisposable
 
     private void ReturnPeekedFileBoxes(IReadOnlyList<FileBoxWindow> boxes)
     {
+        // 正处在悬停 / 拖文件抬升里的盒子不跟着放回桌面层：那一拍前后的抬升请求由
+        // CardLayerScheduler 统一收口，否则“放回”和“抬起”会在同一帧里互相盖掉。
+        var candidates = boxes.Where(box => !box.IsForegroundBoosted).ToList();
+        if (candidates.Count == 0 && !_desktopSurfaceWatcher.IsDesktopShown)
+        {
+            return;
+        }
+
         if (_desktopSurfaceWatcher.IsDesktopShown)
         {
             RaiseCardsAboveDesktop();
             return;
         }
-        WidgetWindowBase.ReturnBelowOrdinaryWindows(boxes);
+        WidgetWindowBase.ReturnBelowOrdinaryWindows(candidates);
     }
 
     private long _dragRaiseSuppressLogTick;
@@ -2632,8 +2645,15 @@ public sealed partial class WidgetCoordinator : IDisposable
         box.RaiseAboveDesktop(DockNativeMethods.HwndTopmost, topmost: true);
     }
 
-    /// <summary>Ends a temporary boost and hands the box back to the normal desktop stacking.</summary>
-    private void RestoreBoxFromForegroundBoost(FileBoxWindow box)
+    /// <summary>调度器落地执行：临时把盒子抬到最前面。</summary>
+    private void RaiseBoxAboveForegroundNow(FileBoxWindow box) => RaiseBoxAboveForeground(box);
+
+    /// <summary>
+    /// 结束一次临时抬升：先摘掉浮起标记，再交回桌面层。
+    /// 调度器的请求入口会把“抬”和“放回”合并成同一拍里的一个结论，
+    /// 所以这里不再有一前一后两次 SetWindowPos 互踩。
+    /// </summary>
+    private void RestoreBoxFromForegroundBoostNow(FileBoxWindow box)
     {
         box.SetForegroundBoost(false);
         _peek.ReturnSingleBox(box);
@@ -2641,6 +2661,12 @@ public sealed partial class WidgetCoordinator : IDisposable
 
     private void ReturnSingleFileBoxToDesktop(FileBoxWindow box)
     {
+        if (box.IsForegroundBoosted)
+        {
+            // 抬升还在进行中，放回交给调度器在离开悬浮时统一执行。
+            return;
+        }
+
         if (_desktopSurfaceWatcher.IsDesktopShown)
         {
             PlaceCardAboveShellDesktop(box);
@@ -3676,6 +3702,10 @@ public sealed partial class WidgetCoordinator : IDisposable
                 break;
         }
         _windows.Remove(window);
+        if (window is FileBoxWindow closedBox)
+        {
+            _layerScheduler.Forget(closedBox);
+        }
         window.CanClose = true;
         window.Close();
         UpdateSamplingMode();
