@@ -59,6 +59,7 @@
 | 右键「压缩为 ZIP」：单个 / 多选都能压，落点按 Explorer 习惯，重名自动加 ` (2)` | `FileBoxWindow.Compress.cs`（新）、`FileBoxWindow.xaml(.cs)` | `a1977d8` |
 | 拖动换位：拖动时后续图标自动让位滑动，松手落位补间动画；磁贴左右各 22% 为「换位带」 | `FileBoxWindow.ReorderMotion.cs`（新）、`FileBoxWindow.xaml.cs` | `a1977d8` |
 | 显示桌面图标时 Windows 任务栏改常显、图标藏起来再还原（含注册表持久化与强杀重启兜底标记） | `WidgetCoordinator.cs`、`TaskbarAdapter.cs` | 见本轮提交 |
+| 盒子内拖拽改成「手机桌面」式：图标自己跟手（放大 1.08 + 投影），邻居按落点让位滑动，松手滑进格子；拖出盒子才交回系统拖放 | `FileBoxWindow.InternalDrag.cs`（新）、`FileBoxWindow.xaml.cs` | 本次提交 |
 
 ## 五、桌面层与 z-order
 

@@ -1859,6 +1859,25 @@ public partial class FileBoxWindow : WidgetWindowBase
                 .ToList()
             : new List<FileTile> { tile };
 
+        _tileDragStart = null;
+        _singleClickFileTiles.Remove(button);
+
+        // 先按“手机桌面整理图标”的方式自己跟手：图标跟着鼠标走、邻居让位。
+        // 拖出盒子时才在 HandOffToSystemDrag 里交给系统拖放。
+        if (TryBeginPointerDrag(button, tile, draggedTiles))
+        {
+            return;
+        }
+
+        RunSystemDrag(button, draggedTiles);
+    }
+
+    /// <summary>
+    /// 系统拖放这条路：拖出盒子、跨盒子、拖到资源管理器/Dock 时用。
+    /// 内部换位默认走 PointerDrag，不走这里。
+    /// </summary>
+    private void RunSystemDrag(DependencyObject source, List<FileTile> draggedTiles)
+    {
         var externalPaths = draggedTiles
             .Where(item => !item.IsShellEntry && !item.IsMissing)
             .Select(item => item.Path)
@@ -1874,8 +1893,6 @@ public partial class FileBoxWindow : WidgetWindowBase
             data.SetData(System.Windows.DataFormats.FileDrop, externalPaths);
         }
 
-        _tileDragStart = null;
-        _singleClickFileTiles.Remove(button);
         _isTileOrFileDragActive = true;
         RefreshAutoCollapseTimer();
         NotifyOverlapLayoutChanged();
@@ -1890,7 +1907,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             // 落到盒子内部（文件夹磁贴、别的盒子、排序）时由 DragOver 报 Link/Copy，
             // 真正的磁盘操作由这边自己的代码做。
             droppedEffect = DragDrop.DoDragDrop(
-                button,
+                source,
                 data,
                 System.Windows.DragDropEffects.Copy
                 | System.Windows.DragDropEffects.Move
