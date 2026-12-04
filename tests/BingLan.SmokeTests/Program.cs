@@ -36,6 +36,8 @@ Run("待办截止时间与分钟倒计时", TestTodoDeadlines);
 Run("常驻待办与未完成待办跨天保留", TestTodoPersistentAndCarryOver);
 Run("待办周报文本", TestTodoWeeklyReport);
 Run("文件盒与总览卡图标大小档位", TestIconSizeLevels);
+Run("文件盒图片缩略图的取舍规则", TestFileBoxThumbnailRules);
+Run("图片 EXIF 方向换算", TestImageOrientationRules);
 if (Environment.GetEnvironmentVariable("BINGLAN_TODO_LEGACY_SAMPLE_PATH") is { Length: > 0 })
 {
     Run("真实待办副本日期迁移", TestLegacyTodoSampleMigration);
@@ -164,6 +166,8 @@ Run("备份列表摘要", BackupSummaryTests.TestBackupIsDescribed);
 Run("备份可以删除且目录外被拒绝", BackupSummaryTests.TestBackupCanBeDeleted);
 Run("新建卡片标题不重名", BackupSummaryTests.TestNewCardTitlesAreUnique);
 Run("无法读取的状态文件以默认状态启动并留存", StateRecoveryTests.TestUnreadableStateStartsFromDefaults);
+Run("无效文件映射路径恢复且保留有效备份", () => StateRecoveryTests.TestInvalidFileMappingPathRecovery(hasBackup: true));
+Run("没有备份时保留其他可用配置和文件映射", () => StateRecoveryTests.TestInvalidFileMappingPathRecovery(hasBackup: false));
 Run("待办折叠状态迁移与持久化", StateRecoveryTests.TestTodoCollapseStateMigratesAndPersists);
 Run("像素尺寸过大的 PNG 被拒绝", StateRecoveryTests.TestHugePngIsRejected);
 Run("读取 Rainmeter 皮肤的字体、颜色和底板", RainmeterLookTests.TestPerformanceSkinLook);
@@ -1376,6 +1380,35 @@ static void TestTodoPersistentAndCarryOver()
     {
         Directory.Delete(temp, true);
     }
+}
+
+static void TestImageOrientationRules()
+{
+    Assert(ImageOrientationRules.FromExif(null).IsUpright && ImageOrientationRules.FromExif(1).IsUpright
+        && ImageOrientationRules.FromExif(99).IsUpright, "缺失、正常或未知的方向不应旋转");
+    Assert(ImageOrientationRules.FromExif(6) == new ImageOrientation(90, false, false), "方向 6 应顺时针转 90 度");
+    Assert(ImageOrientationRules.FromExif(8) == new ImageOrientation(270, false, false), "方向 8 应顺时针转 270 度");
+    Assert(ImageOrientationRules.FromExif(3) == new ImageOrientation(180, false, false), "方向 3 应转 180 度");
+    Assert(ImageOrientationRules.FromExif(2).FlipHorizontal && ImageOrientationRules.FromExif(4).FlipVertical, "方向 2、4 应分别水平、垂直镜像");
+    Assert(ImageOrientationRules.FromExif(5) == new ImageOrientation(270, true, false)
+        && ImageOrientationRules.FromExif(7) == new ImageOrientation(90, true, false), "方向 5、7 应先镜像再旋转");
+}
+
+static void TestFileBoxThumbnailRules()
+{
+    Assert(FileBoxThumbnailRules.ShouldDecode(".JPG", FileAttributes.Normal, 1024), "普通小图片应画缩略图");
+    Assert(!FileBoxThumbnailRules.ShouldDecode(".jpg", FileAttributes.Offline, 1024), "云端占位文件不应为缩略图被下载");
+    Assert(!FileBoxThumbnailRules.ShouldDecode(".png", (FileAttributes)0x400000, 1024), "按需下载的占位文件应保留系统图标");
+    Assert(!FileBoxThumbnailRules.ShouldDecode(".png", FileAttributes.Normal, FileBoxThumbnailRules.MaximumBytes + 1), "超过大小上限的图片应保留系统图标");
+    Assert(FileBoxThumbnailRules.ShouldDecode(".png", FileAttributes.Normal, FileBoxThumbnailRules.MaximumBytes), "正好等于上限的图片仍可画缩略图");
+    Assert(!FileBoxThumbnailRules.ShouldDecode(".psd", FileAttributes.Normal, 1024)
+        && !FileBoxThumbnailRules.ShouldDecode(".cr2", FileAttributes.Normal, 1024)
+        && !FileBoxThumbnailRules.ShouldDecode(".svg", FileAttributes.Normal, 1024)
+        && !FileBoxThumbnailRules.ShouldDecode(".docx", FileAttributes.Normal, 1024),
+        "分层、相机原始、矢量和非图片格式应保留系统图标");
+    Assert(!FileBoxThumbnailRules.ShouldDecode(".png", FileAttributes.Directory, 0)
+        && !FileBoxThumbnailRules.ShouldDecode(".png", FileAttributes.Normal, 0),
+        "文件夹和空文件不应取缩略图");
 }
 
 static void TestIconSizeLevels()

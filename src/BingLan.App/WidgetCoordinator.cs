@@ -2668,7 +2668,11 @@ public sealed partial class WidgetCoordinator : IDisposable
         }
 
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
-        if (dispatcher is not null && !dispatcher.HasShutdownStarted && !dispatcher.CheckAccess())
+        if (dispatcher?.HasShutdownStarted == true)
+        {
+            return;
+        }
+        if (dispatcher is not null && !dispatcher.CheckAccess())
         {
             await dispatcher.InvokeAsync(() => ApplyDesktopIconsSuppressionResult(version, observed));
         }

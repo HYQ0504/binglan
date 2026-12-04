@@ -6,7 +6,7 @@
 
 **Manage desktop info cards, to-dos, file groups, a dock, and the taskbar on Windows 11 from one lightweight app.**
 
-[Website & Demo](https://binglan.win) · [Download v0.9.11](https://github.com/keros68/binglan/releases/tag/v0.9.11) · [User Guide (ZH)](docs/USER-GUIDE.md) · [Development (ZH)](docs/DEVELOPMENT.md) · [简体中文](README.md)
+[Website & Demo](https://binglan.win) · [Download v0.9.14](https://github.com/keros68/binglan/releases/tag/v0.9.14) · [User Guide (ZH)](docs/USER-GUIDE.md) · [Development (ZH)](docs/DEVELOPMENT.md) · [简体中文](README.md)
 
 </div>
 
@@ -43,7 +43,7 @@ BingLan Desktop (冰蓝桌面) is built with .NET 10 and WPF to replace separate
 ## Download & quick start
 
 - **Website**: **[binglan.win](https://binglan.win)** (direct mirror downloads for installer and portable builds).
-- **GitHub Releases**: [v0.9.11](https://github.com/keros68/binglan/releases/tag/v0.9.11) · [Installer](https://github.com/keros68/binglan/releases/download/v0.9.11/BingLan-Setup-0.9.11.exe) · [Portable](https://github.com/keros68/binglan/releases/download/v0.9.11/BingLan-0.9.11-portable.zip) · `SHA256SUMS.txt`
+- **GitHub Releases**: [v0.9.14](https://github.com/keros68/binglan/releases/tag/v0.9.14) · [Installer](https://github.com/keros68/binglan/releases/download/v0.9.14/BingLan-Setup-0.9.14.exe) · [Portable](https://github.com/keros68/binglan/releases/download/v0.9.14/BingLan-0.9.14-portable.zip) · `SHA256SUMS.txt`
 
 Stable version: [v0.9.3](https://github.com/keros68/binglan/releases/tag/v0.9.3) · [Website](https://binglan.win) · [Installer](https://github.com/keros68/binglan/releases/download/v0.9.3/BingLan-Setup-0.9.3.exe) · [Portable](https://github.com/keros68/binglan/releases/download/v0.9.3/BingLan-0.9.3-portable.zip).
 
@@ -67,7 +67,7 @@ Requires the .NET 10 SDK and PowerShell 7; packaging also needs Inno Setup 6 and
 ```powershell
 dotnet build .\BingLan.slnx -c Release
 dotnet run --project .\tests\BingLan.SmokeTests\BingLan.SmokeTests.csproj -c Release
-pwsh -NoProfile -File .\installer\build.ps1 -Version 0.9.3
+pwsh -NoProfile -File .\installer\build.ps1 -Version 0.9.14
 ```
 
 See [Development notes (Chinese)](docs/DEVELOPMENT.md) and [Installer guide (Chinese)](docs/INSTALLER.md) for details.

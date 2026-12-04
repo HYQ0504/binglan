@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using BingLan.Core.Models;
 using BingLan.Core.Services;
 
 namespace BingLan.App.Interop;
@@ -252,7 +253,7 @@ internal static class ShellIconProvider
                 || ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase)
                 || ext.Equals(".bmp", StringComparison.OrdinalIgnoreCase))
             {
-                return TryLoadRasterImage(target.FilePath);
+                return LoadRasterImageFile(target.FilePath, MaximumRenderedIconPixels, cropToSquare: false);
             }
 
             return GetLocalIconResource(target.FilePath, target.Index);
@@ -350,25 +351,95 @@ internal static class ShellIconProvider
         return handle != 0 ? ToImageSource(handle) : null;
     }
 
-    private static ImageSource? TryLoadRasterImage(string imagePath)
+    /// <summary>
+    /// Reads an image file as a picture, scaled down to <paramref name="decodePixelWidth"/> while
+    /// decoding so a huge photo never lands in memory at full size. Returns null when the file is
+    /// not an image, is locked by another writer, or cannot be decoded.
+    /// </summary>
+    internal static ImageSource? LoadRasterImageFile(string imagePath, int decodePixelWidth, bool cropToSquare)
     {
         try
         {
-            var bytes = File.ReadAllBytes(imagePath);
-            using var stream = new MemoryStream(bytes, writable: false);
+            using var stream = new FileStream(imagePath, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
             var bitmap = new BitmapImage();
             bitmap.BeginInit();
             bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.DecodePixelWidth = MaximumRenderedIconPixels;
+            bitmap.DecodePixelWidth = decodePixelWidth;
             bitmap.StreamSource = stream;
             bitmap.EndInit();
             bitmap.Freeze();
-            return bitmap;
+            BitmapSource upright = ApplyOrientation(bitmap, ReadExifOrientation(stream));
+            return cropToSquare ? CenterSquare(upright) : upright;
         }
         catch
         {
             return null;
         }
+    }
+
+    // WPF decodes the stored pixels and ignores the EXIF orientation tag, so phone photos taken
+    // upright would show sideways. Only JPEG and TIFF are read; other formats stay as decoded.
+    private static int? ReadExifOrientation(Stream stream)
+    {
+        try
+        {
+            stream.Position = 0;
+            var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+            var query = decoder switch
+            {
+                JpegBitmapDecoder => "/app1/ifd/{ushort=274}",
+                TiffBitmapDecoder => "/ifd/{ushort=274}",
+                _ => null
+            };
+            return query is not null
+                && decoder.Frames[0].Metadata is BitmapMetadata metadata
+                && metadata.ContainsQuery(query)
+                && metadata.GetQuery(query) is ushort orientation
+                    ? orientation
+                    : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static BitmapSource ApplyOrientation(BitmapSource source, int? exifOrientation)
+    {
+        var orientation = ImageOrientationRules.FromExif(exifOrientation);
+        if (orientation.IsUpright)
+        {
+            return source;
+        }
+
+        var transform = new TransformGroup();
+        if (orientation.FlipHorizontal || orientation.FlipVertical)
+        {
+            transform.Children.Add(new ScaleTransform(orientation.FlipHorizontal ? -1 : 1, orientation.FlipVertical ? -1 : 1));
+        }
+        if (orientation.RotationDegrees != 0)
+        {
+            transform.Children.Add(new RotateTransform(orientation.RotationDegrees));
+        }
+
+        var turned = new TransformedBitmap(source, transform);
+        turned.Freeze();
+        return turned;
+    }
+
+    private static ImageSource CenterSquare(BitmapSource source)
+    {
+        var side = Math.Min(source.PixelWidth, source.PixelHeight);
+        if (side <= 0)
+        {
+            return source;
+        }
+
+        var cropped = new CroppedBitmap(source,
+            new Int32Rect((source.PixelWidth - side) / 2, (source.PixelHeight - side) / 2, side, side));
+        cropped.Freeze();
+        return cropped;
     }
 
     private static ImageSource? TryExtractIndexedIcon(string modulePath, int iconIndex)

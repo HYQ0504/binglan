@@ -21,6 +21,8 @@ public partial class FileBoxWindow : WidgetWindowBase
 {
     private const string MyComputerEntry = "shell:MyComputerFolder";
     private const string RecycleBinEntry = "shell:RecycleBinFolder";
+    // 磁贴最大档 54 DIP，300% 缩放约 162 物理像素；留点余量，别把整张大图读进内存。
+    private const int TileThumbnailPixels = 160;
     private static readonly SemaphoreSlim ProbeLimiter = new(2, 2);
 
     private readonly ObservableCollection<FileTile> _items;
@@ -476,7 +478,8 @@ public partial class FileBoxWindow : WidgetWindowBase
         }
         if (IsFramelessVisual)
         {
-            return IsInsideFileTileButton(InputHitTest(point) as DependencyObject);
+            return IsInUnclaimedTitleStrip(point)
+                || IsInsideFileTileButton(InputHitTest(point) as DependencyObject);
         }
         return true;
     }
@@ -1852,6 +1855,49 @@ public partial class FileBoxWindow : WidgetWindowBase
     // A tile can be dragged out to external apps/Dock (copy or link only; Move is never
     // offered so dragging out cannot move original files on disk), or dropped onto another
     // BingLan file box to transfer (or Ctrl-drag to copy) its mapping directly.
+    // 放大预览只在悬停提示打开期间存在，关闭即释放，不进图标缓存。
+    private const int PreviewThumbnailPixels = 480;
+    private CancellationTokenSource? _previewCts;
+    private FileTile? _previewTile;
+
+    private void FileTile_ToolTipOpening(object sender, ToolTipEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: FileTile tile })
+        {
+            return;
+        }
+
+        ReleasePreview();
+        var cts = _previewCts = new CancellationTokenSource();
+        _previewTile = tile;
+        _ = LoadPreviewAsync(tile, cts);
+    }
+
+    private void FileTile_ToolTipClosing(object sender, ToolTipEventArgs e) => ReleasePreview();
+
+    private void ReleasePreview()
+    {
+        _previewCts?.Cancel();
+        _previewCts = null;
+        if (_previewTile is { } tile)
+        {
+            tile.PreviewImage = null;
+            _previewTile = null;
+        }
+    }
+
+    private async Task LoadPreviewAsync(FileTile tile, CancellationTokenSource cts)
+    {
+        var path = tile.Path;
+        var image = await Task.Run(() => CanDrawThumbnail(path)
+            ? ShellIconProvider.LoadRasterImageFile(path, PreviewThumbnailPixels, cropToSquare: false)
+            : null);
+        if (!cts.IsCancellationRequested && ReferenceEquals(_previewCts, cts))
+        {
+            tile.PreviewImage = image;
+        }
+    }
+
     private void FileTile_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
     {
         if (_tileDragStart is not { } start
@@ -3612,7 +3658,13 @@ public partial class FileBoxWindow : WidgetWindowBase
 
         var token = _closeCts.Token;
         var snapshots = tiles
-            .Select(tile => (Tile: tile, tile.Mapping, NeedIcon: forceReloadIcon || (loadMissingIcons && tile.Icon is null)))
+            .Select(tile =>
+            {
+                var needIcon = forceReloadIcon || (loadMissingIcons && tile.Icon is null);
+                var iconRequest = needIcon ? tile.BeginIconProbe() : 0;
+                var statusRequest = tile.BeginStatusProbe();
+                return (Tile: tile, tile.Mapping, NeedIcon: needIcon, IconRequest: iconRequest, StatusRequest: statusRequest);
+            })
             .ToArray();
 
         try
@@ -3624,13 +3676,13 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
 
-        (FileTile Tile, bool IsMissing, ImageSource? Icon, bool HasIconUpdate)[] results;
+        (FileTile Tile, bool IsMissing, ImageSource? Icon, bool HasIconUpdate, long IconRequest, long StatusRequest)[] results;
         try
         {
             results = await Task.Run(() =>
             {
-                var computed = new List<(FileTile, bool, ImageSource?, bool)>(snapshots.Length);
-                foreach (var (tile, mapping, needIcon) in snapshots)
+                var computed = new List<(FileTile, bool, ImageSource?, bool, long, long)>(snapshots.Length);
+                foreach (var (tile, mapping, needIcon, iconRequest, statusRequest) in snapshots)
                 {
                     if (token.IsCancellationRequested)
                     {
@@ -3652,7 +3704,7 @@ public partial class FileBoxWindow : WidgetWindowBase
                             icon = null;
                         }
                     }
-                    computed.Add((tile, isMissing, icon, needIcon));
+                    computed.Add((tile, isMissing, icon, needIcon, iconRequest, statusRequest));
                 }
                 return computed.ToArray();
             }, token);
@@ -3671,20 +3723,16 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
 
-        foreach (var (tile, isMissing, icon, hasIconUpdate) in results)
+        foreach (var (tile, isMissing, icon, hasIconUpdate, iconRequest, statusRequest) in results)
         {
-            tile.IsMissing = isMissing;
-            if (hasIconUpdate)
-            {
-                tile.Icon = icon;
-            }
+            tile.ApplyProbeResult(isMissing, icon, hasIconUpdate, iconRequest, statusRequest);
         }
     }
 
     private static ImageSource? LoadSharedIcon(string path)
     {
-        // Image files preview their content, the same way the desktop draws thumbnails;
-        // everything else keeps the shell file/app icon.
+        // 图片文件直接画内容，和桌面画缩略图的方式一致；其余文件仍走系统图标。
+        // 先用 Explorer 缩略图（已经按 EXIF 转正），拿不到再用直接解码兜底。
         if (ShellThumbnailProvider.Supports(path))
         {
             var thumbnail = LauncherIconCache.GetOrLoadSync(
@@ -3696,9 +3744,29 @@ public partial class FileBoxWindow : WidgetWindowBase
             }
         }
 
-        return LauncherIconCache.GetOrLoadSync(
-            LauncherIconCache.KeyForFileBoxPath(path),
-            () => ShellIconProvider.GetIcon(path));
+        return LauncherIconCache.GetOrLoadSync(LauncherIconCache.KeyForFileBoxPath(path), () => LoadTileIcon(path));
+    }
+
+    // 收纳盒磁贴太小，光靠图标分不出是哪张图，所以图片文件直接画缩略图；
+    // 其他文件、云端占位文件、过大的图片和解不出来的图片仍旧走系统图标。
+    private static ImageSource? LoadTileIcon(string path) =>
+        (CanDrawThumbnail(path)
+            ? ShellIconProvider.LoadRasterImageFile(path, TileThumbnailPixels, cropToSquare: true)
+            : null)
+        ?? ShellIconProvider.GetIcon(path);
+
+    private static bool CanDrawThumbnail(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists
+                && FileBoxThumbnailRules.ShouldDecode(info.Extension, info.Attributes, info.Length);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
     }
 
     private static string ThumbnailKeyPrefix(string path) => "filebox\0thumbnail\0" + path + "\0";
@@ -4211,6 +4279,25 @@ public partial class FileBoxWindow : WidgetWindowBase
         public bool IsShellEntry { get; }
         public string SourceLabel { get; }
 
+        private long _iconRequest;
+        private long _statusRequest;
+
+        internal long BeginIconProbe() => ++_iconRequest;
+        internal long BeginStatusProbe() => ++_statusRequest;
+
+        internal void ApplyProbeResult(bool isMissing, ImageSource? icon, bool hasIconUpdate, long iconRequest, long statusRequest)
+        {
+            if (statusRequest == _statusRequest)
+            {
+                IsMissing = isMissing;
+            }
+            // A completed batch may reach the UI after a newer one-tile refresh.
+            if (hasIconUpdate && iconRequest == _iconRequest)
+            {
+                Icon = icon;
+            }
+        }
+
         private string _name;
         public string Name => _name;
 
@@ -4237,6 +4324,23 @@ public partial class FileBoxWindow : WidgetWindowBase
                 }
                 _isMissing = value;
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsMissing)));
+            }
+        }
+
+        private ImageSource? _previewImage;
+
+        /// <summary>The enlarged picture shown in the hover tip; only set while the tip is open.</summary>
+        public ImageSource? PreviewImage
+        {
+            get => _previewImage;
+            internal set
+            {
+                if (ReferenceEquals(_previewImage, value))
+                {
+                    return;
+                }
+                _previewImage = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PreviewImage)));
             }
         }
 

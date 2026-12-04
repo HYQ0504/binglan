@@ -116,6 +116,77 @@ public sealed partial class WidgetCoordinator
         }
     }
 
+    /// <summary>
+    /// Temporarily hides non-file-box desktop cards (weather, quick entry, notes, todos) that an
+    /// expanded, visible file box covers by at least half their area, while keeping actively
+    /// dragged, focused, or selected cards visible.
+    /// Desktop cards are pinned via KeepOnDesktopLayer (HWND_BOTTOM), so clicking or dragging a
+    /// file box sinks it behind static sibling cards in Win32 z-order; match FileBoxOverlapRules
+    /// by using geometric coverage plus interaction state rather than raw z-order.
+    /// </summary>
+    private void ApplyCardOcclusion(IReadOnlyList<FileBoxWindow> boxes)
+    {
+        var occluders = new List<(BingLan.Core.Dock.PixelRect Bounds, FileBoxWindow Box)>(boxes.Count);
+        foreach (var box in boxes)
+        {
+            if (box.State.IsCollapsed
+                || !box.IsVisible
+                || box.IsOccludedByExpandedBox
+                || box.IsEdgeDocked
+                || box.IsUnclaimedDesktop
+                || box.IsFoldAnimating
+                || box.IsIdleHiddenVisual
+                || box.IsDraggingOrResizing
+                || box.WindowHandle == 0
+                || !BingLan.App.Interop.DockNativeMethods.GetWindowRect(box.WindowHandle, out var rect))
+            {
+                continue;
+            }
+
+            var bounds = new BingLan.Core.Dock.PixelRect(rect.Left, rect.Top, rect.Right, rect.Bottom);
+            if (bounds.HasArea)
+            {
+                occluders.Add((bounds, box));
+            }
+        }
+
+        var occluderBounds = occluders.Select(occluder => occluder.Bounds).ToList();
+        foreach (var box in boxes.Where(box => box.IsUnclaimedDesktop))
+        {
+            box.ApplyIconOcclusion(occluderBounds);
+        }
+
+        foreach (var window in _windows)
+        {
+            if (window is FileBoxWindow || !window.CanBeOccludedByExpandedBox)
+            {
+                continue;
+            }
+
+            var visible = window.IsVisible && window.IsLoaded && !window.IsOcclusionInteractionActive;
+            if (!visible
+                || occluders.Count == 0
+                || window.WindowHandle == 0
+                || !BingLan.App.Interop.DockNativeMethods.GetWindowRect(window.WindowHandle, out var targetRect)
+                || targetRect.Right <= targetRect.Left
+                || targetRect.Bottom <= targetRect.Top)
+            {
+                window.SetOccludedByExpandedBox(false);
+                continue;
+            }
+
+            var target = new BingLan.Core.Dock.PixelRect(targetRect.Left, targetRect.Top, targetRect.Right, targetRect.Bottom);
+            var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
+            var covered = occluders.Any(occluder =>
+                WidgetOcclusionRules.IsCoveredByExpandedBox(
+                    occluder.Bounds,
+                    target,
+                    dpi.DpiScaleX,
+                    dpi.DpiScaleY));
+            window.SetOccludedByExpandedBox(covered);
+        }
+    }
+
     private void OnFileBoxDragMoveEvaluated(FileBoxWindow dragged, PixelRect bounds, bool altHeld)
     {
         if (altHeld || dragged.IsEdgeDocked || dragged.IsUnclaimedDesktop)

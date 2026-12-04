@@ -32,6 +32,20 @@ public partial class FileBoxWindow
         Interval = TimeSpan.FromMilliseconds(600)
     };
 
+    // 纯图标态下只有图标和标题栏位置可点；指针移出图标后窗口收不到任何鼠标消息，
+    // WPF 会一直认为指针还停在图标上，悬停底色因此残留。指针还在图标上时定时让
+    // WPF 按当前位置重新判断，离开后即恢复。
+    private readonly DispatcherTimer _framelessHoverWatch = new()
+    {
+        Interval = TimeSpan.FromMilliseconds(100)
+    };
+
+    /// <summary>The invisible title-bar zone that brings the frame back when the pointer rests on it.</summary>
+    private const double UnclaimedTitleStripDip = 48d; // 与 UnclaimedTitleHitStrip 的高度一致
+
+    private bool IsInUnclaimedTitleStrip(System.Windows.Point point) =>
+        point.Y >= 0d && point.Y <= UnclaimedTitleStripDip && point.X >= 0d && point.X <= ActualWidth;
+
     internal bool IsFramelessVisual
     {
         get => (bool)GetValue(IsFramelessVisualProperty);
@@ -74,6 +88,54 @@ public partial class FileBoxWindow
                 RefreshFramelessVisualState();
             }
         };
+        // 纯图标态下点选只是临时高亮：窗口收不到点在别处的鼠标消息，选中描边不会自己消失，
+        // 所以指针离开图标区域就清掉选中（拖拽进行中不清，以免打断拖出）。
+        MouseLeave += (_, _) =>
+        {
+            if (IsUnclaimedDesktop && IsFramelessVisual && !_isTileOrFileDragActive && !IsDraggingOrResizing)
+            {
+                ClearSelection();
+            }
+        };
+        if (IsUnclaimedDesktop)
+        {
+            // 图标容器生成之后再算一次遮挡，新出现的图标才不会盖在展开的盒子上。
+            FileList.ItemContainerGenerator.StatusChanged += (_, _) =>
+            {
+                if (FileList.ItemContainerGenerator.Status == System.Windows.Controls.Primitives.GeneratorStatus.ContainersGenerated)
+                {
+                    NotifyOverlapLayoutChanged();
+                }
+            };
+        }
+        _framelessHoverWatch.Tick += (_, _) =>
+        {
+            if (!IsFramelessVisual)
+            {
+                _framelessHoverWatch.Stop();
+                return;
+            }
+            System.Windows.Input.Mouse.Synchronize();
+            if (!IsMouseOver)
+            {
+                _framelessHoverWatch.Stop();
+            }
+        };
+        PreviewMouseMove += (_, e) =>
+        {
+            if (!IsUnclaimedDesktop || !IsFramelessVisual)
+            {
+                return;
+            }
+            if (IsInUnclaimedTitleStrip(e.GetPosition(this)))
+            {
+                RevealUnclaimedChrome();
+            }
+            else if (!_framelessHoverWatch.IsEnabled)
+            {
+                _framelessHoverWatch.Start();
+            }
+        };
         PreviewKeyDown += (_, _) =>
         {
             if (IsUnclaimedDesktop && !_keyboardNavigationActive)
@@ -104,6 +166,7 @@ public partial class FileBoxWindow
     private void DisposeUnclaimedFrameless()
     {
         _framelessHideTimer.Stop();
+        _framelessHoverWatch.Stop();
     }
 
     internal void SetUnclaimedFramelessEnabled(bool enabled)
@@ -177,7 +240,13 @@ public partial class FileBoxWindow
         if (IsFramelessVisual != framelessIdle)
         {
             IsFramelessVisual = framelessIdle;
+            UnclaimedTitleHitStrip.Visibility = framelessIdle ? Visibility.Visible : Visibility.Collapsed;
             ApplyEffectiveCardShadow(_effectiveCardShadow);
+            if (framelessIdle)
+            {
+                // 回到纯图标态时不留选中描边，桌面上只剩图标本身。
+                ClearSelection();
+            }
         }
 
         var pointerInside = IsMouseOver || IsCursorInsideWindow();
@@ -244,6 +313,44 @@ public partial class FileBoxWindow
                 frameless.IsEnabled = !IsEdgeDocked && !State.HideWhenIdle;
             }
         };
+    }
+
+    /// <summary>
+    /// Hides the icons an expanded file box covers, like the other desktop cards, so they never
+    /// draw on top of the box. Icons stay while the pointer is on this box or while one is dragged.
+    /// </summary>
+    internal void ApplyIconOcclusion(IReadOnlyList<BingLan.Core.Dock.PixelRect> occluders)
+    {
+        if (!IsUnclaimedDesktop)
+        {
+            return;
+        }
+
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
+        var interacting = IsMouseOver || IsOcclusionInteractionActive || _isTileOrFileDragActive;
+        foreach (var tile in _items)
+        {
+            if (FileList.ItemContainerGenerator.ContainerFromItem(tile) is not FrameworkElement container)
+            {
+                continue;
+            }
+
+            var covered = false;
+            if (!interacting && occluders.Count > 0 && container.IsVisible
+                && container.ActualWidth > 0 && container.ActualHeight > 0)
+            {
+                var origin = container.PointToScreen(new System.Windows.Point(0, 0));
+                var rect = new BingLan.Core.Dock.PixelRect(
+                    (int)origin.X, (int)origin.Y,
+                    (int)(origin.X + container.ActualWidth * dpi.DpiScaleX),
+                    (int)(origin.Y + container.ActualHeight * dpi.DpiScaleY));
+                covered = occluders.Any(occluder =>
+                    WidgetOcclusionRules.IsCoveredByExpandedBox(occluder, rect, dpi.DpiScaleX, dpi.DpiScaleY));
+            }
+
+            container.Opacity = covered ? 0d : 1d;
+            container.IsHitTestVisible = !covered;
+        }
     }
 
     internal void RefreshDesktopReconciledItems(FileBoxState tab)

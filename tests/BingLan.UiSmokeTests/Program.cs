@@ -329,6 +329,7 @@ internal static class Program
         Run("屏幕阅读器名称、Tab 顺序与实际 DPI 边界", TestAccessibilityAndKeyboardNavigation, failures);
         Run("高对比度系统色切换与冰蓝材质恢复", TestHighContrastThemeSwitch, failures);
         Run("今日列表与周历按日期映射", TestTodoTodayCalendarMapping, failures);
+        Run("待办默认保留昨日未完成事项", TestTodoDefaultCarryOver, failures);
         Run("今日列表拖拽换序即时更新可见切片", TestTodoTodayListDragReorder, failures);
         Run("待办切换按钮标出当前视图", TestTodoViewButtonShowsCurrentView, failures);
         Run("待办卡片收起成标题条并记住展开高度", TestTodoCollapseFoldsToTitleBar, failures);
@@ -394,6 +395,9 @@ internal static class Program
         Run("界面卡顿写入本地日志：卡住时的任务与恢复时长", () => UiDiagnosticsTests.Run(Pump, PumpUntil), failures);
         Run("Dock 最大化状态钩子的过滤与即时通知", () => MaximizeStateWatcherTests.Run(ShowAndPump, Pump, PumpUntil), failures);
         Run("顶端信息条的窗口样式、模块与点击深链", () => TopBarWindowTests.Run(Pump), failures);
+        Run("顶栏搜索重新激活后忽略排队的失焦关闭", () => TopBarWindowTests.SearchPopupIgnoresStaleDeactivation(Pump), failures);
+        Run("Explorer 图标查询超时不积压重复调用", BugFixRegressionTests.TestDesktopVisibilityTimeoutKeepsShellSerialized, failures);
+        Run("文件盒旧批次不能覆盖手动刷新的图标", FileTileProbeTests.Run, failures);
         Run("BatteryHub 本机可执行路径验证", TopBarWindowTests.PeripheralBatteryLocalPath, failures);
         Run("启动面板浏览、搜索、启动参数与失效文件", () => LauncherPanelWindowTests.Run(ShowAndPump, Pump, PumpUntil), failures);
         Run("主题导入对话框显示名称与预览图", TestThemeImportDialogShowsNameAndPreview, failures);
@@ -1060,6 +1064,30 @@ internal static class Program
         TestTodoAccessibility();
         TestFileBoxAccessibility();
         TestSettingsAccessibility();
+    }
+
+    private static void TestTodoDefaultCarryOver()
+    {
+        var state = new TodoWidgetState();
+        var yesterday = DateTime.Today.AddDays(-1);
+        var item = TodoService.Add(state, "昨日未完成事项", yesterday);
+        var window = new TodoWidgetWindow(state);
+        ShowAndPump(window);
+        try
+        {
+            var list = Require<ItemsControl>(window, "TodoList");
+            var checkbox = FindVisualChildren<CheckBox>(list)
+                .Single(control => control.IsVisible && ReferenceEquals(control.DataContext, item));
+            checkbox.IsChecked = true;
+            Pump();
+            Assert(!list.Items.Contains(item), "完成后应从今日列表移除昨天的未完成事项");
+            Assert(item.IsCompleted && TodoService.ItemsForDate(state, yesterday).Contains(item),
+                "完成后应保留事项在原日历日期的记录");
+        }
+        finally
+        {
+            Close(window);
+        }
     }
 
     private static void TestTodoTodayCalendarMapping()
@@ -3238,7 +3266,10 @@ internal static class Program
                 {
                     throw new InvalidOperationException($"{viewName}条目缺少文件数据上下文");
                 }
-                if (item.ToolTip is not TextBlock tip)
+                // 图标视图的提示还带图片放大预览，文字放在 StackPanel 里；列表视图仍是单个 TextBlock。
+                var tip = item.ToolTip as TextBlock
+                    ?? (item.ToolTip as StackPanel)?.Children.OfType<TextBlock>().FirstOrDefault();
+                if (tip is null)
                 {
                     throw new InvalidOperationException($"{viewName}条目按钮应设置悬停提示");
                 }
