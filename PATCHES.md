@@ -4,8 +4,8 @@
 
 - 基线：官方 `keros68/binglan`
 - 本地根提交：`e4363cd`（内容等于官方 v0.9.0）
-- 当前：已合并 v0.9.11，分支 `custom-v093`，HEAD `4d10b13`
-- 自研提交：51 个（不含两次 upstream import）
+- 当前：已合并 v0.9.11，分支 `custom-v093`，HEAD `2516e10`
+- 自研提交：52 个（不含两次 upstream import）
 
 改官方共享文件的地方，就是下次升级的冲突点。下面每条都标了关键文件。
 
@@ -69,6 +69,7 @@
 | 拖出到资源管理器时写 `Preferred DropEffect=Move`，否则系统按复制处理（曾复制出重复 `微信.lnk`） | `FileBoxWindow.xaml.cs` | `d54a516` |
 | 拖动期间指针用 `ClipCursor` 锁在盒子内（每次移动补一次裁剪 + 坐标夹取），拖出交系统拖放那条路已删，贴边时图标整块留在面板里 | `FileBoxWindow.InternalDrag.cs`、`FileBoxWindow.xaml.cs` | `4d10b13` |
 | 拖到格子外（左右留白、行尾空白、最前面）按最近一格判落点，原先判成无落点会导致「拖到第一位，第一位不让开」 | `FileBoxWindow.InternalDrag.cs` | `4d10b13` |
+| 松手后图标叠图：列表重建时容器被复用，上一条目的平移/放大/投影/压暗跟着容器走，收尾前必须复位 | `FileBoxWindow.ReorderMotion.cs`、`FileBoxWindow.xaml.cs`、`FileBoxWindow.InternalDrag.cs` | `2516e10` |
 
 ## 五、桌面层与 z-order
 
