@@ -106,7 +106,6 @@ public partial class FileBoxWindow : WidgetWindowBase
         RefreshPinOpenButton();
         InitializeHoverReveal();
         InitializeUnclaimedFrameless();
-        DiagExpandProbe.Register(this);
         _autoCollapseTimer.Tick += (_, _) => OnAutoCollapseTimerTick();
         _dragExpandTimer.Tick += (_, _) => OnDragExpandTimerTick();
         _hoverExpandTimer.Tick += (_, _) => OnHoverExpandTimerTick();

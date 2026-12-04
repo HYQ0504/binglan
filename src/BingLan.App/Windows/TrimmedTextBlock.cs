@@ -43,7 +43,6 @@ public sealed class TrimmedTextBlock : Control
         // 名称是自绘的 FormattedText：接上可视树之前取到的 DPI 是 1.0，
         // 125% 缩放下首帧会按 96 DPI 栅格化，看着发糊；等真正显示出来再重排重绘一次。
         Loaded += (_, _) => RefreshForDpi(force: true);
-        DiagExpandProbe.RegisterName(this);
     }
 
     public string SourceText
@@ -142,7 +141,6 @@ public sealed class TrimmedTextBlock : Control
         formatted.TextAlignment = TextAlignment.Center;
         formatted.MaxTextWidth = width;
 
-        DiagExpandProbe.LogRender(this);
         drawingContext.PushClip(new RectangleGeometry(new Rect(RenderSize)));
         drawingContext.DrawText(formatted, new Point(0d, 0d));
         drawingContext.Pop();

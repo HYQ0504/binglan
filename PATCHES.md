@@ -100,7 +100,7 @@
 | `WidgetCoordinator` 调 `StopOverlapRefreshTimer()` 但整套计时器不在本地 | 删调用 |
 | `ScheduledShutdownService` 残留 `EnableShutdownPrivilege` 依赖已搬走的三个常量 | 整文件回退本地版本 |
 | **运行时** 打开收纳盒报 `XamlParseException`：`MinTileWidth` 上不能设 `DynamicResourceExtension` | `TileGridPanel.MinTileWidth` 改成依赖属性（取官方实现），`ffdf1ad` |
-| **观感** 收纳盒刚展开的一瞬间，图标名称文字发虚约 0.2 秒才变清晰 | 根元素加 `RenderOptions.ClearTypeHint="Enabled"`（动画期间文字被画进带 alpha 的中间层，ClearType 被关退化成灰度抗锯齿）；同时折叠/展开动画期间不再挂 `BitmapCache`，`b14bd84` |
+| **观感** 收纳盒刚展开的一瞬间，图标名称文字发虚约 0.2 秒才变清晰 | 根元素加 `RenderOptions.ClearTypeHint="Enabled"`（动画期间文字被画进带 alpha 的中间层，ClearType 被关退化成灰度抗锯齿）；同时折叠/展开动画期间不再挂 `BitmapCache`（缓存层自身也会把文字重采样一遍），`b14bd84`。**已实测确认现象消失** |
 
 ## 九、升级操作手册
 
