@@ -540,16 +540,28 @@ internal sealed class CleanDesktopAdapter : IDisposable
     private static void WriteCheckpoint(string path, CleanDesktopCheckpoint checkpoint)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temporaryPath = path + ".tmp";
-        File.WriteAllText(temporaryPath, checkpoint.Serialize());
-        File.Move(temporaryPath, path, true);
+        // 原地覆盖写，不写临时文件、不做 File.Move：移动覆盖会把上一版 checkpoint
+        // 送进回收站，用户会看到回收站里堆着 desktop-icons-recovery.json。
+        var bytes = new System.Text.UTF8Encoding(false).GetBytes(checkpoint.Serialize());
+        using var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        stream.SetLength(0);
+        stream.Write(bytes, 0, bytes.Length);
     }
 
     private static void TryDelete(string path)
     {
         try
         {
-            File.Delete(path);
+            if (!File.Exists(path))
+            {
+                return;
+            }
+            // 在配置目录里直接删会进回收站；先搬到系统临时目录再删，文件照样彻底消失。
+            var folder = Path.Combine(Path.GetTempPath(), "BingLan", "discard");
+            Directory.CreateDirectory(folder);
+            var discarded = Path.Combine(folder, Guid.NewGuid().ToString("N") + Path.GetExtension(path));
+            File.Move(path, discarded);
+            File.Delete(discarded);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

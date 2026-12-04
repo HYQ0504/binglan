@@ -1196,9 +1196,12 @@ internal sealed class TaskbarAdapter : IDisposable
     private static void WriteCheckpoint(string checkpointPath, TaskbarCheckpoint checkpoint)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(checkpointPath)!);
-        var temporaryPath = checkpointPath + ".tmp";
-        File.WriteAllText(temporaryPath, checkpoint.Serialize());
-        File.Move(temporaryPath, checkpointPath, true);
+        // 原地覆盖写，不写临时文件、不做 File.Move：移动覆盖会把上一版 checkpoint
+        // 送进回收站（部分机器上如此），用户会看到回收站里堆着 taskbar-recovery.json。
+        var bytes = new System.Text.UTF8Encoding(false).GetBytes(checkpoint.Serialize());
+        using var stream = new FileStream(checkpointPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        stream.SetLength(0);
+        stream.Write(bytes, 0, bytes.Length);
     }
 
     private static TaskbarCheckpoint? ReadCheckpoint(string path)
@@ -1217,11 +1220,33 @@ internal sealed class TaskbarAdapter : IDisposable
     {
         try
         {
-            File.Delete(path);
+            var discarded = MoveToDiscardFolder(path);
+            if (discarded is not null)
+            {
+                File.Delete(discarded);
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
         }
+    }
+
+    /// <summary>
+    /// 在配置目录里直接删文件会把文件送进回收站（这台机器上如此），
+    /// 所以先搬到系统临时目录再删：文件照样彻底消失，回收站里不留垃圾。
+    /// </summary>
+    private static string? MoveToDiscardFolder(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        var folder = Path.Combine(Path.GetTempPath(), "BingLan", "discard");
+        Directory.CreateDirectory(folder);
+        var destination = Path.Combine(folder, Guid.NewGuid().ToString("N") + Path.GetExtension(path));
+        File.Move(path, destination);
+        return destination;
     }
 
     private static void TryMove(string source, string destination)
