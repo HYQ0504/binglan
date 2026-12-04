@@ -937,6 +937,12 @@ public static class FileMappingService
         var ordered = box.Items.OrderBy(x => x.Order).ToList();
         ApplyOrder(ordered);
         box.Items = ordered;
+        // Keep a size + timestamp fingerprint per mapping so a file that disappears can
+        // later be found again among files that only had its name changed.
+        foreach (var item in ordered)
+        {
+            MissingFileFinder.CaptureFingerprint(item);
+        }
     }
 
     private static void ApplyOrder(IReadOnlyList<FileMappingState> ordered)

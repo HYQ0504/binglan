@@ -2352,6 +2352,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             else if (Equals(item.Header, "重新定位…"))
             {
                 item.Visibility = IsUnclaimedDesktop ? Visibility.Collapsed : locationVisibility;
+                PopulateMissingCandidates(item, tile);
             }
             else if (Equals(item.Header, "转移到其他文件收纳盒"))
             {
@@ -2515,9 +2516,10 @@ public partial class FileBoxWindow : WidgetWindowBase
 
     private void ApplyRelink(FileTile tile, string newPath)
     {
-        CaptureState();
+        PushUndo("重新定位");
         if (!FileMappingService.Relink(State, tile.Mapping.Id, newPath))
         {
+            DropLastUndo();
             StatusText.Text = "重新定位失败，请确认所选项目存在";
             return;
         }
@@ -2526,6 +2528,50 @@ public partial class FileBoxWindow : WidgetWindowBase
         ReloadItems();
         NotifyStateChanged();
         StatusText.Text = "已重新定位映射" + FormatMovedFrom(movedFrom);
+    }
+
+    /// <summary>
+    /// 失效条目在「重新定位…」里列出附近像它的文件——同名、同大小、修改时间接近的排序在前，
+    /// 只有用户点了其中一条才会把映射接过去，不做自动重连。
+    /// </summary>
+    private void PopulateMissingCandidates(System.Windows.Controls.MenuItem relinkParent, FileTile tile)
+    {
+        var find = relinkParent.Items.OfType<System.Windows.Controls.MenuItem>()
+            .FirstOrDefault(menuItem => Equals(menuItem.Tag, "MissingFind"));
+        if (find is null)
+        {
+            return;
+        }
+
+        find.Items.Clear();
+        if (!tile.IsMissing || tile.IsShellEntry)
+        {
+            find.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        IReadOnlyList<MissingCandidate> candidates;
+        try
+        {
+            candidates = MissingFileFinder.Find(tile.Mapping, DesktopFolderPath());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            candidates = [];
+        }
+
+        foreach (var candidate in candidates)
+        {
+            var menuItem = new System.Windows.Controls.MenuItem
+            {
+                Header = $"{Path.GetFileName(candidate.Path)}（{candidate.Reason}）",
+                Tag = candidate.Path
+            };
+            menuItem.Click += (_, _) => ApplyRelink(tile, candidate.Path);
+            find.Items.Add(menuItem);
+        }
+
+        find.Visibility = candidates.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void Open(FileTile tile)
