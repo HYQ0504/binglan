@@ -1,0 +1,153 @@
+# 定制移植清单（PATCHES）
+
+冰蓝桌面定制分支 `custom-v093` 的自研内容总账。升级官方版本时对着它走一遍，能少踩大半的坑。
+
+- 基线：官方 `keros68/binglan`
+- 本地根提交：`e4363cd`（内容等于官方 v0.9.0）
+- 当前：已合并 v0.9.11，HEAD 在 `custom-v093-0911`
+- 自研提交：42 个（不含两次 upstream import）
+
+改官方共享文件的地方，就是下次升级的冲突点。下面每条都标了关键文件。
+
+---
+
+## 一、顶栏
+
+| 功能 | 关键文件 | 提交 |
+| --- | --- | --- |
+| 电源按钮：睡眠 / 重启 / 关机 | `TopBarWindow.xaml.cs`、`ScheduledShutdownService.cs`、`SettingsWindow.TopBarEditor.cs`、`TopBarState.cs` | `b00ac96` |
+| 关机 / 重启不再二次确认，与睡眠一致 | `TopBarWindow.xaml.cs` | `20eeffa` |
+| 电源浮层纳入统一浮层管理，点空白或移开鼠标即关闭 | `TopBarWindow.SystemFlyouts.cs`、`TopBarWindow.xaml.cs` | `2271902` |
+| 显示桌面图标时隐藏顶栏（隐藏原因改为集合，避免和游戏模式互相覆盖） | `TopBarHost.cs`、`TopBarState.cs`、`WidgetCoordinator.cs` | `968fa53` |
+| 外设电量 MyFinder 数据源（无 BatteryHub 时回退） | `MyFinderBatteryCli.cs` | `248175c` |
+| 性能模块可拖动钉宽，数字位数变化不再左右晃 | `TopBarWindow.xaml.cs`、`TopBarState.cs` | `7475376` `da9c54b` |
+
+## 二、收纳盒 · 交互与置顶
+
+| 功能 | 关键文件 | 提交 |
+| --- | --- | --- |
+| **收纳盒内拖框选多个条目** | `FileBoxWindow.MarqueeSelect.cs`（新）、`FileBoxWindow.xaml`、`WidgetWindowBase.cs` | `29db241` |
+| 悬停 / 拖动文件时浮到最上层，右键不再下沉 | `FileBoxDragRaiseWatcher.cs`、`FileDragRules.cs`、`ShellSurfaceNativeMethods.cs` | `c3a7b29` `7b59ffb` |
+| 拖动置顶修复：工具提示遮挡、快速甩动、右键拖动 | 同上 | `f8a8f63` |
+| 展开守顶五连：持续置顶、被压住时再确认、折叠动画、被“保持Z序”吞掉、本拍新增被跳过 | `FileBoxWindow.HoverReveal.cs`、`FileBoxDragRaiseWatcher.cs`、`WidgetWindowBase.cs`、`FileBoxRaiseDiagnostics.cs` | `4ec9f3e` `94f06da` `c0deb61` `2517183` `6d719df` |
+| 右键菜单不抢置顶带最上 | `FileBoxWindow.xaml.cs`、`WidgetWindowBase.cs` | `55014fd` |
+| 盒子内拖文件到文件夹磁贴即移入（Ctrl 复制），拖出即移出 | `FileBoxWindow.xaml.cs` | `2b7c8a2` `1b9f828` |
+
+## 三、收纳盒 · 外观与文件名
+
+| 功能 | 关键文件 | 提交 |
+| --- | --- | --- |
+| 文件名按桌面规则两行截断、选中显示全名、盒子自动长高 | `FileBoxWindow.Expansion.cs`、`TrimmedTextBlock.cs`、`FileBoxWindow.xaml` | `600573e` `cf78ab8` |
+| 选中长名字：同色衬底、绘制在图标之上、不撑高盒子、不移动排布 | `TrimmedTextBlock.cs`、`FileBoxWindow.xaml` | `f8d119f` `ac6e113` `b00cb00` |
+| 磁贴高度不随名字行数与焦点变化 | `FileBoxWindow.xaml`、`TrimmedTextBlock.cs` | `5804c12` |
+| 图标排布恢复官方网格（统一行高、左上角起排） | `TileGridPanel.cs` | `e2d6223` |
+| 悬停磁贴浮出完整文件名与路径，不改布局 | `FileBoxWindow.xaml` | `9ac3144` |
+| 去掉点击 / 选中展开全名，只走悬停提示 | `FileBoxWindow.xaml(.cs)`、`TrimmedTextBlock.cs` | `df3803a` |
+
+## 四、收纳盒 · 右键菜单与文件功能
+
+| 功能 | 关键文件 | 提交 |
+| --- | --- | --- |
+| 删掉 5 个不常用开关，补排序子菜单 / 粘贴 / 刷新图标，锁定位置按窗口类型出现 | `FileBoxWindow.xaml.cs`、`WidgetWindowBase.cs`、`WidgetCoordinator.FileBoxGroups.cs` | `b4d4fbf` |
+| 新建文件夹，落在桌面并自动收进本盒 | `FileBoxWindow.xaml.cs` | `f97037a` |
+| 图片条目缩略图预览 | `ShellThumbnailProvider.cs`（新） | `16cd8c6` |
+| 打开方式改二级菜单、列推荐程序、带程序图标 | `OpenWithHandlerProvider.cs`（新）、`FileBoxWindow.xaml(.cs)` | `a53dde6` `61a431c` |
+| 按名称排序用 Explorer 同款自然排序；文件改写后自动重绘缩略图 | `FileMappingService.cs`、`LauncherIconCache.cs` | `13dfc70` |
+| 失效映射：改名跟随、预期删除登记、外部消失可撤销 | `FileMappingWatchService.cs`、`FileMappingService.cs` | `28b5242` |
+| 失效映射找回：按大小 + 修改时间留指纹，只列候选，点选才重连 | `MissingFileFinder.cs`（新）、`FileMappingService.cs`、`FileBoxWindow.xaml(.cs)` | `aa3ac34` |
+| 收纳盒 Ctrl+Z 撤销栈 | `FileBoxWindow.Undo.cs`（新）、`FileBoxWindow.Groups.cs` | `65f5b5e` |
+
+## 五、桌面层与 z-order
+
+| 功能 | 关键文件 | 提交 |
+| --- | --- | --- |
+| 抽出 `DesktopLayerArbiter`，层决策与 `SetWindowPos` 统一到一处（行为不变） | `DesktopLayerArbiter.cs`（新）、`WidgetWindowBase.cs`、`NativeMethods.cs` | `56c6c7f` |
+| 卡片层请求合并成同一拍，悬停 / 拖拽抬升与放回不再互相踩 | `CardLayerScheduler.cs`（新）、`WidgetCoordinator.cs` | `89b5dd3` |
+
+## 六、配置落盘（不进回收站）
+
+| 功能 | 关键文件 | 提交 |
+| --- | --- | --- |
+| 保存改为纯内容覆盖，不再产生任何删除动作 | `LocalStateStore.cs` | `538c64e` |
+| 修掉 `ReplaceFile` 备份参数把上一版备份丢进回收站 | `LocalStateStore.cs` | `0c534ef` |
+| checkpoint 改写与删除改道 | `CleanDesktopAdapter.cs`、`TaskbarAdapter.cs` | `9fdd4ae` |
+
+---
+
+## 七、v0.9.11 合并时的取舍
+
+官方整块重写了下面几处，都已按“以我的为准”处理，**下次升级不要又把官方版本接回来**：
+
+- `TopBarWindow.SystemFlyouts.cs` 官方 461 行电源浮层 —— 整文件回退，保留本地 `TopBarWindow.xaml.cs` 那套
+- `TopBarWindow.xaml.cs` 顶栏模块 switch —— 保留本地 `AddModule(...)` 的 Power 分支，删掉官方 `AddPowerModule(panel)` 那支
+- `ScheduledShutdownService.cs` —— 整文件保留本地版本；官方拆出的 `ShutdownPrivilegeScope.cs` 一并引入但本文件未切换
+- `WidgetCoordinator.FileBoxGroups.cs` 官方 0.9.10 重叠刷新计时器（`_overlapRefreshTimer`）—— **未移植**，已删掉 teardown 里的调用
+- `TopBarState.HideWhenDesktopIconsVisible` —— 保留本地默认 `= true` 的一份，删掉官方重复定义
+
+## 八、合并缝合记录（症状 → 修法）
+
+| 症状 | 修法 |
+| --- | --- |
+| `TopBarState` 重复定义 `HideWhenDesktopIconsVisible` | 删官方那份，保留本地 `= true` |
+| `DockItemComposer.IsKnownWindowHostPair` 被降级为 `private`，`DockBackgroundPinMatcher` 调不到 | 改回 `internal static` |
+| `FileBoxWindow.xaml` 残 `</Trigger>`，MC3000 | 改回 `</MultiDataTrigger>` |
+| `TrayOverflowController` 出现两个 `CloseVisiblePanelAsync()` | 第二个方法体改回 `CloseOwnedPanelCoreAsync(BootstrapFocus?, bool, bool)` 签名 |
+| 同一个 switch 里两个 `case TopBarModuleKind.Power`，CS0152 | 删官方那支 |
+| `WidgetCoordinator` 用 `TopBarSuppressionReason` 枚举，本地是 `HashSet<string>` | 换成 `IsSuppressedBy(TopBarSuppressDesktopIcons)` 等字符串常量 |
+| `TrayOverflowController` 调 `ShellSurfaceService.BeginSilentTrayBootstrapScope()` 不存在 | 该文件差异是纯新增，直接取官方版本 |
+| `IceBlueDockWindow` 缺字段 `_quickLinkWatchCts` | 补字段声明 |
+| `WidgetCoordinator` 订阅 `SystemEvents.SessionSwitch` 但无 `OnSessionSwitch` | 补官方实现，并在 teardown 里退订 |
+| `WidgetCoordinator` 调 `StopOverlapRefreshTimer()` 但整套计时器不在本地 | 删调用 |
+| `ScheduledShutdownService` 残留 `EnableShutdownPrivilege` 依赖已搬走的三个常量 | 整文件回退本地版本 |
+| **运行时** 打开收纳盒报 `XamlParseException`：`MinTileWidth` 上不能设 `DynamicResourceExtension` | `TileGridPanel.MinTileWidth` 改成依赖属性（取官方实现），`ffdf1ad` |
+
+## 九、升级操作手册
+
+```powershell
+$git='D:\tools\git\cmd\git.exe'; $dotnet='C:\Program Files\dotnet\dotnet.exe'
+cd D:\BingLanCustom\repo
+
+# 1. 查最新 tag（GitHub API 会限流，用 ls-remote）
+& $git ls-remote --tags https://github.com/keros68/binglan.git
+
+# 2. 取回
+& $git fetch --tags https://github.com/keros68/binglan.git refs/tags/v0.9.X:refs/tags/up-v0.9.X
+
+# 3. 接血缘（只需做一次，机器重装后才要重做）
+& $git replace --graft e4363cd 68f830a
+& $git merge-base HEAD up-v0.9.X     # 必须等于 68f830a
+
+# 4. 备份 + 合并（本地优先）
+& $git branch -f backup/pre-v0.9.X-HEAD
+& $git merge --no-ff --no-commit -X ours up-v0.9.X
+
+# 5. 循环编译，只筛 error
+& $dotnet build src\BingLan.App\BingLan.App.csproj -c Release -r win-x64 --no-restore -v:q 2>&1 |
+  Select-String ': error ' | Sort-Object -Unique
+
+# 6. 编译通过再提交（中文提交信息写文件，避免全角引号被当 pathspec）
+& $git -c user.name='HYQ' -c user.email='hyq@local' commit -F D:\BingLanCustom\msg.txt
+
+# 7. 发布 → 部署 → 打包
+& $dotnet publish src\BingLan.App\BingLan.App.csproj -c Release -r win-x64 --self-contained true -o D:\BingLanCustom\publish-X -v:q
+Get-Process BingLan | Stop-Process -Force; Start-Sleep 3
+robocopy D:\BingLanCustom\publish-X D:\BingLan /E /NFL /NDL /NJH /NJS /NP /R:2 /W:1   # 退出码 1/3 正常
+Start-Process D:\BingLan\BingLan.exe; Start-Sleep 16
+(Get-Item D:\BingLan\BingLan.exe).VersionInfo.ProductVersion
+```
+
+## 十、环境坑（两台机器通用）
+
+- **没有 VS / Windows SDK**：0.9.10 起 `Taskbar/native/build.ps1` 会 `throw`。绕过办法是把官方安装包里的 `BingLan.TaskbarGuard.exe` 放到
+  `src\BingLan.App\obj\taskbar-guard\Release\win-x64\`，并把 `LastWriteTime` 设为 **2030-01-01**，靠 MSBuild 增量判断跳过编译。**不要**删 csproj 里的 Target，会连带废掉 `Content Include` 的 `CopyToPublishDirectory`。
+- **bundle 传输**：`git bundle create` 会受 replace 影响，导出的包会额外要求 `68f830a`。生成时加 `$env:GIT_NO_REPLACE_OBJECTS='1'` 并显式带上 `refs/tags/up-v0.9.X`，就只依赖根提交 `e4363cd`。replace 不随包走，另一台要自己 `replace --graft`。
+- **不要在 .dll 里用 `Select-String -Encoding Unicode` 找字符串**，.NET 元数据是 UTF-8，要 `[Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes(...))`。
+- **`-X ours` 只对冲突块生效**，两边都改了同一区域时官方那侧会被整体丢弃 —— 所以每次都要过一遍 `git status`，确认没有把想要的官方新增一起丢掉。
+- 配置目录 `%LOCALAPPDATA%\BingLanWidgets` 里任何 Move / Replace / Remove-Item 都会进回收站，所以保存走 `OverwriteBytes` 原地写。
+
+## 十一、明确不做的事
+
+- 官方 0.9.10 重叠刷新计时器（收益低于改动风险）
+- 官方 0.9.11 电源浮层重构（已有自研版本并验证过）
+- 导出清单、顶栏磁盘空间、规则自动归类、布局按分辨率保存、最近改动面板、开机自检脚本
+- 失效映射自动重连（只提示候选，必须点选）
