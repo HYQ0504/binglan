@@ -728,6 +728,8 @@ public partial class FileBoxWindow : WidgetWindowBase
 
     protected override void OnClosed(EventArgs e)
     {
+        // 光标裁剪是全局状态，窗口没了还挂着会把鼠标困在盒子里。
+        ReleaseDragCursorClip();
         _autoCollapseTimer.Stop();
         _dragExpandTimer.Stop();
         _hoverExpandTimer.Stop();

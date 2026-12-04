@@ -19,7 +19,6 @@ public sealed partial class FileBoxWindow
 {
     private const double PointerDragScale = 1.08;
     private const double PointerDragReturnMs = 200;
-    private const double PointerDragOutMargin = 6;
 
     /// <summary>落点判定在格子中线两侧留的死区，避免指针贴着中线时来回翻。</summary>
     private const double PointerDragHysteresis = 7;
@@ -155,6 +154,9 @@ public sealed partial class FileBoxWindow
         PreviewMouseLeftButtonUp += OnPointerDragUp;
         LostMouseCapture += OnPointerDragLostCapture;
         Mouse.Capture(this, CaptureMode.SubTree);
+        // 盒子里的东西本来就是桌面上的，指针一旦滑出去就有可能被别的窗口接管、
+        // 变成复制或移动一份副本 —— 拖动期间干脆不许离开盒子。
+        ApplyDragCursorClip();
         return true;
     }
 
@@ -171,28 +173,11 @@ public sealed partial class FileBoxWindow
             return;
         }
 
-        var screenPoint = e.GetPosition(this);
-        if (screenPoint.X < -PointerDragOutMargin
-            || screenPoint.Y < -PointerDragOutMargin
-            || screenPoint.X > ActualWidth + PointerDragOutMargin
-            || screenPoint.Y > ActualHeight + PointerDragOutMargin)
-        {
-            // 盒子里的东西本来就是桌面上的，拖回桌面没有意义；
-            // 落到桌面上直接弹回去，别交给系统拖放（那边会复制/移动出一份副本）。
-            if (IsPointerOverDesktop())
-            {
-                FinishPointerDrag(commit: false);
-                e.Handled = true;
-                return;
-            }
-
-            // 拖出盒子去别处：交给系统拖放，跨盒子/拖到资源管理器/聊天窗口都走老路。
-            HandOffToSystemDrag();
-            e.Handled = true;
-            return;
-        }
-
-        var pointer = e.GetPosition(FileList);
+        // 拖动期间指针被 ClipCursor 锁在盒子里，这里每帧再补一次裁剪并夹一遍坐标：
+        // 截图工具、远程桌面之类的程序会临时把光标裁剪解掉，靠这一层兜住。
+        ApplyDragCursorClip();
+        var screenPoint = ClampIntoBox(e.GetPosition(this));
+        var pointer = PointerInListClamped();
         FollowPointer(drag, pointer);
 
         var under = TileAtPoint(screenPoint, drag.Tiles);
@@ -223,7 +208,6 @@ public sealed partial class FileBoxWindow
         e.Handled = true;
     }
 
-    /// <summary>让被拖的那格跟着鼠标走；面板布局没变，所以位移就是「指针 - 抓取点 - 原格子位置」。</summary>
     private static Point ToPoint(Vector vector) => new(vector.X, vector.Y);
 
     /// <summary>
@@ -303,15 +287,22 @@ public sealed partial class FileBoxWindow
         scale.ScaleY = value;
     }
 
-
-
-    private static void FollowPointer(PointerDragState drag, Point pointer)
+    /// <summary>
+    /// 让被拖的那格跟着鼠标走；面板布局没变，所以位移就是「指针 - 抓取点 - 原格子位置」。
+    /// 图标整块都夹在面板里，贴边时不会露半个身子（被裁掉一半看着像丢了）。
+    /// </summary>
+    private void FollowPointer(PointerDragState drag, Point pointer)
     {
+        var maxLeft = Math.Max(0, FileList.ActualWidth - drag.Container.ActualWidth);
+        var maxTop = Math.Max(0, FileList.ActualHeight - drag.Container.ActualHeight);
+        var left = Math.Clamp(pointer.X - drag.GrabOffset.X, 0, maxLeft);
+        var top = Math.Clamp(pointer.Y - drag.GrabOffset.Y, 0, maxTop);
+
         var translate = TileTranslateOf(drag.Container);
         translate.BeginAnimation(TranslateTransform.XProperty, null);
         translate.BeginAnimation(TranslateTransform.YProperty, null);
-        translate.X = pointer.X - drag.GrabOffset.X - drag.LayoutOrigin.X;
-        translate.Y = pointer.Y - drag.GrabOffset.Y - drag.LayoutOrigin.Y;
+        translate.X = left - drag.LayoutOrigin.X;
+        translate.Y = top - drag.LayoutOrigin.Y;
     }
 
     private void OnPointerDragUp(object sender, MouseButtonEventArgs e)
@@ -346,6 +337,7 @@ public sealed partial class FileBoxWindow
 
         _pointerDrag = null;
         DetachPointerDragHandlers();
+        ReleaseDragCursorClip();
         if (Mouse.Captured == this)
         {
             ReleaseMouseCapture();
@@ -411,76 +403,64 @@ public sealed partial class FileBoxWindow
         DragOutEnded?.Invoke();
     }
 
-    private void HandOffToSystemDrag()
+    /// <summary>把指针锁在盒子矩形内；裁剪是全局的，松手必须马上解掉。</summary>
+    private void ApplyDragCursorClip()
     {
-        if (_pointerDrag is not { } drag)
+        if (!IsVisible || ActualWidth <= 0 || ActualHeight <= 0)
         {
             return;
         }
 
-        _pointerDrag = null;
-        DetachPointerDragHandlers();
-        ClearFolderDropHint();
-        FileReorderIndicator.Visibility = Visibility.Collapsed;
-        ResetDraggedAppearance(drag.Container);
-
-        var translate = TileTranslateOf(drag.Container);
-        translate.BeginAnimation(TranslateTransform.XProperty, null);
-        translate.BeginAnimation(TranslateTransform.YProperty, null);
-        translate.X = 0;
-        translate.Y = 0;
-        Panel.SetZIndex(drag.Container, 0);
-
-        if (Mouse.Captured == this)
+        try
         {
-            ReleaseMouseCapture();
+            var topLeft = PointToScreen(new Point(0, 0));
+            var bottomRight = PointToScreen(new Point(ActualWidth, ActualHeight));
+            var rect = new NativeRect
+            {
+                Left = (int)Math.Floor(topLeft.X),
+                Top = (int)Math.Floor(topLeft.Y),
+                Right = (int)Math.Ceiling(bottomRight.X),
+                Bottom = (int)Math.Ceiling(bottomRight.Y),
+            };
+            if (rect.Right - rect.Left > 8 && rect.Bottom - rect.Top > 8)
+            {
+                ClipCursor(ref rect);
+            }
         }
-
-        ResetTileOffsetsImmediately();
-        _isTileOrFileDragActive = false;
-        RunSystemDrag(drag.Container, drag.Tiles);
+        catch (InvalidOperationException)
+        {
+            // 窗口还没上屏时算不出屏幕坐标，下一帧再锁。
+        }
     }
+
+    private static void ReleaseDragCursorClip() => ClipCursor(IntPtr.Zero);
+
+    /// <summary>把窗口坐标夹进盒子内，越界时按边缘算。</summary>
+    private Point ClampIntoBox(Point point) => new(
+        Math.Clamp(point.X, 0, Math.Max(0, ActualWidth)),
+        Math.Clamp(point.Y, 0, Math.Max(0, ActualHeight)));
+
+    /// <summary>当前的指针位置（已夹进盒子内），换算到列表坐标。</summary>
+    private Point PointerInListClamped() => TranslatePoint(ClampIntoBox(Mouse.GetPosition(this)), FileList);
 
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct NativePoint
+    private struct NativeRect
     {
-        public int X;
+        public int Left;
 
-        public int Y;
+        public int Top;
+
+        public int Right;
+
+        public int Bottom;
     }
 
     [DllImport("user32.dll")]
-    private static extern bool GetCursorPos(out NativePoint point);
+    private static extern bool ClipCursor(ref NativeRect rect);
 
     [DllImport("user32.dll")]
-    private static extern IntPtr WindowFromPoint(NativePoint point);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int GetClassName(IntPtr hwnd, StringBuilder buffer, int maxCount);
-
-    /// <summary>光标当前是否压在桌面上（桌面图标藏着时是 Progman/WorkerW）。</summary>
-    private static bool IsPointerOverDesktop()
-    {
-        if (!GetCursorPos(out var cursor))
-        {
-            return false;
-        }
-
-        var hwnd = WindowFromPoint(cursor);
-        if (hwnd == IntPtr.Zero)
-        {
-            return true;
-        }
-
-        var buffer = new StringBuilder(64);
-        GetClassName(hwnd, buffer, buffer.Capacity);
-        return buffer.ToString() switch
-        {
-            "Progman" or "WorkerW" or "SHELLDLL_DefView" or "SysListView32" => true,
-            _ => false,
-        };
-    }
+    private static extern bool ClipCursor(IntPtr rect);
 
     private static FrameworkElement? FindNamedDescendant(DependencyObject root, string name)
     {
@@ -512,7 +492,8 @@ public sealed partial class FileBoxWindow
             return;
         }
 
-        FollowPointer(drag, Mouse.GetPosition(FileList));
+        ApplyDragCursorClip();
+        FollowPointer(drag, PointerInListClamped());
     }
 
     private void DetachPointerDragHandlers()
@@ -582,7 +563,31 @@ public sealed partial class FileBoxWindow
             return (slot.Id, after);
         }
 
-        return null;
+        // 指针落在格子外（盒子左右留白、某行末尾的空白、拖到最前面去了）时不能判成
+        // “没有落点”——那样会把条目算到队尾。按离得最近的一格算，行的优先于列。
+        (Guid Id, Rect Bounds)? nearest = null;
+        var bestDistance = double.MaxValue;
+        foreach (var slot in drag.SlotRects)
+        {
+            var dx = Math.Max(0, Math.Max(slot.Bounds.Left - pointerInList.X, pointerInList.X - slot.Bounds.Right));
+            var dy = Math.Max(0, Math.Max(slot.Bounds.Top - pointerInList.Y, pointerInList.Y - slot.Bounds.Bottom));
+            var distance = (dy * 1000) + dx;
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                nearest = (slot.Id, slot.Bounds);
+            }
+        }
+
+        if (nearest is not { } hit)
+        {
+            return null;
+        }
+
+        var beforeOrAfter = vertical
+            ? pointerInList.Y >= hit.Bounds.Top + hit.Bounds.Height / 2
+            : pointerInList.X >= hit.Bounds.Left + hit.Bounds.Width / 2;
+        return (hit.Id, beforeOrAfter);
     }
 
     /// <summary>指针是否落在文件夹磁贴的“换位带”（左右/上下边缘），是的话按换位而不是拖进去。</summary>
