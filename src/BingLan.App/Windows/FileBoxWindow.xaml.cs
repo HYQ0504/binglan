@@ -176,6 +176,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             _lastFolderTargetLog = null;
             HighlightFolderTile(null);
             FileReorderIndicator.Visibility = Visibility.Collapsed;
+            ClearReorderPreview();
             _externalDragOver = false;
             _dragExpandTimer.Stop();
             if (_expandedForExternalDrag && !IsCursorInsideWindow())
@@ -1092,9 +1093,17 @@ public partial class FileBoxWindow : WidgetWindowBase
     private void Window_DragOver(object sender, System.Windows.DragEventArgs e)
     {
         // 拖到某个文件夹磁贴上：像资源管理器一样把文件移进去（按住 Ctrl 复制）。
+        // 但盒子内部的拖拽落在磁贴左右（列表模式为上下）边缘时，按“换位”处理，
+        // 这样文件夹也能被挪到别的位置，而不是只能拖进去。
         var folderTarget = GetFolderDropTarget(e);
-        TrackFolderDropTarget(e, folderTarget);
         var payloadOverFolder = GetBoxDragPayload(e);
+        if (folderTarget is not null
+            && payloadOverFolder?.SourceBoxId == State.Id
+            && IsInFolderReorderBand(e, folderTarget))
+        {
+            folderTarget = null;
+        }
+        TrackFolderDropTarget(e, folderTarget);
         if (folderTarget is not null)
         {
             var copyInto = (e.KeyStates & System.Windows.DragDropKeyStates.ControlKey) != 0;
@@ -1122,11 +1131,13 @@ public partial class FileBoxWindow : WidgetWindowBase
             if (GetFileReorderTarget(e, payload) is { } destination)
             {
                 ShowFileReorderIndicator(destination.Container, destination.After);
+                UpdateReorderPreview(payload, destination.ItemId, destination.After);
                 e.Effects = System.Windows.DragDropEffects.Link;
             }
             else
             {
                 FileReorderIndicator.Visibility = Visibility.Collapsed;
+                UpdateReorderPreview(payload, null, after: false);
             }
             e.Handled = true;
             return;
@@ -1249,6 +1260,10 @@ public partial class FileBoxWindow : WidgetWindowBase
                 {
                     ReorderMappings(payload.MappingIds, destination.ItemId, destination.After);
                 }
+                else
+                {
+                    ClearReorderPreview();
+                }
             }
             else if (ResolveBoxAndTab(payload.SourceBoxId) is { } resolved)
             {
@@ -1282,6 +1297,20 @@ public partial class FileBoxWindow : WidgetWindowBase
         EndExternalDropCleanup(restoreCollapse);
     }
 
+    private void ReorderMappings(Guid[] mappingIds, Guid targetId, bool after)
+    {
+        // 先记下松手瞬间每个图标看到的位置，重排后再从这里滑到新格子。
+        var origins = CaptureTileOrigins();
+        _reorderPreviewKey = string.Empty;
+        CaptureState();
+        if (FileMappingService.Reorder(State, mappingIds, targetId, after))
+        {
+            _pendingSorts.Remove(State.Id);
+            ReloadItems();
+            AnimateReorderSettle(origins);
+            NotifyStateChanged();
+        }
+    }
     private string? _folderDropHintBefore;
 
     private string? _lastFolderTargetLog;
@@ -1801,17 +1830,6 @@ public partial class FileBoxWindow : WidgetWindowBase
         FileReorderIndicator.Visibility = Visibility.Visible;
     }
 
-    private void ReorderMappings(Guid[] mappingIds, Guid targetId, bool after)
-    {
-        CaptureState();
-        if (FileMappingService.Reorder(State, mappingIds, targetId, after))
-        {
-            _pendingSorts.Remove(State.Id);
-            ReloadItems();
-            NotifyStateChanged();
-        }
-    }
-
     private System.Windows.Point? _tileDragStart;
 
     // A tile can be dragged out to external apps/Dock (copy or link only; Move is never
@@ -1879,6 +1897,7 @@ public partial class FileBoxWindow : WidgetWindowBase
         finally
         {
             FileReorderIndicator.Visibility = Visibility.Collapsed;
+            ClearReorderPreview();
             _isTileOrFileDragActive = false;
             RefreshAutoCollapseTimer();
             RefreshHoverRevealState();
@@ -2396,6 +2415,10 @@ public partial class FileBoxWindow : WidgetWindowBase
             {
                 PopulateTransferTargets(item, [tile]);
             }
+            else if (Equals(item.Tag, "Compress"))
+            {
+                item.IsEnabled = IsCompressMenuItemEnabled(tile);
+            }
         }
     }
 
@@ -2880,6 +2903,14 @@ public partial class FileBoxWindow : WidgetWindowBase
                     break;
                 case "BatchTransfer":
                     PopulateTransferTargets(item, selected);
+                    break;
+                case "BatchCompress":
+                    var compressible = selected
+                        .Count(tile => !tile.IsShellEntry && !tile.IsMissing);
+                    item.IsEnabled = compressible > 0 && !_compressing;
+                    item.Header = compressible > 1
+                        ? $"压缩所选 {compressible} 项为 ZIP"
+                        : "压缩为 ZIP";
                     break;
             }
         }

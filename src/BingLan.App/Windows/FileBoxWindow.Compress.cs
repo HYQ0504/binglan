@@ -1,0 +1,149 @@
+using System.IO;
+using System.IO.Compression;
+using System.Windows;
+
+namespace BingLan.App.Windows;
+
+/// <summary>
+/// 右键“压缩为 ZIP”：就地生成压缩包，不移动原文件。
+/// 单个文件 → 同名 .zip；单个文件夹 → 含该文件夹目录的 .zip；多选 → “压缩文件.zip”。
+/// </summary>
+public sealed partial class FileBoxWindow
+{
+    private bool _compressing;
+
+    private void CompressTile_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not FileTile tile
+            || tile.IsShellEntry || tile.IsMissing)
+        {
+            return;
+        }
+
+        CompressPathsAsync([tile.Path]);
+    }
+
+    private void BatchCompress_Click(object sender, RoutedEventArgs e)
+    {
+        var paths = SelectedTiles()
+            .Where(tile => !tile.IsShellEntry && !tile.IsMissing)
+            .Select(tile => tile.Path)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (paths.Length > 0)
+        {
+            CompressPathsAsync(paths);
+        }
+    }
+
+    private async void CompressPathsAsync(string[] paths)
+    {
+        if (_compressing || paths.Length == 0)
+        {
+            return;
+        }
+
+        var target = BuildArchivePath(paths);
+        if (target is null)
+        {
+            StatusText.Text = "无法确定压缩包位置，可能没有写入权限";
+            return;
+        }
+
+        _compressing = true;
+        StatusText.Text = paths.Length == 1
+            ? "正在压缩…"
+            : $"正在压缩 {paths.Length} 个项目…";
+        try
+        {
+            await Task.Run(() => CreateArchive(paths, target));
+            StatusText.Text = $"已压缩为“{Path.GetFileName(target)}”";
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException or NotSupportedException
+            or ArgumentException or InvalidDataException)
+        {
+            StatusText.Text = $"压缩失败：{exception.Message}";
+        }
+        finally
+        {
+            _compressing = false;
+            ReloadItems();
+        }
+    }
+
+    /// <summary>压缩包的落点：第一条项目的所在目录；同名文件自动加 (2)(3) 后缀。</summary>
+    private static string? BuildArchivePath(IReadOnlyList<string> paths)
+    {
+        var first = paths[0];
+        var directory = Directory.Exists(first)
+            ? Path.GetDirectoryName(first.TrimEnd(Path.DirectorySeparatorChar))
+            : Path.GetDirectoryName(first);
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+        {
+            return null;
+        }
+
+        var baseName = paths.Count == 1
+            ? Directory.Exists(first)
+                ? new DirectoryInfo(first.TrimEnd(Path.DirectorySeparatorChar)).Name
+                : Path.GetFileNameWithoutExtension(first)
+            : "压缩文件";
+        if (string.IsNullOrWhiteSpace(baseName))
+        {
+            baseName = "压缩文件";
+        }
+
+        var candidate = Path.Combine(directory, baseName + ".zip");
+        for (var index = 2; File.Exists(candidate) && index < 1000; index++)
+        {
+            candidate = Path.Combine(directory, $"{baseName} ({index}).zip");
+        }
+
+        return candidate;
+    }
+
+    private static void CreateArchive(IReadOnlyList<string> paths, string archivePath)
+    {
+        // 先写临时文件再改名，压到一半失败不会留下半个 zip。
+        var temp = archivePath + ".tmp";
+        if (File.Exists(temp))
+        {
+            File.Delete(temp);
+        }
+
+        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+        using (var archive = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            foreach (var path in paths)
+            {
+                if (Directory.Exists(path))
+                {
+                    AddDirectory(archive, path);
+                }
+                else if (File.Exists(path))
+                {
+                    archive.CreateEntryFromFile(path, Path.GetFileName(path), CompressionLevel.Optimal);
+                }
+            }
+        }
+
+        File.Move(temp, archivePath, overwrite: true);
+    }
+
+    private static void AddDirectory(ZipArchive archive, string directory)
+    {
+        var root = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var rootName = Path.GetFileName(root);
+        var rootParent = Path.GetDirectoryName(root) ?? root;
+        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        {
+            var relative = Path.GetRelativePath(rootParent, file).Replace('\\', '/');
+            var entryName = string.IsNullOrEmpty(rootName) ? Path.GetFileName(file) : relative;
+            archive.CreateEntryFromFile(file, entryName, CompressionLevel.Optimal);
+        }
+    }
+
+    private bool IsCompressMenuItemEnabled(FileTile? tile) =>
+        !_compressing && tile is { IsShellEntry: false, IsMissing: false };
+}
