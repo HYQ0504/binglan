@@ -1880,6 +1880,8 @@ public partial class FileBoxWindow : WidgetWindowBase
         RefreshAutoCollapseTimer();
         NotifyOverlapLayoutChanged();
         DragOutStarted?.Invoke();
+        // 放大 + 投影要在 DoDragDrop 之前设好：系统拖影就是按那一刻的样子抓的。
+        BeginTileDragLift(draggedTiles);
         var droppedEffect = System.Windows.DragDropEffects.None;
         try
         {
@@ -1898,6 +1900,7 @@ public partial class FileBoxWindow : WidgetWindowBase
         {
             FileReorderIndicator.Visibility = Visibility.Collapsed;
             ClearReorderPreview();
+            EndTileDragLift();
             _isTileOrFileDragActive = false;
             RefreshAutoCollapseTimer();
             RefreshHoverRevealState();

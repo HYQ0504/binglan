@@ -3,6 +3,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Threading;
 
 namespace BingLan.App.Windows;
 
@@ -12,11 +14,18 @@ namespace BingLan.App.Windows;
 /// </summary>
 public sealed partial class FileBoxWindow
 {
-    private const double ReorderShiftMs = 140;
-    private const double ReorderSettleMs = 190;
+    private const double ReorderShiftMs = 220;
+    private const double ReorderSettleMs = 260;
+    private const double ReorderLiftMs = 120;
+    private const double ReorderLiftScale = 1.06;
+    private const double ReorderPlaceholderOpacity = 0.35;
+    private const double ReorderSettleBackAmplitude = 0.3;
 
     /// <summary>当前预览的排列（用映射 id 串起来），没变就不重启动画。</summary>
     private string _reorderPreviewKey = string.Empty;
+
+    /// <summary>正在被拖的磁贴容器，松手后要把放大/投影/压暗都收回去。</summary>
+    private readonly List<FrameworkElement> _liftedTiles = new();
 
     /// <summary>落点落在文件夹磁贴的这些边缘比例内时，按“换位”而不是“拖入”处理。</summary>
     private const double FolderReorderBandRatio = 0.22;
@@ -57,7 +66,20 @@ public sealed partial class FileBoxWindow
     {
         try
         {
-            return container.TransformToAncestor(FileList).Transform(new Point(0, 0));
+            var origin = container.TransformToAncestor(FileList).Transform(new Point(0, 0));
+            // 拖起时容器带着 1.06 的居中缩放，左上角会往外偏一点，这里折算回格子位置。
+            if (container.RenderTransform is TransformGroup group
+                && group.Children.Count > 1
+                && group.Children[0] is ScaleTransform scale
+                && container.ActualWidth > 0
+                && container.ActualHeight > 0)
+            {
+                origin = new Point(
+                    origin.X + (scale.ScaleX - 1) * container.ActualWidth / 2,
+                    origin.Y + (scale.ScaleY - 1) * container.ActualHeight / 2);
+            }
+
+            return origin;
         }
         catch (InvalidOperationException)
         {
@@ -109,7 +131,7 @@ public sealed partial class FileBoxWindow
                         continue;
                     }
 
-                    StartTileOffset(container, dx, dy, ReorderSettleMs);
+                    StartTileOffset(container, dx, dy, ReorderSettleMs, springy: true);
                 }
             }),
             System.Windows.Threading.DispatcherPriority.Loaded);
@@ -173,7 +195,8 @@ public sealed partial class FileBoxWindow
         _reorderPreviewKey = string.Empty;
         foreach (var tile in _items)
         {
-            if (TileContainer(tile) is { RenderTransform: TranslateTransform transform } container
+            if (TileContainer(tile) is { } container
+                && TileTranslateOf(container) is { } transform
                 && (Math.Abs(transform.X) > 0.01 || Math.Abs(transform.Y) > 0.01))
             {
                 StartTileOffset(container, 0, 0, ReorderShiftMs);
@@ -181,18 +204,67 @@ public sealed partial class FileBoxWindow
         }
     }
 
-    /// <summary>给磁贴容器套一个位移并滑到目标偏移；动画结束后清掉，避免影响后续布局判断。</summary>
-    private static void StartTileOffset(FrameworkElement container, double dx, double dy, double milliseconds)
+    /// <summary>
+    /// 容器统一用「缩放 + 平移」一组变换：缩放负责拖起时放大，平移负责让位/落位滑动。
+    /// </summary>
+    private static TransformGroup EnsureTileTransform(FrameworkElement container)
     {
-        if (container.RenderTransform is not TranslateTransform transform)
+        if (container.RenderTransform is TransformGroup existing
+            && existing.Children.Count > 1
+            && existing.Children[0] is ScaleTransform
+            && existing.Children[1] is TranslateTransform)
         {
-            transform = new TranslateTransform();
-            container.RenderTransform = transform;
+            return existing;
         }
 
+        double x = 0;
+        double y = 0;
+        if (container.RenderTransform is TranslateTransform moved)
+        {
+            x = moved.X;
+            y = moved.Y;
+        }
+        else if (container.RenderTransform is TransformGroup legacy)
+        {
+            foreach (var child in legacy.Children)
+            {
+                if (child is TranslateTransform inner)
+                {
+                    x = inner.X;
+                    y = inner.Y;
+                    break;
+                }
+            }
+        }
+
+        var group = new TransformGroup();
+        group.Children.Add(new ScaleTransform(1, 1));
+        group.Children.Add(new TranslateTransform(x, y));
+        container.RenderTransformOrigin = new Point(0.5, 0.5);
+        container.RenderTransform = group;
+        return group;
+    }
+
+    private static TranslateTransform TileTranslateOf(FrameworkElement container) =>
+        (TranslateTransform)EnsureTileTransform(container).Children[1];
+
+    private static ScaleTransform TileScaleOf(FrameworkElement container) =>
+        (ScaleTransform)EnsureTileTransform(container).Children[0];
+
+    /// <summary>给磁贴容器套一个位移并滑到目标偏移；动画结束后清掉，避免影响后续布局判断。</summary>
+    private static void StartTileOffset(
+        FrameworkElement container,
+        double dx,
+        double dy,
+        double milliseconds,
+        bool springy = false)
+    {
+        var transform = TileTranslateOf(container);
         transform.BeginAnimation(TranslateTransform.XProperty, null);
         transform.BeginAnimation(TranslateTransform.YProperty, null);
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        EasingFunctionBase ease = springy
+            ? new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = ReorderSettleBackAmplitude }
+            : new CubicEase { EasingMode = EasingMode.EaseOut };
         var duration = TimeSpan.FromMilliseconds(milliseconds);
         transform.BeginAnimation(
             TranslateTransform.XProperty,
@@ -205,7 +277,9 @@ public sealed partial class FileBoxWindow
         vertical.Completed += (_, _) =>
         {
             // 动画走完把偏移归零，容器回到面板给的位置，后续快照才准。
-            if (container.RenderTransform is TranslateTransform finished)
+            if (container.RenderTransform is TransformGroup group
+                && group.Children.Count > 1
+                && group.Children[1] is TranslateTransform finished)
             {
                 finished.BeginAnimation(TranslateTransform.XProperty, null);
                 finished.BeginAnimation(TranslateTransform.YProperty, null);
@@ -214,6 +288,92 @@ public sealed partial class FileBoxWindow
             }
         };
         transform.BeginAnimation(TranslateTransform.YProperty, vertical);
+    }
+
+    /// <summary>
+    /// 拖起来的观感：被拖的磁贴先放大并加投影（系统的拖影就是按这一刻的样子抓的），
+    /// 等拖影飞出去以后再把原位那一份压暗，当成“空位占位”。
+    /// </summary>
+    private void BeginTileDragLift(IEnumerable<FileTile> tiles)
+    {
+        EndTileDragLift();
+        foreach (var tile in tiles)
+        {
+            if (TileContainer(tile) is not { } container)
+            {
+                continue;
+            }
+
+            var scale = TileScaleOf(container);
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            scale.ScaleX = ReorderLiftScale;
+            scale.ScaleY = ReorderLiftScale;
+            container.Effect = new DropShadowEffect
+            {
+                BlurRadius = 16,
+                ShadowDepth = 3,
+                Direction = 270,
+                Opacity = 0.38,
+                Color = Colors.Black,
+            };
+            _liftedTiles.Add(container);
+        }
+
+        if (_liftedTiles.Count > 0)
+        {
+            // 拖影在 DoDragDrop 一开始就抓好了，抓完再把原位压暗，否则拖影也会跟着变淡。
+            Dispatcher.BeginInvoke(new Action(DimLiftedTiles), DispatcherPriority.Background);
+        }
+    }
+
+    private void DimLiftedTiles()
+    {
+        foreach (var container in _liftedTiles)
+        {
+            container.BeginAnimation(
+                OpacityProperty,
+                new DoubleAnimation(ReorderPlaceholderOpacity, TimeSpan.FromMilliseconds(ReorderLiftMs))
+                {
+                    FillBehavior = FillBehavior.HoldEnd,
+                });
+        }
+    }
+
+    /// <summary>松手/取消：放大、投影、压暗一起收回原样。</summary>
+    private void EndTileDragLift()
+    {
+        if (_liftedTiles.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var container in _liftedTiles)
+        {
+            var element = container;
+            var scale = TileScaleOf(element);
+            var duration = TimeSpan.FromMilliseconds(ReorderLiftMs);
+            element.BeginAnimation(
+                OpacityProperty,
+                new DoubleAnimation(1, duration) { FillBehavior = FillBehavior.Stop });
+            var settle = new DoubleAnimation(1, duration)
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop,
+            };
+            settle.Completed += (_, _) =>
+            {
+                scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                scale.ScaleX = 1;
+                scale.ScaleY = 1;
+                element.Effect = null;
+            };
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, settle);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, settle.Clone());
+        }
+
+        _liftedTiles.Clear();
     }
 
     /// <summary>光标是否落在文件夹磁贴的“换位带”（左右/上下边缘）上。</summary>
