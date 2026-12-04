@@ -4,8 +4,8 @@
 
 - 基线：官方 `keros68/binglan`
 - 本地根提交：`e4363cd`（内容等于官方 v0.9.0）
-- 当前：已合并 v0.9.11，HEAD 在 `custom-v093-0911`
-- 自研提交：42 个（不含两次 upstream import）
+- 当前：已合并 v0.9.11，分支 `custom-v093`，HEAD `bf9ed84`
+- 自研提交：50 个（不含两次 upstream import）
 
 改官方共享文件的地方，就是下次升级的冲突点。下面每条都标了关键文件。
 
@@ -21,6 +21,7 @@
 | 显示桌面图标时隐藏顶栏（隐藏原因改为集合，避免和游戏模式互相覆盖） | `TopBarHost.cs`、`TopBarState.cs`、`WidgetCoordinator.cs` | `968fa53` |
 | 外设电量 MyFinder 数据源（无 BatteryHub 时回退） | `MyFinderBatteryCli.cs` | `248175c` |
 | 性能模块可拖动钉宽，数字位数变化不再左右晃 | `TopBarWindow.xaml.cs`、`TopBarState.cs` | `7475376` `da9c54b` |
+| 双击桌面临时看图标时顶栏同样让开（原先 `_temporaryNativeDesktopActive` 会提前清掉抑制） | `WidgetCoordinator.cs`、`TopBarVisibilityRules.cs` | `bf9ed84` |
 
 ## 二、收纳盒 · 交互与置顶
 
@@ -58,8 +59,14 @@
 | 收纳盒 Ctrl+Z 撤销栈 | `FileBoxWindow.Undo.cs`（新）、`FileBoxWindow.Groups.cs` | `65f5b5e` |
 | 右键「压缩为 ZIP」：单个 / 多选都能压，落点按 Explorer 习惯，重名自动加 ` (2)` | `FileBoxWindow.Compress.cs`（新）、`FileBoxWindow.xaml(.cs)` | `a1977d8` |
 | 拖动换位：拖动时后续图标自动让位滑动，松手落位补间动画；磁贴左右各 22% 为「换位带」 | `FileBoxWindow.ReorderMotion.cs`（新）、`FileBoxWindow.xaml.cs` | `a1977d8` |
-| 显示桌面图标时 Windows 任务栏改常显、图标藏起来再还原（含注册表持久化与强杀重启兜底标记） | `WidgetCoordinator.cs`、`TaskbarAdapter.cs` | 见本轮提交 |
-| 盒子内拖拽改成「手机桌面」式：图标自己跟手（放大 1.08 + 投影），邻居按落点让位滑动，松手滑进格子；拖出盒子才交回系统拖放 | `FileBoxWindow.InternalDrag.cs`（新）、`FileBoxWindow.xaml.cs` | 本次提交 |
+| 显示桌面图标时 Windows 任务栏改常显、图标藏起来再还原（含注册表持久化与强杀重启兜底标记） | `WidgetCoordinator.cs`、`TaskbarAdapter.cs` | `52ab0b7` |
+| 盒子内拖拽改成「手机桌面」式：图标自己跟手（放大 1.08 + 投影），邻居按落点让位滑动，松手滑进格子；拖出盒子才交回系统拖放 | `FileBoxWindow.InternalDrag.cs`（新）、`FileBoxWindow.xaml.cs` | `3f98620` |
+| 拖起手感：放大 1.08 + 投影，换位改成弹性补间 | `FileBoxWindow.ReorderMotion.cs` | `51e9232` |
+| 修卡顿抖动：跟手按帧走（`CompositionTarget.Rendering`）、邻居改「追赶」（`ReorderOffsetTauSeconds=0.045`）、拖起时快照格子、7px 死区 | `FileBoxWindow.InternalDrag.cs` | `1790d85` |
+| 底衬回透明（不再有白卡片），「放进文件夹」与「换位」两套动作分开：目标放大 1.14 + 蓝光晕 + 底栏提示，被拖缩到 0.80 | `FileBoxWindow.InternalDrag.cs` | `d9bedea` |
+| 拖起来重影收口：拖起时隐藏文字与选中框、关 ToolTip、命中判定排除被拖磁贴（否则「对准文件夹」分支永远不触发） | `FileBoxWindow.InternalDrag.cs`、`FileBoxWindow.xaml.cs` | `d54a516` |
+| 拖动时名字跟着图标走；拖到桌面上松手直接弹回，绝不放行（盒子里的本来就是桌面上的东西） | `FileBoxWindow.InternalDrag.cs` | `e081cbf` |
+| 拖出到资源管理器时写 `Preferred DropEffect=Move`，否则系统按复制处理（曾复制出重复 `微信.lnk`） | `FileBoxWindow.xaml.cs` | `d54a516` |
 
 ## 五、桌面层与 z-order
 
