@@ -258,6 +258,7 @@
                                        Foreground="#B8FFFFFF"
                                        TextWrapping="Wrap"/>
                         </StackPanel>
+                    </ToolTip>
                 </Button.ToolTip>
                 <Button.Template>
                     <ControlTemplate TargetType="Button">
