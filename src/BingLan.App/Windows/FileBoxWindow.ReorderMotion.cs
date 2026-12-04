@@ -19,10 +19,29 @@ public sealed partial class FileBoxWindow
     private const double ReorderLiftMs = 120;
     private const double ReorderLiftScale = 1.06;
     private const double ReorderPlaceholderOpacity = 0.35;
-    private const double ReorderSettleBackAmplitude = 0.3;
+    private const double ReorderSettleBackAmplitude = 0.12;
 
-    /// <summary>当前预览的排列（用映射 id 串起来），没变就不重启动画。</summary>
+    /// <summary>当前预览的排列（用映射 id 串起来），没变就不重算目标。</summary>
     private string _reorderPreviewKey = string.Empty;
+
+    /// <summary>
+    /// 让位偏移改成「每帧追一点目标值」而不是「启动一条新动画」：
+    /// 指针快速掠过、目标反复变化时不会把动画打断再从头来，也就不会抖。
+    /// </summary>
+    private sealed class TileOffsetState
+    {
+        public double X;
+        public double Y;
+        public double TargetX;
+        public double TargetY;
+    }
+
+    private readonly Dictionary<FrameworkElement, TileOffsetState> _tileOffsets = new();
+    private bool _offsetTickerHooked;
+    private long _offsetLastTick;
+
+    /// <summary>偏移追赶的时间常数：越小越快跟手。</summary>
+    private const double ReorderOffsetTauSeconds = 0.045;
 
     /// <summary>正在被拖的磁贴容器，松手后要把放大/投影/压暗都收回去。</summary>
     private readonly List<FrameworkElement> _liftedTiles = new();
@@ -168,24 +187,29 @@ public sealed partial class FileBoxWindow
             return;
         }
 
-        for (var oldIndex = 0; oldIndex < order.Count; oldIndex++)
+        foreach (var tile in _items)
         {
-            var id = order[oldIndex];
-            var newIndex = newOrder.IndexOf(id);
-            if (newIndex < 0 || newIndex == oldIndex || movingSet.Contains(id))
+            var id = tile.Mapping.Id;
+            if (movingSet.Contains(id))
             {
                 continue;
             }
 
-            if (_items.FirstOrDefault(tile => tile.Mapping.Id == id) is not { } tile
-                || TileContainer(tile) is not { } container)
+            var oldIndex = order.IndexOf(id);
+            var newIndex = newOrder.IndexOf(id);
+            if (oldIndex < 0 || newIndex < 0)
+            {
+                continue;
+            }
+
+            if (TileContainer(tile) is not { } container)
             {
                 continue;
             }
 
             var from = slots.PositionOf(oldIndex);
             var to = slots.PositionOf(newIndex);
-            StartTileOffset(container, to.X - from.X, to.Y - from.Y, ReorderShiftMs);
+            SetTileOffsetTarget(container, to.X - from.X, to.Y - from.Y);
         }
     }
 
@@ -195,12 +219,138 @@ public sealed partial class FileBoxWindow
         _reorderPreviewKey = string.Empty;
         foreach (var tile in _items)
         {
-            if (TileContainer(tile) is { } container
-                && TileTranslateOf(container) is { } transform
-                && (Math.Abs(transform.X) > 0.01 || Math.Abs(transform.Y) > 0.01))
+            if (TileContainer(tile) is { } container)
             {
-                StartTileOffset(container, 0, 0, ReorderShiftMs);
+                SetTileOffsetTarget(container, 0, 0);
             }
+        }
+    }
+
+    /// <summary>把让位偏移立刻归零并停掉追赶（换位重排、交给系统拖放之前用）。</summary>
+    private void ResetTileOffsetsImmediately()
+    {
+        _tileOffsets.Clear();
+        StopOffsetTicker();
+        foreach (var tile in _items)
+        {
+            if (TileContainer(tile) is not { } container)
+            {
+                continue;
+            }
+
+            var translate = TileTranslateOf(container);
+            translate.BeginAnimation(TranslateTransform.XProperty, null);
+            translate.BeginAnimation(TranslateTransform.YProperty, null);
+            if (Math.Abs(translate.X) > 0.01 || Math.Abs(translate.Y) > 0.01)
+            {
+                translate.X = 0;
+                translate.Y = 0;
+            }
+        }
+    }
+
+    /// <summary>丢弃追赶状态但不改画面上已有的偏移（落位动画要从当前位置接手）。</summary>
+    private void ClearTileOffsetTracking()
+    {
+        _tileOffsets.Clear();
+        StopOffsetTicker();
+    }
+
+    private void SetTileOffsetTarget(FrameworkElement container, double targetX, double targetY)
+    {
+        if (!_tileOffsets.TryGetValue(container, out var state))
+        {
+            var translate = TileTranslateOf(container);
+            state = new TileOffsetState { X = translate.X, Y = translate.Y };
+            _tileOffsets[container] = state;
+        }
+
+        state.TargetX = targetX;
+        state.TargetY = targetY;
+        StartOffsetTicker();
+    }
+
+    private void StartOffsetTicker()
+    {
+        if (_offsetTickerHooked)
+        {
+            return;
+        }
+
+        _offsetTickerHooked = true;
+        _offsetLastTick = System.Diagnostics.Stopwatch.GetTimestamp();
+        CompositionTarget.Rendering += OnOffsetTick;
+    }
+
+    private void StopOffsetTicker()
+    {
+        if (!_offsetTickerHooked)
+        {
+            return;
+        }
+
+        _offsetTickerHooked = false;
+        CompositionTarget.Rendering -= OnOffsetTick;
+    }
+
+    private void OnOffsetTick(object? sender, EventArgs e)
+    {
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var elapsed = (now - _offsetLastTick) / (double)System.Diagnostics.Stopwatch.Frequency;
+        _offsetLastTick = now;
+        if (elapsed <= 0 || elapsed > 0.5)
+        {
+            return;
+        }
+
+        // 时间常数式追赶：和帧率解耦，帧率掉下来也不会忽然跳一大步。
+        var alpha = 1 - Math.Exp(-elapsed / ReorderOffsetTauSeconds);
+        if (alpha > 0.55)
+        {
+            alpha = 0.55;
+        }
+
+        List<FrameworkElement>? settled = null;
+        foreach (var pair in _tileOffsets)
+        {
+            var state = pair.Value;
+            state.X += (state.TargetX - state.X) * alpha;
+            state.Y += (state.TargetY - state.Y) * alpha;
+            var arrived = Math.Abs(state.TargetX - state.X) < 0.3 && Math.Abs(state.TargetY - state.Y) < 0.3;
+            if (arrived)
+            {
+                state.X = state.TargetX;
+                state.Y = state.TargetY;
+            }
+
+            var translate = TileTranslateOf(pair.Key);
+            if (Math.Abs(translate.X - state.X) > 0.01 || Math.Abs(translate.Y - state.Y) > 0.01)
+            {
+                translate.BeginAnimation(TranslateTransform.XProperty, null);
+                translate.BeginAnimation(TranslateTransform.YProperty, null);
+                translate.X = state.X;
+                translate.Y = state.Y;
+            }
+
+            if (arrived)
+            {
+                (settled ??= new List<FrameworkElement>()).Add(pair.Key);
+            }
+        }
+
+        if (settled is null)
+        {
+            return;
+        }
+
+        foreach (var key in settled)
+        {
+            _tileOffsets.Remove(key);
+        }
+
+        if (_tileOffsets.Count == 0)
+        {
+            StopOffsetTicker();
         }
     }
 

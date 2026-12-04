@@ -1302,6 +1302,7 @@ public partial class FileBoxWindow : WidgetWindowBase
         // 先记下松手瞬间每个图标看到的位置，重排后再从这里滑到新格子。
         var origins = CaptureTileOrigins();
         _reorderPreviewKey = string.Empty;
+        ClearTileOffsetTracking();
         CaptureState();
         if (FileMappingService.Reorder(State, mappingIds, targetId, after))
         {

@@ -18,6 +18,9 @@ public sealed partial class FileBoxWindow
     private const double PointerDragReturnMs = 200;
     private const double PointerDragOutMargin = 6;
 
+    /// <summary>落点判定在格子中线两侧留的死区，避免指针贴着中线时来回翻。</summary>
+    private const double PointerDragHysteresis = 7;
+
     private sealed class PointerDragState
     {
         public required List<FileTile> Tiles { get; init; }
@@ -32,6 +35,12 @@ public sealed partial class FileBoxWindow
         /// <summary>按下点相对图标左上角的偏移，跟手时保持不变。</summary>
         public required Point GrabOffset { get; init; }
 
+        /// <summary>
+        /// 拖起瞬间各格子的矩形。命中判定只用这份快照：邻居让位动画会改 VisualTransform，
+        /// 拿实时变换去判定会「动画改命中、命中又触发动画」自己抖起来。
+        /// </summary>
+        public required List<(Guid Id, Rect Bounds)> SlotRects { get; init; }
+
         public Guid? TargetId { get; set; }
 
         public bool TargetAfter { get; set; }
@@ -40,6 +49,8 @@ public sealed partial class FileBoxWindow
     }
 
     private PointerDragState? _pointerDrag;
+
+    private Border? _dragSurface;
 
     private bool TryBeginPointerDrag(Button source, FileTile tile, List<FileTile> tiles)
     {
@@ -58,15 +69,45 @@ public sealed partial class FileBoxWindow
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
         scale.ScaleX = PointerDragScale;
         scale.ScaleY = PointerDragScale;
-        container.Effect = new DropShadowEffect
+
+        // 拖动期间把磁贴整体缓存成一张位图：跟手时只是搬位图，文字/图标不会因为
+        // 每帧落在小数像素上而重新抗锯齿（那看着就是「抖」）。
+
+
+        // 按住状态下模板会把底衬换成「按下」色（偏白的整块卡片），拖起来很难看，
+        // 拖动期间钉成悬停色，松手再交还给模板。
+        // 按住状态下模板会把底衬换成「按下」色（整块偏白卡片），拖起来难看；
+        // 拖起来只要图标本身浮着，底衬和描边都透明掉，松手再交还模板。
+        _dragSurface = source.Template.FindName("TileSurface", source) as Border;
+
+        if (_dragSurface is not null)
         {
-            BlurRadius = 18,
-            ShadowDepth = 4,
-            Direction = 270,
-            Opacity = 0.42,
-            Color = Colors.Black,
-        };
+            _dragSurface.Background = new SolidColorBrush(Color.FromArgb(0xF0, 0xFF, 0xFF, 0xFF));
+            _dragSurface.BorderBrush = Brushes.Transparent;
+        }
+        // 整体缓存成一张位图：跟手时只是搬位图，图标和文字不会因为每帧落在小数像素上
+        // 重新抗锯齿——那种每秒上百次的重新栅格化看着就是「抖」。
+        container.CacheMode = new BitmapCache();
         Panel.SetZIndex(container, 2000);
+
+        var movingIds = tiles.Select(item => item.Mapping.Id).ToHashSet();
+        var slotRects = new List<(Guid Id, Rect Bounds)>();
+        foreach (var item in _items)
+        {
+            if (movingIds.Contains(item.Mapping.Id)
+                || TileContainer(item) is not { } other
+                || other.ActualWidth <= 0
+                || other.ActualHeight <= 0)
+            {
+                continue;
+            }
+
+            var origin = TileOriginInList(other);
+            if (origin is { } bounds)
+            {
+                slotRects.Add((item.Mapping.Id, new Rect(bounds, new Size(other.ActualWidth, other.ActualHeight))));
+            }
+        }
 
         _pointerDrag = new PointerDragState
         {
@@ -75,6 +116,7 @@ public sealed partial class FileBoxWindow
             Container = container,
             LayoutOrigin = slot,
             GrabOffset = ToPoint(Mouse.GetPosition(FileList) - slot),
+            SlotRects = slotRects,
         };
 
         _singleClickFileTiles.Remove(source);
@@ -84,6 +126,7 @@ public sealed partial class FileBoxWindow
         NotifyOverlapLayoutChanged();
         DragOutStarted?.Invoke();
 
+        CompositionTarget.Rendering += OnPointerFollowTick;
         PreviewMouseMove += OnPointerDragMove;
         PreviewMouseLeftButtonUp += OnPointerDragUp;
         LostMouseCapture += OnPointerDragLostCapture;
@@ -186,6 +229,7 @@ public sealed partial class FileBoxWindow
             return;
         }
 
+
         _pointerDrag = null;
         DetachPointerDragHandlers();
         if (Mouse.Captured == this)
@@ -210,7 +254,7 @@ public sealed partial class FileBoxWindow
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
             var copyInto = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
-            ClearReorderPreview();
+            ResetTileOffsetsImmediately();
             if (paths.Count > 0)
             {
                 DropPathsIntoFolder(folder, paths, copyInto, drag.Payload);
@@ -218,17 +262,16 @@ public sealed partial class FileBoxWindow
         }
         else if (commit && drag.TargetId is { } targetId)
         {
-            // 跟手那份留在鼠标位置，落位动画从这里滑进格子。
+            // 邻居让位动画停在当前位置，换位后由落位动画从这里接着滑，不用先归位。
             ReorderMappings(drag.Payload.MappingIds, targetId, drag.TargetAfter);
         }
         else
         {
+            ResetTileOffsetsImmediately();
             if (Math.Abs(dx) > 0.5 || Math.Abs(dy) > 0.5)
             {
                 StartTileOffset(drag.Container, dx, dy, PointerDragReturnMs);
             }
-
-            ClearReorderPreview();
         }
 
         _isTileOrFileDragActive = false;
@@ -247,7 +290,6 @@ public sealed partial class FileBoxWindow
 
         _pointerDrag = null;
         DetachPointerDragHandlers();
-        ClearReorderPreview();
         ClearFolderDropHint();
         FileReorderIndicator.Visibility = Visibility.Collapsed;
         ResetDraggedAppearance(drag.Container);
@@ -264,12 +306,29 @@ public sealed partial class FileBoxWindow
             ReleaseMouseCapture();
         }
 
+        ResetTileOffsetsImmediately();
         _isTileOrFileDragActive = false;
         RunSystemDrag(drag.Container, drag.Tiles);
     }
 
+
+    /// <summary>
+    /// 每帧按当前鼠标位置校正一次跟手位移。鼠标移动事件是会被合并的，光靠在事件里更新
+    /// 偶尔会「一步跳两格」，按帧取位置才跟得稳。
+    /// </summary>
+    private void OnPointerFollowTick(object? sender, EventArgs e)
+    {
+        if (_pointerDrag is not { } drag || !IsVisible)
+        {
+            return;
+        }
+
+        FollowPointer(drag, Mouse.GetPosition(FileList));
+    }
+
     private void DetachPointerDragHandlers()
     {
+        CompositionTarget.Rendering -= OnPointerFollowTick;
         PreviewMouseMove -= OnPointerDragMove;
         PreviewMouseLeftButtonUp -= OnPointerDragUp;
         LostMouseCapture -= OnPointerDragLostCapture;
@@ -277,6 +336,14 @@ public sealed partial class FileBoxWindow
 
     private void ResetDraggedAppearance(FrameworkElement container)
     {
+        container.CacheMode = null;
+        if (_dragSurface is not null)
+        {
+            _dragSurface.ClearValue(Border.BackgroundProperty);
+            _dragSurface.ClearValue(Border.BorderBrushProperty);
+        }
+
+        _dragSurface = null;
         var scale = TileScaleOf(container);
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
@@ -285,42 +352,39 @@ public sealed partial class FileBoxWindow
         container.Effect = null;
     }
 
-    /// <summary>按指针位置找插入点（用格子中心前后半格判定），结果和系统拖拽那条路径保持一致。</summary>
+    /// <summary>
+    /// 按指针位置找插入点。用拖起瞬间的格子快照判定，中线两侧留几个像素死区，
+    /// 指针贴着中线抖也不会来回翻。
+    /// </summary>
     private (Guid Id, bool After)? ReorderTargetAt(Point pointerInList, PointerDragState drag)
     {
-        for (var index = 0; index < FileList.Items.Count; index++)
+        var vertical = State.ViewMode == FileBoxViewMode.List;
+        foreach (var slot in drag.SlotRects)
         {
-            if (FileList.Items[index] is not FileTile tile
-                || drag.Payload.MappingIds.Contains(tile.Mapping.Id)
-                || FileList.ItemContainerGenerator.ContainerFromIndex(index) is not FrameworkElement container
-                || container.ActualWidth <= 0
-                || container.ActualHeight <= 0)
+            if (!slot.Bounds.Contains(pointerInList))
             {
                 continue;
             }
 
-            System.Windows.Rect bounds;
-            try
+            var sameAsBefore = drag.TargetId == slot.Id;
+            var after = vertical
+                ? pointerInList.Y >= slot.Bounds.Top + slot.Bounds.Height / 2
+                : pointerInList.X >= slot.Bounds.Left + slot.Bounds.Width / 2;
+
+            if (sameAsBefore && after != drag.TargetAfter)
             {
-                var transform = container.TransformToAncestor(FileList);
-                var start = transform.Transform(new Point(0, 0));
-                var end = transform.Transform(new Point(container.ActualWidth, container.ActualHeight));
-                bounds = new System.Windows.Rect(start, end);
-            }
-            catch (InvalidOperationException)
-            {
-                continue;
+                // 还在同一格，只有越过中线超过死区才改判。
+                var recenter = vertical
+                    ? pointerInList.Y - (slot.Bounds.Top + slot.Bounds.Height / 2)
+                    : pointerInList.X - (slot.Bounds.Left + slot.Bounds.Width / 2);
+                var decided = after ? recenter > PointerDragHysteresis : recenter < -PointerDragHysteresis;
+                if (!decided)
+                {
+                    return (slot.Id, drag.TargetAfter);
+                }
             }
 
-            if (!bounds.Contains(pointerInList))
-            {
-                continue;
-            }
-
-            var after = State.ViewMode == FileBoxViewMode.List
-                ? pointerInList.Y >= bounds.Top + bounds.Height / 2
-                : pointerInList.X >= bounds.Left + bounds.Width / 2;
-            return (tile.Mapping.Id, after);
+            return (slot.Id, after);
         }
 
         return null;
