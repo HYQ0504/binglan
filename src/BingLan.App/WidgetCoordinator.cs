@@ -2640,10 +2640,11 @@ public sealed partial class WidgetCoordinator : IDisposable
 
         SyncTopBarDesktopIconsWatcher();
 
+        // 临时显示原生桌面（双击桌面看图标）也是“图标可见”，顶栏同样要让开，
+        // 所以这里不再把 _temporaryNativeDesktopActive 当成“别隐藏顶栏”的理由。
         if (!HasEnabledTopBarTarget()
             || !_state.TopBar.HideWhenDesktopIconsVisible
-            || IsTaskbarFullHideBlockingDesktopIconsHide()
-            || _temporaryNativeDesktopActive)
+            || IsTaskbarFullHideBlockingDesktopIconsHide())
         {
             ClearTopBarDesktopIconsSuppression();
             return;
@@ -2691,7 +2692,7 @@ public sealed partial class WidgetCoordinator : IDisposable
             observedVisibility: observed,
             previousSuppressed: _topBar.IsSuppressedBy(TopBarSuppressDesktopIcons),
             fullHideBlocked: IsTaskbarFullHideBlockingDesktopIconsHide(),
-            temporaryNativeDesktopActive: _temporaryNativeDesktopActive,
+            temporaryNativeDesktopActive: false,
             consecutiveUnknownCount: _desktopIconsConsecutiveUnknowns);
 
         var wasSuppressed = _topBar.IsSuppressed;
