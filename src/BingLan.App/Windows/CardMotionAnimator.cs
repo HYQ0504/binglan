@@ -400,17 +400,28 @@ internal sealed class CardFoldAnimator
         return fallbackHeight;
     }
 
+    // 本地改动：折叠/展开动画期间不再给正文挂位图缓存。实测挂缓存时名称文字会先软一下再变清晰，
+    // 超采样只能减轻不能消除，因此直接走实时绘制（动画只是改裁剪矩形，不会重排）。
+    private static readonly bool CacheBodyDuringFold = false;
+
     private void CacheBodyOnce()
     {
+        if (!CacheBodyDuringFold)
+        {
+            return;
+        }
+
         if (_bodySurface.CacheMode is BitmapCache)
         {
             return;
         }
 
         var dpi = VisualTreeHelper.GetDpi(_window);
+        // 本地改动：折叠/展开动画期间正文走位图缓存，缓存分辨率只要低于实际设备像素，
+        // 名称文字就会「先糊一下再变清晰」。这里按至少 2 倍超采样，动画结束清掉缓存。
         _bodySurface.CacheMode = new BitmapCache
         {
-            RenderAtScale = Math.Max(1d, dpi.DpiScaleX),
+            RenderAtScale = Math.Max(2d, dpi.DpiScaleX * 2d),
             EnableClearType = true,
             SnapsToDevicePixels = false
         };

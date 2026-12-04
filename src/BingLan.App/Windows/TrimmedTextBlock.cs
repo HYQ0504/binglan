@@ -34,11 +34,16 @@ public sealed class TrimmedTextBlock : Control
 
     private LayoutResult? _cached;
     private string _cachedKey = string.Empty;
+    private double _cachedPixelsPerDip;
 
     public TrimmedTextBlock()
     {
         Focusable = false;
         IsTabStop = false;
+        // 名称是自绘的 FormattedText：接上可视树之前取到的 DPI 是 1.0，
+        // 125% 缩放下首帧会按 96 DPI 栅格化，看着发糊；等真正显示出来再重排重绘一次。
+        Loaded += (_, _) => RefreshForDpi(force: true);
+        DiagExpandProbe.RegisterName(this);
     }
 
     public string SourceText
@@ -52,6 +57,31 @@ public sealed class TrimmedTextBlock : Control
     {
         get => (int)GetValue(MaxLinesProperty);
         set => SetValue(MaxLinesProperty, value);
+    }
+
+    /// <summary>
+    /// 显示器缩放变化（跨屏、改缩放比例）后，用旧的 pixelsPerDip 排出来的结果要整份作废，
+    /// 否则会一直沿用首次绘制时那套栅格化参数。
+    /// </summary>
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        RefreshForDpi(force: true);
+    }
+
+    private void RefreshForDpi(bool force)
+    {
+        var dpi = CurrentPixelsPerDip();
+        if (!force && Math.Abs(dpi - _cachedPixelsPerDip) < 0.001d)
+        {
+            return;
+        }
+
+        _cachedPixelsPerDip = dpi;
+        _cached = null;
+        _cachedKey = string.Empty;
+        InvalidateMeasure();
+        InvalidateVisual();
     }
 
     protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
@@ -112,6 +142,7 @@ public sealed class TrimmedTextBlock : Control
         formatted.TextAlignment = TextAlignment.Center;
         formatted.MaxTextWidth = width;
 
+        DiagExpandProbe.LogRender(this);
         drawingContext.PushClip(new RectangleGeometry(new Rect(RenderSize)));
         drawingContext.DrawText(formatted, new Point(0d, 0d));
         drawingContext.Pop();
@@ -119,9 +150,19 @@ public sealed class TrimmedTextBlock : Control
 
     private LayoutResult Resolve(string text, double width)
     {
+        // DPI 参与排版（FormattedText 的 pixelsPerDip 会改变字形栅格化与行高），
+        // 所以它一变，之前算好的结果就不能再用。
+        var dpi = CurrentPixelsPerDip();
+        if (Math.Abs(dpi - _cachedPixelsPerDip) > 0.001d)
+        {
+            _cachedPixelsPerDip = dpi;
+            _cached = null;
+            _cachedKey = string.Empty;
+        }
+
         var key = string.Create(
             CultureInfo.InvariantCulture,
-            $"{width:F2}|{MaxLines}|{FontSize}|{FontFamily.Source}|{FontWeight}|{FontStyle}|{FontStretch}|{text}");
+            $"{width:F2}|{MaxLines}|{FontSize}|{FontFamily.Source}|{FontWeight}|{FontStyle}|{FontStretch}|{dpi:F2}|{text}");
         if (_cached is { } cached && _cachedKey == key)
         {
             return cached;
@@ -170,15 +211,7 @@ public sealed class TrimmedTextBlock : Control
 
     private FormattedText Create(string value, double maxWidth)
     {
-        double dpi;
-        try
-        {
-            dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        }
-        catch (InvalidOperationException)
-        {
-            dpi = 1d;
-        }
+        var dpi = CurrentPixelsPerDip();
 
         var typeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
         var text = new FormattedText(
@@ -193,6 +226,19 @@ public sealed class TrimmedTextBlock : Control
             MaxTextWidth = maxWidth
         };
         return text;
+    }
+
+    private double CurrentPixelsPerDip()
+    {
+        try
+        {
+            var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+            return dpi > 0d && double.IsFinite(dpi) ? dpi : 1d;
+        }
+        catch (InvalidOperationException)
+        {
+            return 1d;
+        }
     }
 
     private readonly record struct LayoutResult(string Display, double Height, double Width);

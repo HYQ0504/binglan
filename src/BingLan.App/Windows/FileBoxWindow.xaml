@@ -16,6 +16,7 @@
                         AllowDrop="True"
                         DragOver="Window_DragOver"
                         Drop="Window_Drop"
+                        RenderOptions.ClearTypeHint="Enabled"
                         FontFamily="{StaticResource UiFont}"
                         Foreground="{DynamicResource PrimaryTextBrush}">
     <local:WidgetWindowBase.Resources>
