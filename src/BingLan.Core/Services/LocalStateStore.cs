@@ -13,10 +13,14 @@ public sealed class LocalStateStore
     public const int MaximumAutomaticBackups = 15;
     private const string NewerSchemaBackup = "widgets-newer-schema";
 
+    /// <summary>每日自动备份的文件名前缀，后面接 日期-时间。</summary>
+    public const string DailyBackupPrefix = "widgets-daily";
+
     private static readonly string[] AutomaticBackupPrefixes =
     [
         "widgets-before-migration-",
         "widgets-unreadable-",
+        DailyBackupPrefix + "-",
         NewerSchemaBackup + "-"
     ];
 
@@ -403,8 +407,28 @@ public sealed class LocalStateStore
         }
     }
 
-    public IReadOnlyList<string> ListBackups()
+    /// <summary>
+    /// 每天最多留一份自动备份：当天已经有一份就不再写，返回 null。
+    /// 走自动备份的轮转，不会把用户手点的备份挤掉。
+    /// </summary>
+    public string? CreateDailyBackup(AppState state, DateTime now)
     {
+        Directory.CreateDirectory(BackupDirectory);
+        var stamp = now.ToString("yyyyMMdd");
+        if (Directory.EnumerateFiles(BackupDirectory, $"{DailyBackupPrefix}-{stamp}-*.json").Any())
+        {
+            return null;
+        }
+
+        WaitForDeferredSave();
+        lock (_saveGate)
+        {
+            SaveCore(() => SerializeState(state));
+            return WriteBackup(DailyBackupPrefix, _lastSavedState!);
+        }
+    }
+
+    public IReadOnlyList<string> ListBackups()    {
         if (!Directory.Exists(BackupDirectory))
         {
             return [];

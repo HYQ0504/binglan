@@ -38,6 +38,8 @@ public sealed partial class WidgetCoordinator : IDisposable
     private readonly List<WidgetWindowBase> _windows = [];
     private readonly DispatcherTimer _saveTimer;
     private readonly TrayIconHost _trayIcon;
+    private readonly OfficialUpdateNotifier _officialUpdateNotifier = new();
+    private DispatcherTimer? _officialUpdateTimer;
     private readonly WindowsPerformanceSamplingService _performanceSampler;
     private readonly WeatherService _weatherService;
     private readonly TopBarEnvironment _topBarEnvironment;
@@ -322,6 +324,8 @@ public sealed partial class WidgetCoordinator : IDisposable
         SystemEvents.SessionSwitch += OnSessionSwitch;
         WindowScreenRecovery.LayoutChanged += OnDisplayLayoutChanged;
         SaveNow();
+        EnsureDailyBackup();
+        StartOfficialUpdateCheck();
         if (_showOnboarding && !_state.OnboardingCompleted)
         {
             ShowOnboarding();
@@ -4155,6 +4159,116 @@ public sealed partial class WidgetCoordinator : IDisposable
         }
     }
 
+    // 每天开机后留一份自动备份；当天已有就不再写，最多 15 份自动备份轮转。
+    private void EnsureDailyBackup()
+    {
+        try
+        {
+            var path = _store.CreateDailyBackup(_state, DateTime.Now);
+            if (path is not null)
+            {
+                StartupLog.Write($"每日备份：{path}");
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            StartupLog.Write($"每日备份失败：{exception.Message}");
+        }
+    }
+
+    // 开机查一次官方最新版，之后每 12 小时再看一次；同一个版本只提醒一次。
+    private void StartOfficialUpdateCheck()
+    {
+        _ = CheckOfficialUpdateAsync();
+        _officialUpdateTimer = new DispatcherTimer(
+            TimeSpan.FromHours(12),
+            DispatcherPriority.Background,
+            (_, _) => _ = CheckOfficialUpdateAsync(),
+            System.Windows.Application.Current.Dispatcher);
+        _officialUpdateTimer.Start();
+    }
+
+    private async Task CheckOfficialUpdateAsync()
+    {
+        try
+        {
+            var result = await _officialUpdateNotifier
+                .CheckAsync(AppVersion, _store.DataDirectory, CancellationToken.None)
+                .ConfigureAwait(true);
+            StartupLog.Write($"检查官方版本：最新 {result.LatestTag ?? "未知"}，当前 {AppVersion.ToString(3)}");
+            if (result.NotifyTag is not { } tag || _isExiting || _exitRequested)
+            {
+                return;
+            }
+
+            StartupLog.Write($"官方新版可合并：{tag}");
+            _balloonClicked = OpenUpdateInstructions;
+            _trayIcon.ShowBalloonTip(
+                8000,
+                $"官方 {tag} 可以合并了",
+                "点这里看怎么合并（只提醒，不会自动安装）。",
+                TrayTipKind.Info);
+        }
+        catch (Exception exception)
+        {
+            StartupLog.Write($"检查官方新版失败：{exception.Message}");
+        }
+    }
+
+    // 托盘气泡点击：优先打开定制版的合并说明，找不到就退到「关于」页。
+    private void OpenUpdateInstructions()
+    {
+        var guide = @"D:\BingLanCustom\UPDATE.md";
+        if (File.Exists(guide))
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(guide) { UseShellExecute = true })?.Dispose();
+                return;
+            }
+            catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or IOException)
+            {
+                StartupLog.Write($"打开合并说明失败：{exception.Message}");
+            }
+        }
+
+        OpenSettings("About");
+    }
+
+    // 托盘「恢复上一次备份」：取最新那份，确认后恢复并重启。
+    private void RestoreLatestBackup()
+    {
+        string? latest;
+        try
+        {
+            latest = _store.ListBackups().FirstOrDefault();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            latest = null;
+        }
+
+        if (latest is null)
+        {
+            _trayIcon.ShowBalloonTip(2500, "没有备份", "备份目录里还没有任何备份。", TrayTipKind.Info);
+            return;
+        }
+
+        var when = File.GetLastWriteTime(latest).ToString("yyyy-MM-dd HH:mm");
+        var answer = MessageBox.Show(
+            $"将恢复到这份备份：\n{Path.GetFileName(latest)}\n（{when}）\n\n当前状态会先自动备份一份，然后冰蓝桌面会重启一次。",
+            "恢复上一次备份",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question,
+            MessageBoxResult.No);
+        if (answer != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        RestoreBackupAndRestart(latest);
+    }
+
     private static Version AppVersion =>
         typeof(WidgetCoordinator).Assembly.GetName().Version ?? new Version(0, 1, 0);
 
@@ -5485,6 +5599,7 @@ public sealed partial class WidgetCoordinator : IDisposable
         _updateMenuItem.Visible = false;
         trayIcon.AddItem("冰蓝桌面设置…", () => OpenSettings());
         trayIcon.AddItem("立即备份", Backup);
+        trayIcon.AddItem("恢复上一次备份…", RestoreLatestBackup);
         trayIcon.AddItem("打开数据目录", OpenDataDirectory);
         trayIcon.AddSeparator();
         trayIcon.AddItem("退出", Exit);

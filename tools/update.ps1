@@ -149,7 +149,8 @@ function Invoke-Deploy {
     $capExe = Join-Path $WorkDir 'tools\cap\bin\Release\net10.0-windows\cap.exe'
     if (Test-Path -LiteralPath $capExe) {
         $rects = @(& $capExe rects $proc.Id 2>$null)
-        $names = @($rects | ForEach-Object { ($_ -split '\|')[5] })
+        # 每行格式：pid|类名|矩形|尺寸|窗口名 —— 名字是第 5 段（下标 4）
+        $names = @($rects | ForEach-Object { ($_ -split '\|')[4] })
         Say ("  窗口 {0} 个：{1}" -f $rects.Count, ($names -join ' / ')) 'DarkGray'
         if (-not ($names -match '天气') -or -not ($names -match '顶部信息条') -or -not ($names -match '冰蓝 Dock')) {
             Die '关键窗口缺失（天气 / 顶栏 / Dock）'
