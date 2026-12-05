@@ -174,7 +174,6 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="WeatherCityText"
                                    FontSize="{StaticResource CardFont.Subhead}"
@@ -184,24 +183,10 @@
                         <TextBlock x:Name="WeatherUpdatedText"
                                    Tag="Secondary"
                                    Grid.Column="1"
-                                   Margin="8,0,2,0"
+                                   Margin="8,0,0,0"
                                    VerticalAlignment="Center"
                                    FontSize="{StaticResource CardFont.Meta}"
                                    Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
-                        <Button x:Name="WeatherRefreshButton"
-                                Grid.Column="2"
-                                Width="24"
-                                Height="22"
-                                Padding="0"
-                                Opacity="0.7"
-                                Background="Transparent"
-                                BorderThickness="0"
-                                FontSize="{StaticResource CardFont.Subhead}"
-                                Content="↻"
-                                ToolTip="立即刷新天气"
-                                AutomationProperties.Name="刷新天气"
-                                Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
-                                Click="WeatherRefresh_Click"/>
                     </Grid>
                     <!-- A large light temperature with the sky and the day's range beside it. -->
                     <Grid Grid.Row="2">

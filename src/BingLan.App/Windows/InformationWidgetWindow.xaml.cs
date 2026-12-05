@@ -1127,8 +1127,6 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         }
     }
 
-    private void WeatherRefresh_Click(object sender, RoutedEventArgs e) => MaybeRefreshWeather(true);
-
     private void MaybeRefreshWeather(bool manual)
     {
         if (!State.HasWeatherLocation)

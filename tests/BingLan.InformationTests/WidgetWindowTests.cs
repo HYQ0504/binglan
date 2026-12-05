@@ -857,7 +857,6 @@ internal static class WidgetWindowTests
             AssertEqual(18d, Require<TextBlock>(window, "UploadLabelText").FontSize, "UP 标签跟随缩放");
             AssertEqual(18d, Require<TextBlock>(window, "DownloadLabelText").FontSize, "DN 标签跟随缩放");
             AssertEqual(16.5, Require<TextBlock>(window, "WeatherStatusText").FontSize, "天气状态文字跟随缩放");
-            AssertEqual(15d, Require<Button>(window, "WeatherRefreshButton").FontSize, "刷新按钮不缩放");
         }
         finally
         {

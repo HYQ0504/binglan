@@ -233,6 +233,25 @@ public sealed class WeatherService
         double longitude,
         CancellationToken cancellationToken = default)
     {
+        // 空气接口偶发超时或 5xx。不重试就得等下一轮整点刷新，等于大半天没有“空气优”。
+        for (var attempt = 1; ; attempt++)
+        {
+            var aqi = await TryFetchAirQualityOnceAsync(latitude, longitude, cancellationToken)
+                .ConfigureAwait(false);
+            if (aqi is not null || attempt >= 2)
+            {
+                return aqi;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(1200), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<int?> TryFetchAirQualityOnceAsync(
+        double latitude,
+        double longitude,
+        CancellationToken cancellationToken)
+    {
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

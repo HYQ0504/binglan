@@ -376,6 +376,42 @@ internal static class SettingsWindowTests
         }
     }
 
+    public static void ForecastDaysSelectorListsOneToSeven()
+    {
+        var experience = DesktopExperienceRules.CreateDefault();
+        experience.GetComponent(DesktopComponentKind.Weather).ForecastDays = 3;
+        DesktopExperienceState? applied = null;
+        var window = new SettingsWindow(
+            CreateCityLookup(),
+            new InformationWidgetState(),
+            experience,
+            (_, _) => { },
+            _ => { },
+            state => applied = state);
+        ShowAndPump(window);
+        try
+        {
+            window.ShowComponentSettings(DesktopComponentKind.Weather);
+            Pump();
+            var combo = Require<ComboBox>(window, "WeatherForecastDaysSelector");
+            AssertEqual(7, combo.Items.Count, "预报天数下拉只列 1-7 天");
+            AssertEqual("1 天", ((ComboBoxItem)combo.Items[0]).Content?.ToString(),
+                "第一项是 1 天，不再提供“不显示”");
+            AssertEqual(2, combo.SelectedIndex, "存 3 天时下拉停在第 3 项");
+
+            combo.SelectedIndex = 6;
+            window.CommitPendingChanges();
+            Assert(applied is not null, "改预报天数应通知宿主");
+            AssertEqual(7, applied!.GetComponent(DesktopComponentKind.Weather).ForecastDays,
+                "选第 7 项写回 7 天");
+        }
+        finally
+        {
+            window.Close();
+            Pump();
+        }
+    }
+
     private static void Click(Button button)
     {
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

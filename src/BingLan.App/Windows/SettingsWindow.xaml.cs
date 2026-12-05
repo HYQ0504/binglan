@@ -737,8 +737,8 @@ public partial class SettingsWindow : Window
             SpectrumBaselineThicknessText.Text = $"{component.SpectrumBaselineThickness:0.##} px";
             UpdateSpectrumStyleEditor();
             WeatherTopLineCheckBox.IsChecked = component.ShowWeatherTopLine;
-            WeatherForecastDaysSelector.SelectedIndex = DesktopExperienceRules.CoerceForecastDays(
-                component.ForecastDays);
+            WeatherForecastDaysSelector.SelectedIndex = Math.Clamp(
+                DesktopExperienceRules.CoerceForecastDays(component.ForecastDays), 1, DesktopExperienceRules.MaximumForecastDays) - 1;
             SelectedComponentCenteredCheckBox.IsChecked = component.KeepHorizontallyCentered;
             SelectedComponentFontPicker.SelectedItem = fontFamily is { } font
                 ? InstalledFontCatalog.Resolve(font)
@@ -1405,7 +1405,8 @@ public partial class SettingsWindow : Window
                 component.ShowWeatherTopLine = WeatherTopLineCheckBox.IsChecked == true;
                 if (WeatherForecastDaysSelector.SelectedIndex >= 0)
                 {
-                    component.ForecastDays = WeatherForecastDaysSelector.SelectedIndex;
+                    // 下拉里没有「不显示」，第 0 项就是 1 天
+                    component.ForecastDays = WeatherForecastDaysSelector.SelectedIndex + 1;
                 }
             }
             if (CanKeepCentered(kind))
