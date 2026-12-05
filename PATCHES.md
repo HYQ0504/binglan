@@ -187,3 +187,10 @@ Start-Process D:\BingLan\BingLan.exe; Start-Sleep 16
 - 请求：`WeatherService.RequestedDays` 默认 6（今天 + 5 天），窗口按设置写成 `天数 + 1`；设置调大而缓存天数不够时会强制补拉一次
 - 渲染：`ApplyWeatherForecast` 用设置值 `Take(n)` 并把 `WeatherForecastHost.Columns` 一起改；6 列起字号/图标逐级缩小（7 列时 10/15/9.5），避免「17°/13°」互相顶到；天数为 0 或数据不足时整行收起，`CalculateWeatherMinHeight` 不再预留预报行高
 - 测试：`WeatherOfflineTests.ForecastDaysSetting`（默认 5、上限 7、负数归 0、请求天数跟随设置）
+
+## 十四、天气卡三处收尾（2026-12-05）
+
+- 「未来几天」下拉去掉「不显示」：只留 1–7 天，第 0 项 = 1 天（模型仍容忍 0，兼容旧配置）
+- 去掉卡片右上角半透明 `↻` 刷新按钮（设计图上没有）：天气仍按 15 分钟与卡片唤起时刷新，右键菜单刷新不受影响
+- 空气质量接口失败后 1.2 秒重试一次：原来失败要等下一轮整点刷新，大半天没有「空气优」
+- 测试：新增 `SettingsWindowTests.ForecastDaysSelectorListsOneToSeven`（下拉 7 项、存 3 天停在第 3 项、选第 7 项写回 7）
