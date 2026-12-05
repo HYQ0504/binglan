@@ -194,3 +194,12 @@ Start-Process D:\BingLan\BingLan.exe; Start-Sleep 16
 - 去掉卡片右上角半透明 `↻` 刷新按钮（设计图上没有）：天气仍按 15 分钟与卡片唤起时刷新，右键菜单刷新不受影响
 - 空气质量接口失败后 1.2 秒重试一次：原来失败要等下一轮整点刷新，大半天没有「空气优」
 - 测试：新增 `SettingsWindowTests.ForecastDaysSelectorListsOneToSeven`（下拉 7 项、存 3 天停在第 3 项、选第 7 项写回 7）
+
+## 十五、备份与官方新版提醒（2026-12-05）
+
+- 每日自动备份：`LocalStateStore.CreateDailyBackup`，一天最多一份（`widgets-daily-日期-时间.json`），走自动备份轮转（上限 15 份），开机时触发；手动备份不受影响
+- 托盘新增「恢复上一次备份…」：取最新一份、二次确认后恢复并重启（恢复前会先把当前状态自动备份一份）
+- 官方新版提醒：`OfficialUpdateNotifier` 查 GitHub tags（10 秒超时、带 UA），比当前版本新且该 tag 没提醒过 → 托盘气泡「官方 vX 可以合并了」，点击打开 `D:\BingLanCustom\UPDATE.md`；只提醒不下载不安装，每 12 小时最多查一次
+- 规则抽在 `OfficialUpdateRules`（tag 解析、按版本号取最大、去重提醒），离线可测
+- 测试：`BackupAndUpdateTests` 两条（每日备份一天一份、tag 解析与提醒判定）
+- 修：`update.ps1` 部署后核窗时窗口名取了第 6 段（应为第 5 段），导致 10 个窗口名字全空、误判「关键窗口缺失」；真实部署时已复现并修正
