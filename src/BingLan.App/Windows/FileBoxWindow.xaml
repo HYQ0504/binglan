@@ -136,11 +136,11 @@
             <MenuItem Header="删除此标签…" Click="TabDelete_Click"/>
         </ContextMenu>
 
-        <!-- 组合收纳盒左侧竖排标签模板：竖向显示 2-4 字短名，右侧带当前页指示条。 -->
+        <!-- 组合收纳盒左侧竖排标签模板：竖向显示 2-4 字短名，左侧一条盒色书脊，当前页另加深色底。 -->
         <DataTemplate x:Key="FileBoxTabTemplate">
             <Button Tag="Interactive"
                     AllowDrop="True"
-                    Margin="2,2,2,2"
+                    Margin="1,1,1,1"
                     Padding="0"
                     MinHeight="40"
                     Background="Transparent"
@@ -159,39 +159,46 @@
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="TabSurface"
                                 Tag="Interactive"
-                                Padding="2,6,3,6"
+                                Padding="2,3,3,3"
                                 Background="Transparent"
                                 BorderBrush="Transparent"
                                 BorderThickness="1"
                                 CornerRadius="{Binding ControlCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
                             <Grid>
+                                <Border x:Name="ActiveSurface"
+                                        Background="{Binding AccentSoftBrush}"
+                                        CornerRadius="{Binding ControlCornerRadius, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
+                                        IsHitTestVisible="False"
+                                        Visibility="Collapsed"/>
+                                <Border x:Name="AccentBar"
+                                        Width="3"
+                                        Margin="0,5,0,5"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Stretch"
+                                        CornerRadius="1.5"
+                                        Opacity="0.55"
+                                        IsHitTestVisible="False"
+                                        Background="{Binding AccentBrush}"/>
                                 <TextBlock x:Name="TabLabel"
+                                           Margin="4,0,0,0"
                                            HorizontalAlignment="Center"
                                            VerticalAlignment="Center"
                                            TextAlignment="Center"
-                                           LineHeight="15"
+                                           LineHeight="18"
                                            LineStackingStrategy="BlockLineHeight"
-                                           FontSize="12"
-                                           Opacity="0.72"
+                                           FontSize="14"
+                                           FontWeight="SemiBold"
+                                           Opacity="0.95"
                                            Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
                                            Text="{Binding VerticalLabel}"/>
-                                <Border x:Name="ActiveIndicator"
-                                        Width="2.5"
-                                        Height="22"
-                                        Margin="0,0,-1,0"
-                                        HorizontalAlignment="Right"
-                                        VerticalAlignment="Center"
-                                        CornerRadius="1.25"
-                                        IsHitTestVisible="False"
-                                        Visibility="Collapsed"
-                                        Background="{Binding WidgetHeaderBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
                             </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
                             <DataTrigger Binding="{Binding IsActive}" Value="True">
                                 <Setter TargetName="TabLabel" Property="Opacity" Value="1"/>
-                                <Setter TargetName="TabLabel" Property="FontWeight" Value="SemiBold"/>
-                                <Setter TargetName="ActiveIndicator" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="TabLabel" Property="FontWeight" Value="Bold"/>
+                                <Setter TargetName="AccentBar" Property="Opacity" Value="1"/>
+                                <Setter TargetName="ActiveSurface" Property="Visibility" Value="Visible"/>
                             </DataTrigger>
                             <DataTrigger Binding="{Binding IsDragTarget}" Value="True">
                                 <Setter TargetName="TabSurface" Property="BorderBrush" Value="{DynamicResource CardSelectionBorderBrush}"/>
@@ -543,7 +550,7 @@
                         BorderBrush="{Binding WidgetDividerBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
                     <ScrollViewer VerticalScrollBarVisibility="Hidden"
                                   HorizontalScrollBarVisibility="Disabled"
-                                  Margin="0,8,0,8">
+                                  Margin="0,4,0,4">
                         <ItemsControl x:Name="TabStripList"
                                       Focusable="False"
                                       IsTabStop="False"

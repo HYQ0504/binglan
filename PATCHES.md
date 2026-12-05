@@ -226,3 +226,11 @@ Start-Process D:\BingLan\BingLan.exe; Start-Sleep 16
 - 现在压缩成功后：新包立刻加入**当前盒**（`AddMappingsAsync`，同时从别的盒里摘掉，不复制文件），自动选中并滚动到它，状态栏提示「已压缩为"xx.zip"，已放进本盒」
 - 若当前盒开着筛选、把 zip 筛掉了，状态栏会说明「当前筛选看不到它，清掉筛选即可」，不会假装已显示
 - 代码：`FileBoxWindow.Compress.cs`，新增 `FocusCompressedArchive`
+
+## 十九、组合盒左侧竖排标签加强（2026-12-05）
+
+- 问题：组合盒左边那条竖排标签是 12px、透明度 0.72、常态不加粗，一竖列浅灰小字，几个盒的名字基本认不出来（用户截图标红）
+- 现在：字号 12→14、行高 15→18、常态 SemiBold（当前项 Bold）、透明度 0.72→0.95；每个标签左侧加一条 3px 盒色书脊，当前项整块加对应的淡色底（同一组合内按顺序取色，不会出现两条同色）
+- 高度是按最挤的一个组合（5 个盒、其中两个 4 字名）算过的：`ExpandedHeight 370.4` 减上下边距后刚好放得下，不出现滚动；标签上下内边距 6→3、外间距 4→2、`ScrollViewer` 上下边距 8→4，把这几个像素让给了字号
+- 代码：`FileBoxWindow.xaml` 的 `FileBoxTabTemplate`（去掉原来右侧那条 2.5px 指示条，改成左侧书脊 + 当前项底色）；`FileBoxWindow.Groups.cs` 的 `FileBoxTabItem` 新增 `AccentBrush`/`AccentSoftBrush`
+- 备注：合并态"看不出里面有几个盒、都叫啥"是另一件事（折叠条上的「共 5 页」），本次没动

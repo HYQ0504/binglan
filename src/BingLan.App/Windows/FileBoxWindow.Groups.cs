@@ -285,10 +285,11 @@ public partial class FileBoxWindow
         }
 
         _tabItems.Clear();
-        foreach (var tab in ordered)
+        for (var i = 0; i < ordered.Count; i++)
         {
+            var tab = ordered[i];
             var count = tab.Id == State.Id ? _items.Count : tab.Items.Count;
-            _tabItems.Add(new FileBoxTabItem(tab, tab.Id == State.Id, count));
+            _tabItems.Add(new FileBoxTabItem(tab, tab.Id == State.Id, count, i));
         }
     }
 
@@ -943,18 +944,44 @@ public partial class FileBoxWindow
 
     internal sealed class FileBoxTabItem : INotifyPropertyChanged
     {
+        // 每个盒按它在组合里的顺序取一个标识色：竖排标签左侧的"书脊"和当前项底色都用它，
+        // 同一个组合内不会出现两条同色的书脊。
+        private static readonly Color[] AccentPalette =
+        [
+            Color.FromRgb(0x2F, 0x80, 0xED),
+            Color.FromRgb(0xE8, 0x83, 0x3A),
+            Color.FromRgb(0x2F, 0xA3, 0x6B),
+            Color.FromRgb(0x8C, 0x6B, 0xE0),
+            Color.FromRgb(0xD9, 0x53, 0x4F),
+            Color.FromRgb(0x17, 0xA2, 0xB8),
+            Color.FromRgb(0xC9, 0xA2, 0x27),
+            Color.FromRgb(0x5B, 0x6B, 0x85)
+        ];
+
         private bool _isActive;
         private int _itemCount;
         private bool _isDragTarget;
 
-        public FileBoxTabItem(FileBoxState box, bool isActive, int itemCount)
+        public FileBoxTabItem(FileBoxState box, bool isActive, int itemCount, int accentIndex)
         {
             Box = box;
             _isActive = isActive;
             _itemCount = itemCount;
+
+            var accent = AccentPalette[Math.Abs(accentIndex) % AccentPalette.Length];
+            var accentBrush = new SolidColorBrush(accent);
+            accentBrush.Freeze();
+            AccentBrush = accentBrush;
+            var soft = new SolidColorBrush(Color.FromArgb(0x2A, accent.R, accent.G, accent.B));
+            soft.Freeze();
+            AccentSoftBrush = soft;
         }
 
         public FileBoxState Box { get; }
+
+        public Brush AccentBrush { get; }
+
+        public Brush AccentSoftBrush { get; }
 
         public bool IsActive => _isActive;
 
