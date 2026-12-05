@@ -32,6 +32,8 @@ param(
     [string]$WidgetsRoot = (Join-Path $env:LOCALAPPDATA 'BingLanWidgets'),
     [switch]$Check,
     [switch]$NoBuild,
+    [switch]$NoTest,
+    [switch]$TestsOnly,
     [switch]$Deploy
 )
 
@@ -69,6 +71,25 @@ function GitOk {
 $DocPatterns = @('^README(_en)?\.md$', '^docs/.*\.md$', '^installer/', '^Directory\.Build\.props$', '^CHANGELOG\.md$')
 
 function Test-DocPath { param([string]$Path) @($DocPatterns | Where-Object { $Path -match $_ }).Count -gt 0 }
+
+# 编译并跑信息组件测试；不过就抛异常，由外层回滚
+function Invoke-InformationTests {
+    $tproj = Join-Path $Repo 'tests\BingLan.InformationTests\BingLan.InformationTests.csproj'
+    $tBuild = & $Dotnet build $tproj -c Release -r win-x64 -v:q 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        ($tBuild | ForEach-Object { "$_" }) -split "`n" | Where-Object { $_ -match ': error' } |
+            Select-Object -First 6 | ForEach-Object { Say "  $_" 'Red' }
+        Die '测试工程编译不过'
+    }
+    $texe = Join-Path $Repo 'tests\BingLan.InformationTests\bin\Release\net10.0-windows\win-x64\BingLan.InformationTests.exe'
+    $tOut = & $texe 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        ($tOut | ForEach-Object { "$_" }) -split "`n" | Where-Object { $_ -match '^失败|^FAIL' } |
+            Select-Object -First 10 | ForEach-Object { Say "  $_" 'Red' }
+        Die '测试没过（行为被合并改坏了）'
+    }
+    Say ("√ 测试全绿（{0} 行输出）" -f @($tOut).Count) 'Green'
+}
 
 # 逐块裁决一个冲突文件；返回取自研的位置和官方原样内容，供报告用
 function Resolve-ConflictFile {
@@ -111,6 +132,12 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $Repo '.git'))) { Die "找不到仓库：$Repo" }
     if (-not (Test-Path -LiteralPath $Git)) { Die "找不到 git：$Git" }
     $pushed = $true
+
+    if ($TestsOnly) {
+        Step '只跑测试（不动仓库）'
+        Invoke-InformationTests
+        exit 0
+    }
 
     # ---------------- 1. 官方最新版 ----------------
     Step "检查官方最新版"
@@ -236,17 +263,26 @@ try {
         Say ("√ 编译通过（{0:0.0}s）" -f $sw.Elapsed.TotalSeconds) 'Green'
     }
 
+    # ---------------- 4b. 测试门禁 ----------------
+    if (-not $NoTest) {
+        Step '跑信息组件测试'
+        Invoke-InformationTests
+    }
+
     # ---------------- 5. 部署（可选） ----------------
     if ($Deploy) {
         Step '发布并部署'
         $widgets = Join-Path $WidgetsRoot 'widgets.json'
-        $widgetsBak = Join-Path $WidgetsRoot 'widgets.json.bak-autoupdate'
-        if (Test-Path -LiteralPath $widgets) { Copy-Item -LiteralPath $widgets -Destination $widgetsBak -Force }
+        $script:deployWidgets = $widgets
+        $script:deployWidgetsBak = Join-Path $WidgetsRoot 'widgets.json.bak-autoupdate'
+        if (Test-Path -LiteralPath $widgets) { Copy-Item -LiteralPath $widgets -Destination $script:deployWidgetsBak -Force }
         $prevPublish = Join-Path $WorkDir 'rollback-publish'
+        $script:deployPrevPublish = $prevPublish
         if (Test-Path -LiteralPath $prevPublish) { Remove-Item -LiteralPath $prevPublish -Recurse -Force }
         if (Test-Path -LiteralPath $PublishDir) {
             & robocopy $PublishDir $prevPublish /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
         }
+        $script:deployStarted = $true
 
         $p = & $Dotnet publish (Join-Path $Repo 'src\BingLan.App\BingLan.App.csproj') -c Release -r win-x64 --self-contained true -o $PublishDir -v:q 2>&1
         if ($LASTEXITCODE -ne 0) { Die '发布失败' }
@@ -325,6 +361,35 @@ catch {
     $msg = if ($_.Exception) { $_.Exception.Message } else { "$_" }
     Say ''
     Say ("× 失败：{0}" -f $msg) 'Red'
+
+    # 桌面已经被动过：先把它还原成更新前的样子，再回滚代码
+    if ($script:deployStarted) {
+        Step '还原桌面（部署已开始）'
+        try {
+            if (Get-Process BingLan -ErrorAction SilentlyContinue) {
+                Stop-Process -Name BingLan -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 5
+            }
+            if ($script:deployPrevPublish -and (Test-Path -LiteralPath $script:deployPrevPublish)) {
+                & robocopy $script:deployPrevPublish $InstallDir /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+                if ($LASTEXITCODE -ge 8) { Say '  × 覆盖旧版失败（文件被占用？）' 'Red' }
+                else { Say '  运行目录已还原成更新前那版' 'DarkGray' }
+            }
+            if ($script:deployWidgetsBak -and (Test-Path -LiteralPath $script:deployWidgetsBak)) {
+                Copy-Item -LiteralPath $script:deployWidgetsBak -Destination $script:deployWidgets -Force
+                Say '  widgets.json 已还原' 'DarkGray'
+            }
+            if (Test-Path -LiteralPath (Join-Path $InstallDir 'BingLan.exe')) {
+                Start-Process (Join-Path $InstallDir 'BingLan.exe')
+                Say '  旧版本已重新启动' 'DarkGray'
+            }
+        }
+        catch {
+            Say ("× 还原桌面失败：{0}" -f $_.Exception.Message) 'Red'
+            Say ("  手动救：从 {0} 覆盖回 {1}" -f $script:deployPrevPublish, $InstallDir) 'Yellow'
+        }
+    }
+
     if ($preMergeSha) {
         Step '回滚到合并前'
         try {
@@ -337,7 +402,8 @@ catch {
                     else { Say '  暂存改动放回冲突，仍在 stash 里' 'Yellow' }
                 }
             }
-            Say '√ 仓库已恢复原状（运行中的桌面没被动过）' 'Green'
+            if ($script:deployStarted) { Say '√ 桌面和仓库都已回到更新前' 'Green' }
+            else { Say '√ 仓库已恢复原状（运行中的桌面没被动过）' 'Green' }
         }
         catch {
             Say ("× 回滚出错：{0}" -f $_.Exception.Message) 'Red'
