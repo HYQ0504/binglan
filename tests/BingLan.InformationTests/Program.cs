@@ -31,6 +31,8 @@ internal static class Program
         Run("退避阻止快速重试", WeatherOfflineTests.BackoffBlocksRapidRetry, failures);
         Run("空城市不发起请求", WeatherOfflineTests.EmptyCitySkipsNetwork, failures);
         Run("天气请求 URL 结构", WeatherOfflineTests.RequestUrlShape, failures);
+    Run("天气五天日程解析", WeatherOfflineTests.DailyForecastParsing, failures);
+    Run("空气质量等级", WeatherOfflineTests.AirQualityGrades, failures);
         Run("天气代码映射", WeatherOfflineTests.WeatherCodeMapping, failures);
         Run("天气非法 JSON（离线桩）", WeatherOfflineTests.MalformedJson, failures);
 

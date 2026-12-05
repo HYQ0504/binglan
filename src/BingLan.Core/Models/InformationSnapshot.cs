@@ -15,6 +15,13 @@ public sealed record PerformanceSnapshot(
     double DownloadBytesPerSecond,
     DateTimeOffset CapturedAt);
 
+/// <summary>One forecast day from the daily block of the Open-Meteo response.</summary>
+public sealed record WeatherDay(
+    DateOnly Date,
+    string Condition,
+    double? HighCelsius,
+    double? LowCelsius);
+
 public sealed record WeatherSnapshot(
     WeatherStatus Status,
     string City,
@@ -25,7 +32,9 @@ public sealed record WeatherSnapshot(
     string Condition,
     bool FromCache,
     DateTimeOffset? UpdatedAt,
-    string? ErrorMessage)
+    string? ErrorMessage,
+    IReadOnlyList<WeatherDay>? Daily = null,
+    int? AirQualityIndex = null)
 {
     private static readonly char[] HierarchySeparators = ['·', '•', ',', '，', '/'];
 

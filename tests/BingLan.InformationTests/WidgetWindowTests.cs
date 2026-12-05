@@ -357,7 +357,8 @@ internal static class WidgetWindowTests
 
             var expectedMinHeight = DesktopExperienceRules.CalculateWeatherMinHeight(
                 weatherComponent.FontScale,
-                weatherComponent.Density);
+                weatherComponent.Density,
+                includeForecast: true);
             Assert(
                 window.ActualHeight >= expectedMinHeight - 0.5d,
                 $"字号 1.296 天气卡片实际高度 {window.ActualHeight:0.#} 不应低于计算最小高度 {expectedMinHeight:0.#}");
@@ -365,17 +366,17 @@ internal static class WidgetWindowTests
                 Math.Abs(weatherComponent.Placement.Height - 154d) < 0.01d,
                 $"加载与显示不应改写用户保存的天气卡片高度 154，实际为 {weatherComponent.Placement.Height:0.##}");
 
-            var detailsPanel = window.FindName("WeatherDetailsPanel") as FrameworkElement
-                ?? throw new InvalidOperationException("找不到 WeatherDetailsPanel");
+            var forecastHost = window.FindName("WeatherForecastHost") as FrameworkElement
+                ?? throw new InvalidOperationException("找不到 WeatherForecastHost");
             Assert(
-                detailsPanel.Visibility == Visibility.Visible && detailsPanel.ActualHeight > 0d,
-                "天气详情行应正常显示");
-            var detailsBottom = detailsPanel
-                .TranslatePoint(new Point(0d, detailsPanel.ActualHeight), window)
+                forecastHost.Visibility == Visibility.Visible && forecastHost.ActualHeight > 0d,
+                "五天预报行应正常显示");
+            var detailsBottom = forecastHost
+                .TranslatePoint(new Point(0d, forecastHost.ActualHeight), window)
                 .Y;
             Assert(
                 detailsBottom <= window.ActualHeight - 8d,
-                $"字号 1.296、宽 370、保存高度 154 时底部详情行被裁切：底部 {detailsBottom:0.#}，窗口 {window.ActualHeight:0.#}");
+                $"字号 1.296、宽 370、保存高度 154 时底部预报行被裁切：底部 {detailsBottom:0.#}，窗口 {window.ActualHeight:0.#}");
         }
         finally
         {
@@ -420,9 +421,9 @@ internal static class WidgetWindowTests
             Pump();
 
             var city = Require<TextBlock>(window, "WeatherCityText");
-            var detailsPanel = Require<WholeCellRowPanel>(window, "WeatherDetailsPanel");
+            var forecastHost = Require<FrameworkElement>(window, "WeatherForecastHost");
             var topWhitespace = Math.Max(0d, city.TranslatePoint(new Point(0d, 0d), window).Y - 8d);
-            var detailsBottom = detailsPanel.TranslatePoint(new Point(0d, detailsPanel.ActualHeight), window).Y;
+            var detailsBottom = forecastHost.TranslatePoint(new Point(0d, forecastHost.ActualHeight), window).Y;
             var bottomWhitespace = window.ActualHeight - detailsBottom;
             // Windows Server CI images use fallback CJK font metrics that are ~5-6 DIP taller across the three rows.
             Assert(
@@ -497,7 +498,7 @@ internal static class WidgetWindowTests
             Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new System.Net.Http.StringContent(
-                    """{"current":{"temperature_2m":23.4,"relative_humidity_2m":58,"weather_code":1},"daily":{"temperature_2m_max":[27.2],"temperature_2m_min":[16.8]}}""",
+                    """{"current":{"temperature_2m":23.4,"relative_humidity_2m":58,"weather_code":1},"daily":{"time":["2026-12-05","2026-12-06","2026-12-07","2026-12-08","2026-12-09","2026-12-10"],"weather_code":[1,3,2,0,61,80],"temperature_2m_max":[27.2,18.4,13.1,8.2,5.4,7.6],"temperature_2m_min":[16.8,12.2,6.4,3.1,0.2,2.4]}}""",
                     System.Text.Encoding.UTF8,
                     "application/json")
             });

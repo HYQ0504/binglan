@@ -5242,7 +5242,10 @@ public partial class SettingsWindow : Window
         kind switch
         {
             DesktopComponentKind.Todo => (226d, 166d),
-            DesktopComponentKind.Weather => (180d, DesktopExperienceRules.CalculateWeatherMinHeight(fontScale, density)),
+            DesktopComponentKind.Weather => (180d, DesktopExperienceRules.CalculateWeatherMinHeight(
+                fontScale,
+                density,
+                includeForecast: true)),
             _ => (180d, 72d)
         };
 

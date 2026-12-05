@@ -9,6 +9,10 @@ namespace BingLan.Core.Services;
 public sealed class WeatherService
 {
     public const string ForecastEndpoint = "https://api.open-meteo.com/v1/forecast";
+    public const string AirQualityEndpoint = "https://air-quality-api.open-meteo.com/v1/air-quality";
+
+    /// <summary>今天 + 未来 5 天：桌面卡片的大数字用今天，下面一行画明天起的 5 天。</summary>
+    public const int ForecastDays = 6;
 
     public static readonly TimeSpan SuccessRefreshInterval = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan BaseRetryDelay = TimeSpan.FromMinutes(1);
@@ -200,10 +204,47 @@ public sealed class WeatherService
         }
     }
 
-    public static string BuildRequestUrl(double latitude, double longitude) =>
+    public static string BuildRequestUrl(double latitude, double longitude, int forecastDays = ForecastDays) =>
         string.Create(
             CultureInfo.InvariantCulture,
-            $"{ForecastEndpoint}?latitude={latitude:0.#####}&longitude={longitude:0.#####}&current=temperature_2m,relative_humidity_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto");
+            $"{ForecastEndpoint}?latitude={latitude:0.#####}&longitude={longitude:0.#####}&current=temperature_2m,relative_humidity_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days={forecastDays}&timezone=auto");
+
+    public static string BuildAirQualityUrl(double latitude, double longitude) =>
+        string.Create(
+            CultureInfo.InvariantCulture,
+            $"{AirQualityEndpoint}?latitude={latitude:0.#####}&longitude={longitude:0.#####}&current=us_aqi&timezone=auto");
+
+    /// <summary>
+    /// 空气质量单独取一次，失败了只是没有“空气优”这几个字，不影响天气本身的成败与退避。
+    /// </summary>
+    public async Task<int?> FetchAirQualityAsync(
+        double latitude,
+        double longitude,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(6));
+            var json = await _httpClient
+                .GetStringAsync(BuildAirQualityUrl(latitude, longitude), timeout.Token)
+                .ConfigureAwait(false);
+            return ParseAirQuality(json);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException
+            or HttpRequestException
+            or JsonException
+            or FormatException
+            or InvalidOperationException
+            or KeyNotFoundException)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+            return null;
+        }
+    }
 
     public static WeatherSnapshot ParseForecast(string json, string city, DateTimeOffset now)
     {
@@ -220,15 +261,96 @@ public sealed class WeatherService
 
         double? high = null;
         double? low = null;
-        if (root.TryGetProperty("daily", out var daily))
+        IReadOnlyList<WeatherDay>? daily = null;
+        if (root.TryGetProperty("daily", out var dailyElement))
         {
-            high = ReadFirstDailyValue(daily, "temperature_2m_max");
-            low = ReadFirstDailyValue(daily, "temperature_2m_min");
+            high = ReadFirstDailyValue(dailyElement, "temperature_2m_max");
+            low = ReadFirstDailyValue(dailyElement, "temperature_2m_min");
+            daily = ReadDailyForecast(dailyElement);
         }
 
         return new WeatherSnapshot(
             WeatherStatus.Fresh, city, temperature, high, low, humidity,
-            condition, false, now, null);
+            condition, false, now, null, daily);
+    }
+
+    // daily 块是按天并行的数组；任何一天缺字段就跳过那一天，不整体失败。
+    private static IReadOnlyList<WeatherDay>? ReadDailyForecast(JsonElement daily)
+    {
+        if (!daily.TryGetProperty("time", out var times) || times.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        var highs = ReadDailyArray(daily, "temperature_2m_max");
+        var lows = ReadDailyArray(daily, "temperature_2m_min");
+        var codes = ReadDailyArray(daily, "weather_code");
+        var days = new List<WeatherDay>(times.GetArrayLength());
+        var index = 0;
+        foreach (var time in times.EnumerateArray())
+        {
+            if (time.ValueKind == JsonValueKind.String &&
+                DateOnly.TryParseExact(
+                    time.GetString(),
+                    "yyyy-MM-dd",
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.None,
+                    out var date))
+            {
+                var code = index < codes.Count && codes[index] is { } value ? (int)value : -1;
+                days.Add(new WeatherDay(
+                    date,
+                    code >= 0 ? DescribeWeatherCode(code) : "未知天气",
+                    index < highs.Count ? highs[index] : null,
+                    index < lows.Count ? lows[index] : null));
+            }
+            index++;
+        }
+
+        return days.Count > 0 ? days : null;
+    }
+
+    private static List<double?> ReadDailyArray(JsonElement daily, string property)
+    {
+        var values = new List<double?>();
+        if (!daily.TryGetProperty(property, out var array) || array.ValueKind != JsonValueKind.Array)
+        {
+            return values;
+        }
+
+        foreach (var element in array.EnumerateArray())
+        {
+            values.Add(element.ValueKind == JsonValueKind.Number ? element.GetDouble() : null);
+        }
+        return values;
+    }
+
+    /// <summary>US AQI 的定性档位；拿不到数字时返回 null，卡片只显示天气现象。</summary>
+    public static string? DescribeAirQuality(int? index) =>
+        index switch
+        {
+            null => null,
+            0 => "优",
+            <= 50 => "优",
+            <= 100 => "良",
+            <= 150 => "轻度污染",
+            <= 200 => "中度污染",
+            <= 300 => "重度污染",
+            _ => "严重污染"
+        };
+
+    public static int? ParseAirQuality(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty("current", out var current) ||
+            current.ValueKind != JsonValueKind.Object ||
+            !current.TryGetProperty("us_aqi", out var aqi) ||
+            aqi.ValueKind != JsonValueKind.Number)
+        {
+            return null;
+        }
+
+        return (int)Math.Round(aqi.GetDouble());
     }
 
     // WMO 天气代码，含义见 Open-Meteo 官方文档。

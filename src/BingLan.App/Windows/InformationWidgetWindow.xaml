@@ -166,6 +166,7 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <!-- A thin rule over the city, as in the original desktop theme. -->
                     <Rectangle x:Name="WeatherTopLine" Height="1" Margin="0,0,0,7" Opacity="0.2" Fill="{Binding Foreground, ElementName=WeatherCityText}"/>
@@ -213,29 +214,38 @@
                                    FontSize="{StaticResource CardFont.DisplayWeather}"
                                    FontWeight="Light"
                                    Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
-                        <Grid Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <Path x:Name="WeatherIconPath"
-                                  Width="24"
-                                  Height="24"
-                                  Margin="0,0,8,0"
-                                  VerticalAlignment="Center"
-                                  Stretch="Uniform"
-                                  StrokeThickness="1.75"
-                                  StrokeStartLineCap="Round"
-                                  StrokeEndLineCap="Round"
-                                  StrokeLineJoin="Round"
-                                  Stroke="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
-                            <TextBlock x:Name="WeatherConditionText"
-                                       Grid.Column="1"
-                                       VerticalAlignment="Center"
-                                       FontSize="{StaticResource CardFont.Title}"
+                        <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Path x:Name="WeatherIconPath"
+                                      Width="24"
+                                      Height="24"
+                                      Margin="0,0,8,0"
+                                      VerticalAlignment="Center"
+                                      Stretch="Uniform"
+                                      StrokeThickness="1.75"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round"
+                                      Stroke="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                                <TextBlock x:Name="WeatherConditionText"
+                                           Grid.Column="1"
+                                           VerticalAlignment="Center"
+                                           FontSize="{StaticResource CardFont.Title}"
+                                           TextTrimming="CharacterEllipsis"
+                                           Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                            </Grid>
+                            <TextBlock x:Name="WeatherRangeText"
+                                       Tag="Secondary"
+                                       Margin="0,2,0,0"
+                                       Visibility="Collapsed"
+                                       FontSize="{StaticResource CardFont.Meta}"
                                        TextTrimming="CharacterEllipsis"
-                                       Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
-                        </Grid>
+                                       Foreground="{Binding WidgetSecondaryTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                        </StackPanel>
                     </Grid>
                     <local:WholeCellRowPanel x:Name="WeatherDetailsPanel"
                                              Grid.Row="3"
@@ -264,6 +274,13 @@
                                FontSize="{StaticResource CardFont.Caption}"
                                TextWrapping="Wrap"
                                Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"/>
+                    <!-- 未来五天：明天起，每天一列（日期 / 图标 / 最高最低）。 -->
+                    <UniformGrid x:Name="WeatherForecastHost"
+                                 Grid.Row="5"
+                                 Margin="0,10,0,0"
+                                 Rows="1"
+                                 Columns="5"
+                                 Visibility="Collapsed"/>
                 </Grid>
             </Border>
         </Grid>

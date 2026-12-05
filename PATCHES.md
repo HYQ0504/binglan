@@ -170,3 +170,12 @@ Start-Process D:\BingLan\BingLan.exe; Start-Sleep 16
 - 官方 0.9.11 电源浮层重构（已有自研版本并验证过）
 - 导出清单、顶栏磁盘空间、规则自动归类、布局按分辨率保存、最近改动面板、开机自检脚本
 - 失效映射自动重连（只提示候选，必须点选）
+
+## 十二、桌面天气卡片（独立卡 · 五天预报 · 底部渐隐）
+
+- 数据：`WeatherService` 请求 `forecast_days=6`（今天 + 未来 5 天），`ReadDailyForecast` 按 `daily.time` 逐日解析日期/现象/高低温；空气质量走 `air-quality-api.open-meteo.com` 的 `current.us_aqi`，由天气窗口在刷新成功后单独调 `FetchAirQualityAsync`（6 秒超时、失败返回 null），不占用天气本身的退避时序
+- 模型：`InformationSnapshot.cs` 新增 `WeatherDay`，`WeatherSnapshot` 追加 `Daily`、`AirQualityIndex` 尾参（旧调用不必改）
+- 布局：独立天气卡 Grid 扩到 6 行，右侧现象下加 `WeatherRangeText`（`27°/14°`），底部新增 `WeatherForecastHost`（UniformGrid 5 列：明天/周一…周四 + 图标 + 高温/低温）；`CalculateWeatherMinHeight(..., includeForecast: true)` 只在独立卡计入预报行、同时不再计明细行
+- 底部透明：`FadeBottom` 打开后 `BodySurface.Background` 换成 `CreateFadingBrush`（上实色 → 55% 处 72% alpha → 底部 0），并去掉卡片投影与描边，视觉上融进壁纸
+- 外观：Kind=2 `IsVisible=true / FadeBottom=true / BackgroundColor #2F74CC / 0.92 / 白字 / 圆角 18 / 380×200`；独立卡温度取整、隐藏「更新于」与分割线，现象字号压到 15，组合卡保持原样
+- 测试：`WeatherOfflineTests` 加「天气五天日程解析」「空气质量等级」、URL 断言改 `forecast_days=6`；`WidgetWindowTests` 两个天气布局用例改测预报行并给桩 JSON 补 6 天；`BingLan.InformationTests` 全绿

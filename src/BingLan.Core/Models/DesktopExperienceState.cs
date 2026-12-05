@@ -63,6 +63,12 @@ public sealed class DesktopComponentState
     /// <summary>For the weather card: the thin line above the city.</summary>
     public bool ShowWeatherTopLine { get; set; } = true;
 
+    /// <summary>
+    /// For the weather card: the fill fades out towards the bottom edge so the card
+    /// dissolves into the desktop instead of ending on a hard line.
+    /// </summary>
+    public bool FadeBottom { get; set; }
+
     /// <summary>Keeps the card in the horizontal middle of its screen.</summary>
     public bool KeepHorizontallyCentered { get; set; }
 
@@ -261,6 +267,9 @@ public static class DesktopExperienceRules
     private const double WeatherRuleHeight = 8d;
     private const double WeatherRefreshButtonHeight = 22d;
     private const double WeatherDetailsTopMargin = 2d;
+    private const double WeatherForecastTopMargin = 10d;
+    private const double WeatherForecastIconHeight = 18d;
+    private const double WeatherForecastGap = 4d;
     private const double PerformanceOuterVerticalMargin = 10d;
     private const double TypographicLineHeightFactor = 1.28d;
 
@@ -292,18 +301,29 @@ public static class DesktopExperienceRules
     /// </remarks>
     public static double CalculateWeatherMinHeight(
         double fontScale,
-        DesktopInformationDensity density = DesktopInformationDensity.Standard)
+        DesktopInformationDensity density = DesktopInformationDensity.Standard,
+        bool includeForecast = false)
     {
         var scale = CoerceFontScale(fontScale);
         var headerRow = Math.Max(WeatherRefreshButtonHeight, 15d * scale * TypographicLineHeightFactor);
         var temperatureRow = 46d * scale * TypographicLineHeightFactor;
-        var detailsRow = WeatherDetailsTopMargin + 12d * scale * TypographicLineHeightFactor;
+        // 带五天预报的独立卡片把“最高/最低”挪到了现象下面，明细行不再占位。
+        var detailsRow = includeForecast
+            ? 0d
+            : WeatherDetailsTopMargin + 12d * scale * TypographicLineHeightFactor;
+        var forecastRow = includeForecast
+            ? WeatherForecastTopMargin
+                + WeatherForecastIconHeight * scale
+                + 2d * 12d * scale * TypographicLineHeightFactor
+                + WeatherForecastGap
+            : 0d;
         var contentHeight = WeatherSymmetricOuterVerticalMargin
             + GetWeatherVerticalPadding(density)
             + WeatherRuleHeight
             + headerRow
             + temperatureRow
-            + detailsRow;
+            + detailsRow
+            + forecastRow;
         return Math.Ceiling(contentHeight);
     }
 

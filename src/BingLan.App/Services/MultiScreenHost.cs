@@ -1968,6 +1968,7 @@ internal sealed class MultiScreenHost : IDisposable
         target.ShowSpectrumBaseline = source.ShowSpectrumBaseline;
         target.SpectrumBaselineThickness = source.SpectrumBaselineThickness;
         target.ShowWeatherTopLine = source.ShowWeatherTopLine;
+        target.FadeBottom = source.FadeBottom;
         target.KeepHorizontallyCentered = source.KeepHorizontallyCentered;
         target.Density = source.Density;
         target.FontFamily = source.FontFamily;

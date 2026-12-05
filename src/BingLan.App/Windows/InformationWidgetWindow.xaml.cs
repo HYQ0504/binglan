@@ -31,6 +31,8 @@ public partial class InformationWidgetWindow : WidgetWindowBase
     private bool _systemEventsHooked;
     private AudioSpectrumView? _spectrumView;
     private HwndSource? _spectrumWheelSource;
+    private IReadOnlyList<WeatherDay>? _weatherDaily;
+    private double _weatherBackingOpacity = 0.66d;
 
     public InformationWidgetWindow(
         InformationWidgetState state,
@@ -249,16 +251,25 @@ public partial class InformationWidgetWindow : WidgetWindowBase
                 ClearValue(FontFamilyProperty);
             }
             MinWidth = 180d;
+            var isolatedFadesBottom = isolatedComponent.Kind == DesktopComponentKind.Weather
+                && isolatedComponent.FadeBottom;
             MinHeight = isolatedComponent.Kind == DesktopComponentKind.Weather
-                ? DesktopExperienceRules.CalculateWeatherMinHeight(weather.FontScale, weather.Density)
+                ? DesktopExperienceRules.CalculateWeatherMinHeight(
+                    weather.FontScale,
+                    weather.Density,
+                    includeForecast: true)
                 : 72d;
             Title = DesktopExperienceRules.GetComponentName(isolatedComponent.Kind);
             isolatedRender = DesktopStyleRules.ResolveRenderedCard(isolatedComponent, CurrentStyle);
             BodySurface.Background = AccessibilityThemeManager.IsHighContrastEnabled
                 ? SystemColors.WindowBrush
-                : CreateBrush(isolatedRender.BackgroundColor, isolatedRender.BackgroundOpacity);
+                : isolatedFadesBottom
+                    ? CreateFadingBrush(isolatedRender.BackgroundColor, isolatedRender.BackgroundOpacity)
+                    : CreateBrush(isolatedRender.BackgroundColor, isolatedRender.BackgroundOpacity);
             ApplyRenderedSurfaceOverrides(isolatedRender);
-            ApplyEffectiveCardShadow(isolatedRender.EffectiveShadow);
+            // 渐隐到底的卡片底下没有边，投影会把那块“不存在”的矩形描出来。
+            ApplyEffectiveCardShadow(
+                isolatedFadesBottom ? CardShadow.None : isolatedRender.EffectiveShadow);
             WidgetCornerRadius = isolatedComponent.CornerRadius;
         }
         else
@@ -273,6 +284,13 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         var (surfaceBorderBrush, surfaceBorderThickness) = isolatedRender is not null
             ? ResolveSurfaceBorder(isolatedRender.BackgroundColor, isolatedRender.BackgroundOpacity)
             : (WidgetBorderBrush, WidgetBorderThickness);
+        if (_componentKind == DesktopComponentKind.Weather &&
+            weather.FadeBottom &&
+            !AccessibilityThemeManager.IsHighContrastEnabled)
+        {
+            surfaceBorderBrush = System.Windows.Media.Brushes.Transparent;
+            surfaceBorderThickness = new Thickness(0);
+        }
         Surface.BorderBrush = surfaceBorderBrush;
         Surface.BorderThickness = surfaceBorderThickness;
 
@@ -329,6 +347,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         var weatherBackingOpacity = isIsolatedWeather
             ? isolatedRender!.BackgroundOpacity
             : weatherRender!.BackgroundOpacity;
+        _weatherBackingOpacity = weatherBackingOpacity;
         ApplyTextBrush(
             WeatherCard,
             GetComponentTextBrush(weather),
@@ -354,13 +373,19 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         WeatherTempText.FontSize = 46d * weather.FontScale;
         WeatherIconPath.Width = 24d * weather.FontScale;
         WeatherIconPath.Height = 24d * weather.FontScale;
-        WeatherConditionText.FontSize = 19d * weather.FontScale;
+        // 独立卡片照设计稿把现象压小，让大号温度当主角。
+        WeatherConditionText.FontSize = (isIsolatedWeather ? 15d : 19d) * weather.FontScale;
         var weatherMetaSize = 12d * weather.FontScale;
         WeatherHighText.FontSize = weatherMetaSize;
         WeatherLowText.FontSize = weatherMetaSize;
         WeatherHumidityText.FontSize = weatherMetaSize;
         WeatherUpdatedText.FontSize = weatherMetaSize;
         WeatherStatusText.FontSize = 11d * weather.FontScale;
+        WeatherRangeText.FontSize = weatherMetaSize;
+        ApplyWeatherForecast(
+            GetComponentTextBrush(weather),
+            GetComponentSecondaryTextBrush(weather, weatherBackingOpacity),
+            weather.FontScale);
         UpdateClock();
         RefreshMinimumSizeFloor();
     }
@@ -831,6 +856,32 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         return brush;
     }
 
+    /// <summary>
+    /// 上浓下透：卡片底部渐隐成透明，照片或壁纸直接透出来，没有一道硬边。
+    /// 三分之二以下才开始掉透明度，前半段仍然是可读的实色。
+    /// </summary>
+    private static LinearGradientBrush CreateFadingBrush(string colorValue, double opacity)
+    {
+        var color = (Color)ColorConverter.ConvertFromString(colorValue)!;
+        color.A = (byte)Math.Round(Math.Clamp(opacity, 0d, 1d) * byte.MaxValue);
+        var solid = color;
+        var mid = color;
+        mid.A = (byte)Math.Round(solid.A * 0.72d);
+        var fade = color;
+        fade.A = 0;
+
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0.5, 0),
+            EndPoint = new Point(0.5, 1)
+        };
+        brush.GradientStops.Add(new GradientStop(solid, 0d));
+        brush.GradientStops.Add(new GradientStop(mid, 0.55d));
+        brush.GradientStops.Add(new GradientStop(fade, 1d));
+        brush.Freeze();
+        return brush;
+    }
+
     private static Thickness GetCardPadding(
         DesktopInformationDensity density,
         bool weather) => density switch
@@ -1154,6 +1205,26 @@ public partial class InformationWidgetWindow : WidgetWindowBase
                 $"刷新异常：{exception.GetType().Name}");
         }
 
+        // 空气质量只挂在独立天气卡上；拿不到就只是少一段“空气优”，不影响天气结果。
+        if (_componentKind == DesktopComponentKind.Weather &&
+            snapshot.Status is WeatherStatus.Fresh or WeatherStatus.CachedFallback)
+        {
+            try
+            {
+                var aqi = await _weather
+                    .FetchAirQualityAsync(requestedLatitude, requestedLongitude)
+                    .ConfigureAwait(false);
+                if (aqi is { } value)
+                {
+                    snapshot = snapshot with { AirQualityIndex = value };
+                }
+            }
+            catch (Exception)
+            {
+                // 空气质量是可选装饰，失败时保持原样。
+            }
+        }
+
         _ = Dispatcher.InvokeAsync(() =>
         {
             _weatherInFlight = false;
@@ -1183,6 +1254,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
 
     private void UpdateWeatherView(WeatherSnapshot snapshot)
     {
+        var isIsolatedWeather = _componentKind == DesktopComponentKind.Weather;
         if (snapshot.Status == WeatherStatus.NoCity)
         {
             WeatherCityText.Text = "未设置城市";
@@ -1192,31 +1264,55 @@ public partial class InformationWidgetWindow : WidgetWindowBase
             WeatherHighText.Text = "";
             WeatherLowText.Text = "";
             WeatherHumidityText.Text = "";
+            WeatherRangeText.Text = "";
+            WeatherRangeText.Visibility = Visibility.Collapsed;
             WeatherDetailsPanel.Visibility = Visibility.Collapsed;
             WeatherUpdatedText.Text = "";
+            _weatherDaily = null;
+            WeatherForecastHost.Children.Clear();
+            WeatherForecastHost.Visibility = Visibility.Collapsed;
             SetWeatherStatusText("");
             return;
         }
 
-        WeatherDetailsPanel.Visibility = Visibility.Visible;
+        WeatherDetailsPanel.Visibility = isIsolatedWeather ? Visibility.Collapsed : Visibility.Visible;
 
         // "黑河 · 黑龙江 · 中国" reads as just "黑河"; the full place is in the tooltip.
         WeatherCityText.Text = WeatherSnapshot.CompactLocation(snapshot.City);
         WeatherCityText.ToolTip = snapshot.City;
+        // 独立卡片按设计稿只给整数温度，组合卡保留一位小数。
         WeatherTempText.Text = snapshot.TemperatureCelsius is { } temperature
-            ? $"{temperature:0.#}°"
+            ? isIsolatedWeather
+                ? $"{Math.Round(temperature, MidpointRounding.AwayFromZero):0}°"
+                : $"{temperature:0.#}°"
             : "--";
         WeatherIconPath.Data = Geometry.Parse(WeatherIconRules.GetPathData(snapshot.Condition));
-        WeatherConditionText.Text = snapshot.Condition;
+        var airQuality = WeatherService.DescribeAirQuality(snapshot.AirQualityIndex);
+        WeatherConditionText.Text = airQuality is null
+            ? snapshot.Condition
+            : $"{snapshot.Condition} · 空气{airQuality}";
         var high = snapshot.DailyHighCelsius is { } h ? $"{h:0.#}°" : "--";
         var low = snapshot.DailyLowCelsius is { } l ? $"{l:0.#}°" : "--";
         var humidity = snapshot.HumidityPercent is { } value ? $"{value}%" : "--";
         WeatherHighText.Text = $"最高 {high}";
         WeatherLowText.Text = $"最低 {low}";
         WeatherHumidityText.Text = $"湿度 {humidity}";
+        // 独立卡片按设计稿把当天区间放在现象下面，一行写完；组合卡还留在原来的明细行。
+        WeatherRangeText.Text = snapshot.DailyHighCelsius is { } rangeHigh
+            && snapshot.DailyLowCelsius is { } rangeLow
+                ? $"{Math.Round(rangeHigh):0}°/{Math.Round(rangeLow):0}°"
+                : $"{high}/{low}";
+        WeatherRangeText.Visibility = isIsolatedWeather ? Visibility.Visible : Visibility.Collapsed;
+        WeatherUpdatedText.Visibility = isIsolatedWeather ? Visibility.Collapsed : Visibility.Visible;
         WeatherUpdatedText.Text = snapshot.UpdatedAt is { } updatedAt
             ? $"更新于 {updatedAt.LocalDateTime.ToString("HH:mm", CultureInfo.InvariantCulture)}"
             : "";
+        _weatherDaily = snapshot.Daily;
+        var weather = _experience.GetComponent(DesktopComponentKind.Weather);
+        ApplyWeatherForecast(
+            GetComponentTextBrush(weather),
+            GetComponentSecondaryTextBrush(weather, _weatherBackingOpacity),
+            weather.FontScale);
         SetWeatherStatusText(snapshot.Status switch
         {
             WeatherStatus.Fresh => "",
@@ -1224,6 +1320,92 @@ public partial class InformationWidgetWindow : WidgetWindowBase
             WeatherStatus.Failed => $"刷新失败：{snapshot.ErrorMessage}",
             _ => ""
         });
+    }
+
+    /// <summary>明天起的五天：日期 / 图标 / 高低温，等宽五列，只在独立天气卡上出现。</summary>
+    private void ApplyWeatherForecast(Brush primary, Brush secondary, double scale)
+    {
+        if (WeatherForecastHost is null)
+        {
+            return;
+        }
+
+        WeatherForecastHost.Children.Clear();
+        var daily = _weatherDaily;
+        if (_componentKind != DesktopComponentKind.Weather || daily is not { Count: > 1 })
+        {
+            WeatherForecastHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        foreach (var day in daily.Skip(1).Take(5))
+        {
+            var column = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+            column.Children.Add(new TextBlock
+            {
+                Text = DescribeForecastDay(day.Date, today),
+                FontSize = 12d * scale,
+                Foreground = secondary,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 3)
+            });
+            column.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse(WeatherIconRules.GetPathData(day.Condition)),
+                Width = 18d * scale,
+                Height = 18d * scale,
+                Stretch = Stretch.Uniform,
+                Stroke = primary,
+                StrokeThickness = 1.6,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 3)
+            });
+
+            var range = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            range.Children.Add(new TextBlock
+            {
+                Text = day.HighCelsius is { } dayHigh ? $"{Math.Round(dayHigh):0}°" : "--",
+                FontSize = 11.5d * scale,
+                Foreground = primary
+            });
+            range.Children.Add(new TextBlock
+            {
+                Text = day.LowCelsius is { } dayLow ? $"/{Math.Round(dayLow):0}°" : "/--",
+                FontSize = 11.5d * scale,
+                Foreground = secondary
+            });
+            column.Children.Add(range);
+            WeatherForecastHost.Children.Add(column);
+        }
+
+        WeatherForecastHost.Visibility = Visibility.Visible;
+    }
+
+    private static string DescribeForecastDay(DateOnly date, DateOnly today)
+    {
+        if (date == today.AddDays(1))
+        {
+            return "明天";
+        }
+
+        return date.DayOfWeek switch
+        {
+            DayOfWeek.Monday => "周一",
+            DayOfWeek.Tuesday => "周二",
+            DayOfWeek.Wednesday => "周三",
+            DayOfWeek.Thursday => "周四",
+            DayOfWeek.Friday => "周五",
+            DayOfWeek.Saturday => "周六",
+            _ => "周日"
+        };
     }
 
     private void SetWeatherStatusText(string text)

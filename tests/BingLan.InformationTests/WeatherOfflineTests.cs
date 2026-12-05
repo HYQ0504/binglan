@@ -249,8 +249,51 @@ internal static class WeatherOfflineTests
         Assert(url.Contains("latitude=39.9"), "纬度参数");
         Assert(url.Contains("longitude=116.4"), "经度参数");
         Assert(url.Contains("current=temperature_2m"), "当前天气字段");
-        Assert(url.Contains("daily=temperature_2m_max"), "每日字段");
-        Assert(url.Contains("forecast_days=1"), "只取一天");
+        Assert(url.Contains("temperature_2m_max"), "每日最高");
+        Assert(url.Contains("daily=weather_code"), "每日天气代码（五天卡片要用）");
+        Assert(url.Contains($"forecast_days={WeatherService.ForecastDays}"), "今天加未来五天");
+        Assert(url.Contains("timezone=auto"), "按当地时区取日界");
+
+        var airUrl = WeatherService.BuildAirQualityUrl(39.9, 116.4);
+        Assert(airUrl.StartsWith(WeatherService.AirQualityEndpoint, StringComparison.Ordinal), "空气质量端点");
+        Assert(airUrl.Contains("current=us_aqi"), "空气质量字段");
+    }
+
+    public static void DailyForecastParsing()
+    {
+        const string json = """
+        {
+          "current": { "temperature_2m": 23.4, "relative_humidity_2m": 56, "weather_code": 2 },
+          "daily": {
+            "time": ["2026-12-05", "2026-12-06", "2026-12-07"],
+            "weather_code": [2, 3, 61],
+            "temperature_2m_max": [27.2, 18.4, 13.1],
+            "temperature_2m_min": [14.5, 12.2, 6.4]
+          }
+        }
+        """;
+        var snapshot = WeatherService.ParseForecast(
+            json, "浦口区", new DateTimeOffset(2026, 12, 5, 10, 0, 0, TimeSpan.FromHours(8)));
+
+        AssertEqual(WeatherStatus.Fresh, snapshot.Status, "解析成功");
+        AssertEqual("局部多云", snapshot.Condition, "当天现象");
+        AssertEqual(3, snapshot.Daily?.Count ?? 0, "三天日程");
+        AssertEqual(new DateOnly(2026, 12, 6), snapshot.Daily![1].Date, "第二天日期");
+        AssertEqual("阴", snapshot.Daily[1].Condition, "第二天现象");
+        AssertEqual(18.4, snapshot.Daily[1].HighCelsius, "第二天最高");
+        AssertEqual(6.4, snapshot.Daily[2].LowCelsius, "第三天最低");
+    }
+
+    public static void AirQualityGrades()
+    {
+        AssertEqual<string?>(null, WeatherService.DescribeAirQuality(null), "没有数据就不显示");
+        AssertEqual("优", WeatherService.DescribeAirQuality(22), "22 优");
+        AssertEqual("优", WeatherService.DescribeAirQuality(50), "50 仍是优");
+        AssertEqual("良", WeatherService.DescribeAirQuality(88), "88 良");
+        AssertEqual("中度污染", WeatherService.DescribeAirQuality(180), "180 中度污染");
+        AssertEqual("严重污染", WeatherService.DescribeAirQuality(420), "420 严重污染");
+        AssertEqual<int?>(37, WeatherService.ParseAirQuality("{\"current\":{\"us_aqi\":36.6}}"), "AQI 取整");
+        AssertEqual<int?>(null, WeatherService.ParseAirQuality("{\"current\":{}}"), "缺字段返回空");
     }
 
     public static void WeatherCodeMapping()
