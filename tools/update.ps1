@@ -8,6 +8,7 @@
     -Check      只看官方最新版和本地差多少，不动仓库
     -NoBuild    不合并不编译，只做合并（调试用）
     -Deploy     合并并编译后再发布、部署、重启、验证（上线那一步，需要人在场）
+    -DeployOnly 不合并，直接把当前代码发布并部署上线（自己改完想立刻用）
     -Tag v0.9.15  指定版本，默认自动取最新
 
   默认只到「合并 + 编译 + 报告」，不动正在运行的桌面。
@@ -34,7 +35,9 @@ param(
     [switch]$NoBuild,
     [switch]$NoTest,
     [switch]$TestsOnly,
-    [switch]$Deploy
+    [switch]$Deploy,
+    [switch]$DeployOnly,
+    [switch]$SimulateFailure
 )
 
 $ErrorActionPreference = 'Stop'
@@ -91,6 +94,76 @@ function Invoke-InformationTests {
     Say ("√ 测试全绿（{0} 行输出）" -f @($tOut).Count) 'Green'
 }
 
+# 发布 → 部署 → 写回配色 → 启动 → 核窗；失败由外层 catch 还原桌面
+function Invoke-Deploy {
+    Step '发布并部署'
+    $widgets = Join-Path $WidgetsRoot 'widgets.json'
+    $script:deployWidgets = $widgets
+    $script:deployWidgetsBak = Join-Path $WidgetsRoot 'widgets.json.bak-autoupdate'
+    if (Test-Path -LiteralPath $widgets) { Copy-Item -LiteralPath $widgets -Destination $script:deployWidgetsBak -Force }
+    $prevPublish = Join-Path $WorkDir 'rollback-publish'
+    $script:deployPrevPublish = $prevPublish
+    if (Test-Path -LiteralPath $prevPublish) { Remove-Item -LiteralPath $prevPublish -Recurse -Force }
+    if (Test-Path -LiteralPath $PublishDir) {
+        & robocopy $PublishDir $prevPublish /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+    }
+    $script:deployStarted = $true
+
+    $p = & $Dotnet publish (Join-Path $Repo 'src\BingLan.App\BingLan.App.csproj') -c Release -r win-x64 --self-contained true -o $PublishDir -v:q 2>&1
+    if ($LASTEXITCODE -ne 0) { Die '发布失败' }
+    Say '√ 发布完成' 'Green'
+
+    if ($SimulateFailure) {
+        # 仅演练：先把新版覆盖进目标目录再人为失败，验证 catch 里的还原是否真的生效。
+        # 不调 deploy.ps1，避免停掉正在运行的那一份。
+        & robocopy $PublishDir $InstallDir /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+        Say '  演练：已把新版覆盖进目标目录，现在模拟失败' 'Yellow'
+        Die '演练：模拟「已覆盖但启动/验证失败」'
+    }
+
+    & pwsh -NoProfile -File (Join-Path $WorkDir 'repo\tools\deploy.ps1') -Source $PublishDir -Target $InstallDir 2>&1 |
+        ForEach-Object { Say "  $_" 'DarkGray' }
+    if ($LASTEXITCODE -ne 0) { Die "deploy.ps1 返回 $LASTEXITCODE" }
+
+    # 启动后全局样式会覆盖卡片配色，按定制外观写回
+    Stop-Process -Name BingLan -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 6
+    if (Test-Path -LiteralPath $widgets) {
+        $j = Get-Content -LiteralPath $widgets -Raw -Encoding UTF8 | ConvertFrom-Json
+        $w = $j.DesktopExperience.Components | Where-Object { $_.Kind -eq 2 }
+        if ($w) {
+            $w.Appearance.BackgroundColor = '#2F74CC'; $w.Appearance.BackgroundOpacity = 0.92
+            $w.Appearance.HeaderColor = '#FFFFFF'; $w.Appearance.TextColor = '#FFFFFF'
+            $j | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $widgets -Encoding UTF8
+        }
+    }
+    Start-Process (Join-Path $InstallDir 'BingLan.exe')
+    $deadline = (Get-Date).AddSeconds(45)
+    while ((Get-Date) -lt $deadline -and -not (Get-Process BingLan -ErrorAction SilentlyContinue)) {
+        Start-Sleep -Milliseconds 400
+    }
+    Start-Sleep -Seconds 6
+    $proc = Get-Process BingLan -ErrorAction SilentlyContinue
+    if (-not $proc) { Die '启动后 45 秒没等到进程' }
+
+    $capExe = Join-Path $WorkDir 'tools\cap\bin\Release\net10.0-windows\cap.exe'
+    if (Test-Path -LiteralPath $capExe) {
+        $rects = @(& $capExe rects $proc.Id 2>$null)
+        $names = @($rects | ForEach-Object { ($_ -split '\|')[5] })
+        Say ("  窗口 {0} 个：{1}" -f $rects.Count, ($names -join ' / ')) 'DarkGray'
+        if (-not ($names -match '天气') -or -not ($names -match '顶部信息条') -or -not ($names -match '冰蓝 Dock')) {
+            Die '关键窗口缺失（天气 / 顶栏 / Dock）'
+        }
+        $shot = Join-Path $WorkDir ("update-check-{0}.png" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        & $capExe pw $shot '天气' 0 | Out-Null
+        if ((Test-Path -LiteralPath $shot) -and (Get-Item -LiteralPath $shot).Length -lt 3000) {
+            Die '天气卡截图几乎空白'
+        }
+        Say "  天气卡截图：$shot" 'DarkGray'
+    }
+    Say '√ 部署并验证通过' 'Green'
+}
+
 # 逐块裁决一个冲突文件；返回取自研的位置和官方原样内容，供报告用
 function Resolve-ConflictFile {
     param([string]$Path, [bool]$DocMode)
@@ -136,6 +209,12 @@ try {
     if ($TestsOnly) {
         Step '只跑测试（不动仓库）'
         Invoke-InformationTests
+        exit 0
+    }
+
+    if ($DeployOnly) {
+        Step '只发布并部署当前代码（不合并）'
+        Invoke-Deploy
         exit 0
     }
 
@@ -211,6 +290,26 @@ try {
     $report.Add("一键合并 $target（基准 $($preMergeSha.Substring(0,7))）  $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
     $mineCount = 0
 
+    # 官方这一版到底改了什么 —— 决定「值不值得上线」，也用来核有没有丢掉官方修复
+    $officialCommits = @((Git log --no-merges --pretty=format:'%h %s' "$preMergeSha..$target").Out -split "`n" |
+            Where-Object { $_.Trim() })
+    $officialFiles = @((Git diff --name-only "$preMergeSha...$target").Out -split "`n" |
+            Where-Object { $_.Trim() })
+    $report.Add('')
+    $report.Add("■ 官方这一版改了什么（$target，相对合并前 $($preMergeSha.Substring(0,7))）")
+    $report.Add(("  {0} 个提交 / {1} 个文件" -f $officialCommits.Count, $officialFiles.Count))
+    foreach ($c in ($officialCommits | Select-Object -First 40)) { $report.Add("  · $c") }
+    if ($officialCommits.Count -gt 40) { $report.Add("  … 其余 $($officialCommits.Count - 40) 个见 git log") }
+    if ($officialFiles.Count -gt 0) {
+        $report.Add('')
+        $report.Add('  涉及文件：')
+        foreach ($f in $officialFiles) { $report.Add("    $f") }
+    }
+    if ($officialCommits.Count -gt 0) {
+        Say ("  官方这版：{0} 个提交 / {1} 个文件" -f $officialCommits.Count, $officialFiles.Count) 'DarkGray'
+        foreach ($c in ($officialCommits | Select-Object -First 4)) { Say "    · $c" 'DarkGray' }
+    }
+
     if ($conflicts.Count -eq 0) {
         Say '  没有冲突' 'Green'
     }
@@ -242,13 +341,9 @@ try {
     Say ("√ 合并完成 {0}" -f $mergeSha) 'Green'
 
     $reportPath = Join-Path $WorkDir ("merge-report-{0}.txt" -f $target)
-    if ($mineCount -gt 0) {
-        [IO.File]::WriteAllLines($reportPath, $report, (New-Object System.Text.UTF8Encoding($false)))
-        Say ("  取自研的 {0} 处已写进报告：{1}" -f $mineCount, $reportPath) 'DarkGray'
-    }
-    else {
-        Say '  冲突全部落在文档/版本号，代码零人工' 'Green'
-    }
+    if ($mineCount -eq 0) { Say '  冲突全部落在文档/版本号，代码零人工' 'Green' }
+    [IO.File]::WriteAllLines($reportPath, $report, (New-Object System.Text.UTF8Encoding($false)))
+    Say ("  报告（官方改了什么 + 取自研 {0} 处）：{1}" -f $mineCount, $reportPath) 'DarkGray'
 
     # ---------------- 4. 编译 ----------------
     if (-not $NoBuild) {
@@ -270,66 +365,7 @@ try {
     }
 
     # ---------------- 5. 部署（可选） ----------------
-    if ($Deploy) {
-        Step '发布并部署'
-        $widgets = Join-Path $WidgetsRoot 'widgets.json'
-        $script:deployWidgets = $widgets
-        $script:deployWidgetsBak = Join-Path $WidgetsRoot 'widgets.json.bak-autoupdate'
-        if (Test-Path -LiteralPath $widgets) { Copy-Item -LiteralPath $widgets -Destination $script:deployWidgetsBak -Force }
-        $prevPublish = Join-Path $WorkDir 'rollback-publish'
-        $script:deployPrevPublish = $prevPublish
-        if (Test-Path -LiteralPath $prevPublish) { Remove-Item -LiteralPath $prevPublish -Recurse -Force }
-        if (Test-Path -LiteralPath $PublishDir) {
-            & robocopy $PublishDir $prevPublish /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
-        }
-        $script:deployStarted = $true
-
-        $p = & $Dotnet publish (Join-Path $Repo 'src\BingLan.App\BingLan.App.csproj') -c Release -r win-x64 --self-contained true -o $PublishDir -v:q 2>&1
-        if ($LASTEXITCODE -ne 0) { Die '发布失败' }
-        Say '√ 发布完成' 'Green'
-
-        & pwsh -NoProfile -File (Join-Path $WorkDir 'repo\tools\deploy.ps1') -Source $PublishDir -Target $InstallDir 2>&1 |
-            ForEach-Object { Say "  $_" 'DarkGray' }
-        if ($LASTEXITCODE -ne 0) { Die "deploy.ps1 返回 $LASTEXITCODE" }
-
-        # 启动后全局样式会覆盖卡片配色，按定制外观写回
-        Stop-Process -Name BingLan -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 6
-        if (Test-Path -LiteralPath $widgets) {
-            $j = Get-Content -LiteralPath $widgets -Raw -Encoding UTF8 | ConvertFrom-Json
-            $w = $j.DesktopExperience.Components | Where-Object { $_.Kind -eq 2 }
-            if ($w) {
-                $w.Appearance.BackgroundColor = '#2F74CC'; $w.Appearance.BackgroundOpacity = 0.92
-                $w.Appearance.HeaderColor = '#FFFFFF'; $w.Appearance.TextColor = '#FFFFFF'
-                $j | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $widgets -Encoding UTF8
-            }
-        }
-        Start-Process (Join-Path $InstallDir 'BingLan.exe')
-        $deadline = (Get-Date).AddSeconds(45)
-        while ((Get-Date) -lt $deadline -and -not (Get-Process BingLan -ErrorAction SilentlyContinue)) {
-            Start-Sleep -Milliseconds 400
-        }
-        Start-Sleep -Seconds 6
-        $proc = Get-Process BingLan -ErrorAction SilentlyContinue
-        if (-not $proc) { Die '启动后 45 秒没等到进程' }
-
-        $capExe = Join-Path $WorkDir 'tools\cap\bin\Release\net10.0-windows\cap.exe'
-        if (Test-Path -LiteralPath $capExe) {
-            $rects = @(& $capExe rects $proc.Id 2>$null)
-            $names = @($rects | ForEach-Object { ($_ -split '\|')[5] })
-            Say ("  窗口 {0} 个：{1}" -f $rects.Count, ($names -join ' / ')) 'DarkGray'
-            if (-not ($names -match '天气') -or -not ($names -match '顶部信息条') -or -not ($names -match '冰蓝 Dock')) {
-                Die '关键窗口缺失（天气 / 顶栏 / Dock）'
-            }
-            $shot = Join-Path $WorkDir ("update-check-{0}.png" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
-            & $capExe pw $shot '天气' 0 | Out-Null
-            if ((Test-Path -LiteralPath $shot) -and (Get-Item -LiteralPath $shot).Length -lt 3000) {
-                Die '天气卡截图几乎空白'
-            }
-            Say "  天气卡截图：$shot" 'DarkGray'
-        }
-        Say '√ 部署并验证通过' 'Green'
-    }
+    if ($Deploy) { Invoke-Deploy }
 
     # ---------------- 6. 收尾 ----------------
     Step '收尾'
@@ -372,6 +408,21 @@ catch {
             }
             if ($script:deployPrevPublish -and (Test-Path -LiteralPath $script:deployPrevPublish)) {
                 & robocopy $script:deployPrevPublish $InstallDir /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+                # 新版多出来的文件要清掉，否则还原后目录是「旧版 + 新版残留」；
+                # 只删「新发布里有、旧发布里没有」的，运行目录自己产生的文件（日志/配置）不动。
+                if (Test-Path -LiteralPath $PublishDir) {
+                    $oldFiles = @{}
+                    Get-ChildItem -LiteralPath $script:deployPrevPublish -Recurse -File | ForEach-Object {
+                        $oldFiles[$_.FullName.Substring($script:deployPrevPublish.Length).TrimStart('\')] = $true
+                    }
+                    Get-ChildItem -LiteralPath $PublishDir -Recurse -File | ForEach-Object {
+                        $rel = $_.FullName.Substring($PublishDir.Length).TrimStart('\')
+                        if (-not $oldFiles.ContainsKey($rel)) {
+                            $victim = Join-Path $InstallDir $rel
+                            if (Test-Path -LiteralPath $victim) { Remove-Item -LiteralPath $victim -Force -ErrorAction SilentlyContinue }
+                        }
+                    }
+                }
                 if ($LASTEXITCODE -ge 8) { Say '  × 覆盖旧版失败（文件被占用？）' 'Red' }
                 else { Say '  运行目录已还原成更新前那版' 'DarkGray' }
             }
