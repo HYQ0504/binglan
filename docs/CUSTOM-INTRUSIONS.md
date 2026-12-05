@@ -11,6 +11,10 @@
 | `Windows/FileBoxWindow.MarqueeSelect.cs` | 框选多选 |
 | `Windows/FileBoxWindow.Compress.cs` | 右键压缩 |
 | `Windows/FileBoxWindow.Undo.cs` | 撤销栈 |
+| `Windows/FileBoxWindow.Filter.cs` | 盒内就地筛选（Ctrl+F / 放大镜） |
+| `Windows/FileBoxWindow.ImageViewer.cs` | 图片条目跳自带看图窗口 |
+| `Windows/ImageViewerWindow.cs` | 全屏看图窗口（方向键/滚轮翻页） |
+| `Windows/FileBoxWindow.CrossBoxDrag.cs` | 跨盒拖拽：找目标盒、高亮、整条搬移 |
 | `Services/FileBoxDragRaiseWatcher.cs` | 拖动时的置顶看护 |
 | `Services/FileBoxRaiseDiagnostics.cs` | 置顶诊断日志 |
 | `Services/DesktopLayerArbiter.cs` | 桌面层归属仲裁 |
@@ -26,11 +30,11 @@
 
 | 文件 | 相对官方的改动量 | 动了什么 |
 | --- | --- | --- |
-| `Windows/FileBoxWindow.xaml.cs` | +1235 / -109 | 磁贴命中排除被拖项、重排后复位容器、列表重建、拖入文件夹、关闭时释放光标裁剪、拖出的 `Preferred DropEffect`、缩略图加载（与官方同名方法并存） |
+| `Windows/FileBoxWindow.xaml.cs` | +1235 / -109 | 磁贴命中排除被拖项、重排后复位容器、列表重建、拖入文件夹、关闭时释放光标裁剪、拖出的 `Preferred DropEffect`、缩略图加载（与官方同名方法并存）、列表按筛选词过滤、图片条目跳看图窗口 |
 | `WidgetCoordinator.cs` | +538 / -161 | 顶栏按“桌面图标是否显示”抑制、盒子遮挡调度、Dock 与任务栏联动 |
 | `TopBarWindow.xaml.cs` | +382 / -13 | 顶栏模块样式切换、电源入口、外设电量接入 |
 | `Services/ScheduledShutdownService.cs` | +167 / -12 | 定时关机（非强制，可取消） |
-| `Windows/FileBoxWindow.xaml` | +149 / -58 | 磁贴模板（深色悬停提示＋图片预览）、贴边色条、左侧 tab 条、磁贴高度固定 82 |
+| `Windows/FileBoxWindow.xaml` | +149 / -58 | 磁贴模板（深色悬停提示＋图片预览）、贴边色条、左侧 tab 条、磁贴高度固定 82、标题栏筛选框与放大镜按钮 |
 | `Services/FileMappingWatchService.cs` | +127 / -3 | 映射监听与自动刷新 |
 | `Core/Services/FileMappingService.cs` | +120 / -8 | `Reorder` 等映射操作 |
 | `WidgetCoordinator.FileBoxGroups.cs` | ~+100 | 组合盒分组、遮挡隐藏 |
