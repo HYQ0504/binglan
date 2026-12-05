@@ -64,7 +64,7 @@ public sealed partial class FileBoxWindow
 
     private bool TryBeginPointerDrag(Button source, FileTile tile, List<FileTile> tiles)
     {
-        if (_pointerDrag is not null || State.IsCollapsed)
+        if (_pointerDrag is not null || State.IsCollapsed || HasActiveFilter)
         {
             return false;
         }
@@ -154,9 +154,9 @@ public sealed partial class FileBoxWindow
         PreviewMouseLeftButtonUp += OnPointerDragUp;
         LostMouseCapture += OnPointerDragLostCapture;
         Mouse.Capture(this, CaptureMode.SubTree);
-        // 盒子里的东西本来就是桌面上的，指针一旦滑出去就有可能被别的窗口接管、
-        // 变成复制或移动一份副本 —— 拖动期间干脆不许离开盒子。
-        ApplyDragCursorClip();
+        // 盒子里的东西本来就是桌面上的，指针滑出去要能落到另一个收纳盒上才算「跨盒搬移」；
+        // 所以拖动期间不再 ClipCursor，图标本身仍被夹在本盒边缘，松手落在空处就是取消。
+        ReleaseDragCursorClip();
         return true;
     }
 
@@ -173,12 +173,24 @@ public sealed partial class FileBoxWindow
             return;
         }
 
-        // 拖动期间指针被 ClipCursor 锁在盒子里，这里每帧再补一次裁剪并夹一遍坐标：
-        // 截图工具、远程桌面之类的程序会临时把光标裁剪解掉，靠这一层兜住。
-        ApplyDragCursorClip();
+        // 指针还在本盒内就继续锁着；一旦压到另一个收纳盒，这一层放行并让目标盒亮起来。
+        UpdateCrossBoxTarget();
         var screenPoint = ClampIntoBox(e.GetPosition(this));
         var pointer = PointerInListClamped();
         FollowPointer(drag, pointer);
+
+        if (_crossBoxTarget is not null)
+        {
+            // 已经在别人的地盘上：本盒的换位、文件夹判定全部让位，松手就是整体搬过去。
+            drag.Folder = null;
+            drag.TargetId = null;
+            ClearFolderDropHint();
+            ExitFolderHover(drag);
+            FileReorderIndicator.Visibility = Visibility.Collapsed;
+            ClearReorderPreview();
+            e.Handled = true;
+            return;
+        }
 
         var under = TileAtPoint(screenPoint, drag.Tiles);
         var folder = ResolveDropFolder(under);
@@ -368,7 +380,15 @@ public sealed partial class FileBoxWindow
         var dx = translate.X;
         var dy = translate.Y;
 
-        if (commit && drag.Folder is { } folder)
+        if (commit && TryCommitCrossBoxDrop(drag))
+        {
+            // 条目已经搬给另一个盒子，这里只把复用容器留下的偏移/缩放清干净。
+            ResetTileOffsetsImmediately();
+            Dispatcher.BeginInvoke(
+                new Action(ResetRecycledTileTransforms),
+                System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+        else if (commit && drag.Folder is { } folder)
         {
             var paths = drag.Tiles
                 .Where(item => !item.IsShellEntry && !item.IsMissing)
@@ -394,6 +414,7 @@ public sealed partial class FileBoxWindow
         }
         else
         {
+            ClearCrossBoxTarget();
             ResetTileOffsetsImmediately();
             if (Math.Abs(dx) > 0.5 || Math.Abs(dy) > 0.5)
             {
@@ -497,7 +518,7 @@ public sealed partial class FileBoxWindow
             return;
         }
 
-        ApplyDragCursorClip();
+        UpdateCrossBoxTarget();
         FollowPointer(drag, PointerInListClamped());
     }
 

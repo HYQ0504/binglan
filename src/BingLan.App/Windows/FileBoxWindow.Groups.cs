@@ -663,6 +663,7 @@ public partial class FileBoxWindow
     {
         if ((sender as FrameworkElement)?.DataContext is FileBoxTabItem tabItem)
         {
+            ResetFilter();
             SwitchActiveTab(tabItem.Box.Id);
             e.Handled = true;
         }
@@ -706,6 +707,7 @@ public partial class FileBoxWindow
         }
 
         _pendingHoverTabId = null;
+        ResetFilter();
         SwitchActiveTab(tabId);
     }
 

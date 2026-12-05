@@ -2256,6 +2256,13 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
 
+        // 图片在自己的看图窗口里打开（左右翻页），免得每次单击都跳出系统图片查看器。
+        if (TryOpenImageViewer(tile))
+        {
+            ItemOpened?.Invoke();
+            return;
+        }
+
         Open(tile);
         ItemOpened?.Invoke();
     }
@@ -3378,6 +3385,11 @@ public partial class FileBoxWindow : WidgetWindowBase
         var pendingProbe = new List<FileTile>();
         foreach (var item in State.Items.OrderBy(x => x.Order))
         {
+            if (!MatchesFilter(item))
+            {
+                continue;
+            }
+
             var known = previous.TryGetValue(item.Id, out var prev);
             var tile = CreateTile(item, known ? prev.Icon : null);
             if (known)
@@ -3950,6 +3962,7 @@ public partial class FileBoxWindow : WidgetWindowBase
         var becameEmpty = isEmpty && FileBoxEmptyState.Visibility != Visibility.Visible;
         FileBoxEmptyState.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
         CountText.Visibility = isEmpty ? Visibility.Collapsed : Visibility.Visible;
+        UpdateFilterPresentation();
         if (becameEmpty && IsLoaded)
         {
             CardMotionAnimator.AnimateEmptyStateReveal(FileBoxEmptyState);

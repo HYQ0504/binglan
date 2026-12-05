@@ -84,6 +84,11 @@ public partial class FileBoxWindow
         if (collapsed)
         {
             _pinnedOpenForSession = false;
+            if (HasActiveFilter)
+            {
+                ResetFilter();
+                ReloadItems();
+            }
         }
         else
         {
@@ -94,6 +99,7 @@ public partial class FileBoxWindow
         RefreshExpansionLayout();
         AddButton.Visibility = collapsed || IsUnclaimedDesktop ? Visibility.Collapsed : Visibility.Visible;
         SortButton.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        FilterButton.Visibility = collapsed || IsUnclaimedDesktop ? Visibility.Collapsed : Visibility.Visible;
         CollapsedSummaryText.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
         RefreshPinOpenButton();
         RefreshCollapsedSummary();
