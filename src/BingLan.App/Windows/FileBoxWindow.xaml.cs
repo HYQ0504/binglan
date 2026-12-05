@@ -1072,7 +1072,14 @@ public partial class FileBoxWindow : WidgetWindowBase
             }
         }
         State.CornerRadius = WidgetCornerRadius;
-        State.Items = _items.Select(x => x.Mapping).ToList();
+        // 筛选时 _items 只是当前页的子集；这时把它写回模型会把没命中的条目真删掉
+        // （随后「未归类」还会把桌面上的这些文件接管过去）。筛选期间列表不允许重排，
+        // 模型顺序本来就等于屏幕顺序，直接跳过这次回写。
+        if (!HasActiveFilter)
+        {
+            State.Items = _items.Select(x => x.Mapping).ToList();
+        }
+
         SyncGroupSharedProperties();
     }
 
@@ -3456,9 +3463,9 @@ public partial class FileBoxWindow : WidgetWindowBase
             return (0, 0, 0, []);
         }
 
-        var knownPaths = (targetTab.Id == State.Id
-                ? _items.Select(tile => FileMappingService.NormalizePath(tile.Path))
-                : targetTab.Items.Select(item => FileMappingService.NormalizePath(item.Path)))
+        // 以模型里的全量条目为准：筛选时 _items 只是子集，用它判重会漏掉被筛掉的路径。
+        var knownPaths = targetTab.Items
+            .Select(item => FileMappingService.NormalizePath(item.Path))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var normalized = paths.Select(TryGetFullPath).ToArray();
         var candidates = normalized

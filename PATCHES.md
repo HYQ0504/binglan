@@ -73,6 +73,7 @@
 | 盒内就地筛选：`Ctrl+F` 或标题栏放大镜唤出输入框，只过滤当前页，Esc 退出；筛选期间禁用拖拽 | `FileBoxWindow.Filter.cs`（新）、`FileBoxWindow.xaml(.cs)`、`FileBoxWindow.Expansion.cs`、`FileBoxWindow.Groups.cs` | `fbe30f9` |
 | 图片双击进自带看图窗口（全屏、方向键/滚轮翻页、Esc 关闭），单击仍只选中 | `ImageViewerWindow.cs`（新）、`FileBoxWindow.ImageViewer.cs`（新）、`FileBoxWindow.xaml.cs` | `fbe30f9` |
 | 跨盒搬移：拖动中压到另一个收纳盒即高亮，松手整条搬过去；顺带取消拖动期间的 `ClipCursor`（锁着就到不了别的盒子） | `FileBoxWindow.CrossBoxDrag.cs`（新）、`FileBoxWindow.InternalDrag.cs` | `fbe30f9` |
+| 筛选安全：筛选期间 `CaptureState` 不再把筛选子集写回 `State.Items`（否则折叠/移开鼠标就真删条目，「未归类」随后把桌面文件接管走）；筛选期间 tab 悬停不切页；判重改用模型全量条目 | `FileBoxWindow.xaml.cs`、`FileBoxWindow.Groups.cs` | 本次 |
 
 ## 五、桌面层与 z-order
 

@@ -158,6 +158,7 @@ public partial class FileBoxWindow
 
         if (switched)
         {
+            ResetFilter();
             ClearSelection();
             ClearUndoHistory();
             ReloadItemsFromCache();
@@ -187,6 +188,7 @@ public partial class FileBoxWindow
             EndTitleEdit(commit: true);
         }
 
+        ResetFilter();
         ActiveTabSwitching?.Invoke(this);
         CaptureState();
         CacheCurrentTabIcons();
@@ -676,6 +678,15 @@ public partial class FileBoxWindow
             return;
         }
 
+        // 筛选期间指针从 tab 条上掠过不算切页：否则一路移向旁边的盒子就会
+        // 把本盒悄悄换到别的页，屏幕上只剩少半截甚至空的列表。
+        if (HasActiveFilter)
+        {
+            _tabHoverSwitchTimer.Stop();
+            _pendingHoverTabId = null;
+            return;
+        }
+
         if (tabItem.Box.Id == State.Id)
         {
             _tabHoverSwitchTimer.Stop();
@@ -707,6 +718,11 @@ public partial class FileBoxWindow
         }
 
         _pendingHoverTabId = null;
+        if (HasActiveFilter)
+        {
+            return;
+        }
+
         ResetFilter();
         SwitchActiveTab(tabId);
     }
