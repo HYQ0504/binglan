@@ -461,6 +461,19 @@ public sealed class FileBoxState
     /// </summary>
     public Guid? GroupId { get; set; }
 
+    /// <summary>
+    /// Sorting the box keeps, so the arrangement survives a restart. Manual means the user's
+    /// own drag order is authoritative.
+    /// </summary>
+    public FileMappingSortMode ArrangementMode { get; set; }
+
+    /// <summary>
+    /// Whether files dropped into the box are put back into <see cref="ArrangementMode"/> order
+    /// right away instead of being appended at the end. Off by default, so a manual drop keeps
+    /// the place the user aimed at.
+    /// </summary>
+    public bool AutoArrange { get; set; }
+
     /// <summary>Zero-based tab order inside the group when <see cref="GroupId"/> is set.</summary>
     public int TabOrder { get; set; }
 

@@ -256,19 +256,73 @@ public partial class FileBoxWindow : WidgetWindowBase
     {
         // Sorting, pasting and icon refresh live here so the box behaves like the desktop
         // surface it stands in for; the card-level toggles stay in Settings only.
+        // State is still null while the base constructor builds this menu, so read it defensively.
+        var currentArrangement = State?.ArrangementMode ?? FileMappingSortMode.Manual;
+        var currentAutoArrange = State?.AutoArrange ?? false;
         var sortMenu = new System.Windows.Controls.MenuItem { Header = "排序" };
-        var sortManual = new System.Windows.Controls.MenuItem { Header = "手动调整（保留当前顺序）" };
+        var sortManual = new System.Windows.Controls.MenuItem
+        {
+            Header = "手动调整（保留当前顺序）",
+            IsCheckable = true,
+            IsChecked = currentArrangement == FileMappingSortMode.Manual
+        };
         sortManual.Click += async (_, _) => await ApplySort(FileMappingSortMode.Manual);
-        var sortName = new System.Windows.Controls.MenuItem { Header = "按名称" };
+        var sortName = new System.Windows.Controls.MenuItem
+        {
+            Header = "按名称",
+            IsCheckable = true,
+            IsChecked = currentArrangement == FileMappingSortMode.Name
+        };
         sortName.Click += async (_, _) => await ApplySort(FileMappingSortMode.Name);
-        var sortType = new System.Windows.Controls.MenuItem { Header = "按类型" };
+        var sortType = new System.Windows.Controls.MenuItem
+        {
+            Header = "按类型",
+            IsCheckable = true,
+            IsChecked = currentArrangement == FileMappingSortMode.Type
+        };
         sortType.Click += async (_, _) => await ApplySort(FileMappingSortMode.Type);
-        var sortModified = new System.Windows.Controls.MenuItem { Header = "按修改时间（新的在前）" };
+        var sortModified = new System.Windows.Controls.MenuItem
+        {
+            Header = "按修改时间（新的在前）",
+            IsCheckable = true,
+            IsChecked = currentArrangement == FileMappingSortMode.Modified
+        };
         sortModified.Click += async (_, _) => await ApplySort(FileMappingSortMode.Modified);
+        var autoArrange = new System.Windows.Controls.MenuItem
+        {
+            Header = "拖入后自动归位（按上面的方式）",
+            IsCheckable = true,
+            IsChecked = currentAutoArrange
+        };
+        autoArrange.Click += (_, _) =>
+        {
+            var box = State;
+            box.AutoArrange = !box.AutoArrange;
+            // Turning it on straight away tidies what is already in the box.
+            if (box.AutoArrange)
+            {
+                FileMappingService.AutoArrange(box);
+                ReloadItems();
+            }
+
+            NotifyStateChanged();
+        };
+        // The menu is built once per window, so re-read the box every time the submenu opens.
+        sortMenu.SubmenuOpened += (_, _) =>
+        {
+            var mode = State?.ArrangementMode ?? FileMappingSortMode.Manual;
+            sortManual.IsChecked = mode == FileMappingSortMode.Manual;
+            sortName.IsChecked = mode == FileMappingSortMode.Name;
+            sortType.IsChecked = mode == FileMappingSortMode.Type;
+            sortModified.IsChecked = mode == FileMappingSortMode.Modified;
+            autoArrange.IsChecked = State?.AutoArrange ?? false;
+        };
         sortMenu.Items.Add(sortManual);
         sortMenu.Items.Add(sortName);
         sortMenu.Items.Add(sortType);
         sortMenu.Items.Add(sortModified);
+        sortMenu.Items.Add(new System.Windows.Controls.Separator());
+        sortMenu.Items.Add(autoArrange);
 
         var paste = new System.Windows.Controls.MenuItem { Header = "粘贴（加入本盒，不复制文件）" };
         paste.Click += async (_, _) => await PasteClipboardIntoBoxAsync();
@@ -3514,6 +3568,10 @@ public partial class FileBoxWindow : WidgetWindowBase
             return (0, []);
         }
 
+        // Dropping a file into a box that keeps an arrangement sends it to its own slot right
+        // away, so pictures stay with pictures and archives with archives.
+        FileMappingService.AutoArrange(targetTab);
+
         var newMappings = targetTab.Items
             .Where(item => !existingIds.Contains(item.Id))
             .OrderBy(item => item.Order)
@@ -3841,6 +3899,8 @@ public partial class FileBoxWindow : WidgetWindowBase
     {
         PushUndo("排序");
         var box = State;
+        // Remembered so auto-arrange can put newly dropped files back in the same order later.
+        box.ArrangementMode = mode;
         if (mode is not (FileMappingSortMode.Type or FileMappingSortMode.Modified))
         {
             _pendingSorts.Remove(box.Id);
@@ -4410,3 +4470,4 @@ public partial class FileBoxWindow : WidgetWindowBase
         }
     }
 }
+

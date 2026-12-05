@@ -960,6 +960,20 @@ public static class FileMappingService
         ApplyOrder(ordered.ToList());
     }
 
+    /// <summary>
+    /// Puts a box back into its stored arrangement after files were added. Does nothing when the
+    /// user turned auto-arrange off or never picked an arrangement at all.
+    /// </summary>
+    public static void AutoArrange(FileBoxState box)
+    {
+        if (!box.AutoArrange || box.ArrangementMode == FileMappingSortMode.Manual)
+        {
+            return;
+        }
+
+        Sort(box, box.ArrangementMode);
+    }
+
     public static void Normalize(FileBoxState box)
     {
         var ordered = box.Items.OrderBy(x => x.Order).ToList();
