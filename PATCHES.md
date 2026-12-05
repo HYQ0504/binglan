@@ -213,3 +213,9 @@ Start-Process D:\BingLan\BingLan.exe; Start-Sleep 16
 - 排序方式与开关都写进 `widgets.json`，重启后保持
 - 修：菜单在基类构造里就建好了，那时 `State` 还是 null，第一天读它直接空引用、整个程序起不来（部署时被 `update.ps1` 的启动检查抓到并自动回滚）；改成取状态时先判空
 - 测试：`FileBoxArrangeTests.AutoArrangeSortsOnlyWhenEnabled`（默认不动原顺序、手动模式不重排、按类型后 jpg→pdf→zip 且 Order 重新连号）
+
+## 十七、右键图标先选中（2026-12-05）
+
+- 原来在收纳盒里右键一个没选中的图标，只弹菜单、图标不亮，看不出"我点的是它"；现在右键时先把该图标选中（边框高亮），再弹菜单，跟资源管理器一致
+- 右键点在已经多选的图标上，保持原多选并弹批量菜单，不会被拆成单个
+- 代码：`FileBoxWindow.FileTile_PreviewMouseRightButtonDown` 里先补选中再取 `SelectedTiles()`

@@ -2114,6 +2114,18 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
 
+        // Explorer lights the icon up when you right-click it: a right press on something that
+        // is not part of the current selection selects just that item, so the highlight shows
+        // before the menu opens. Right-clicking inside an existing multi-selection keeps it.
+        if (!_selectedIds.Contains(tile.Mapping.Id))
+        {
+            _selectedIds.Clear();
+            _selectedIds.Add(tile.Mapping.Id);
+            _selectionAnchor = tile.Mapping.Id;
+            SyncSelectionVisuals();
+            UpdateSelectionSourceStatus();
+        }
+
         var selected = SelectedTiles();
         var useBatch = selected.Count > 1 && _selectedIds.Contains(tile.Mapping.Id);
         var menu = (System.Windows.Controls.ContextMenu)FindResource(
