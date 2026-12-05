@@ -1,6 +1,7 @@
 using System.IO;
 using System.IO.Compression;
 using System.Windows;
+using BingLan.Core.Services;
 
 namespace BingLan.App.Windows;
 
@@ -54,10 +55,11 @@ public sealed partial class FileBoxWindow
         StatusText.Text = paths.Length == 1
             ? "正在压缩…"
             : $"正在压缩 {paths.Length} 个项目…";
+        string? created = null;
         try
         {
             await Task.Run(() => CreateArchive(paths, target));
-            StatusText.Text = $"已压缩为“{Path.GetFileName(target)}”";
+            created = target;
         }
         catch (Exception exception) when (exception is IOException
             or UnauthorizedAccessException or NotSupportedException
@@ -68,8 +70,54 @@ public sealed partial class FileBoxWindow
         finally
         {
             _compressing = false;
-            ReloadItems();
         }
+
+        if (created is null)
+        {
+            ReloadItems();
+            return;
+        }
+
+        // The archive is the file the user just made, so it joins this box right away (and is
+        // pulled out of any other box that picked it up). Looking for it elsewhere would be a
+        // step backwards.
+        var added = await AddMappingsAsync([created]);
+        ReloadItems();
+        var shown = FocusCompressedArchive(created);
+        var name = Path.GetFileName(created);
+        StatusText.Text = shown
+            ? added > 0
+                ? $"已压缩为“{name}”，已放进本盒"
+                : $"已压缩为“{name}”，本盒已有"
+            : $"已压缩为“{name}”（当前筛选看不到它，清掉筛选即可）";
+    }
+
+    /// <summary>
+    /// Selects the tile for a path and scrolls it into view; false when the current filter
+    /// hides it, so the caller can say why the user cannot see it.
+    /// </summary>
+    private bool FocusCompressedArchive(string path)
+    {
+        var normalized = FileMappingService.NormalizePath(path);
+        var tile = _items.FirstOrDefault(item => string.Equals(
+            FileMappingService.NormalizePath(item.Mapping.Path), normalized, StringComparison.OrdinalIgnoreCase));
+        if (tile is null)
+        {
+            return false;
+        }
+
+        _selectedIds.Clear();
+        _selectedIds.Add(tile.Mapping.Id);
+        _selectionAnchor = tile.Mapping.Id;
+        SyncSelectionVisuals();
+        UpdateSelectionSourceStatus();
+        FileList.UpdateLayout();
+        if (FileList.ItemContainerGenerator.ContainerFromItem(tile) is FrameworkElement container)
+        {
+            container.BringIntoView();
+        }
+
+        return true;
     }
 
     /// <summary>压缩包的落点：第一条项目的所在目录；同名文件自动加 (2)(3) 后缀。</summary>

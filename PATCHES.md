@@ -219,3 +219,10 @@ Start-Process D:\BingLan\BingLan.exe; Start-Sleep 16
 - 原来在收纳盒里右键一个没选中的图标，只弹菜单、图标不亮，看不出"我点的是它"；现在右键时先把该图标选中（边框高亮），再弹菜单，跟资源管理器一致
 - 右键点在已经多选的图标上，保持原多选并弹批量菜单，不会被拆成单个
 - 代码：`FileBoxWindow.FileTile_PreviewMouseRightButtonDown` 里先补选中再取 `SelectedTiles()`
+
+## 十八、压缩后新包直接放进本盒并选中（2026-12-05）
+
+- 原来右键「压缩为 ZIP」只在源目录生成文件，收纳盒要等整理才刷新；由于没有盒收 `.zip`，新包会被归到「未归类」，等于"刚做出来的东西消失了"
+- 现在压缩成功后：新包立刻加入**当前盒**（`AddMappingsAsync`，同时从别的盒里摘掉，不复制文件），自动选中并滚动到它，状态栏提示「已压缩为"xx.zip"，已放进本盒」
+- 若当前盒开着筛选、把 zip 筛掉了，状态栏会说明「当前筛选看不到它，清掉筛选即可」，不会假装已显示
+- 代码：`FileBoxWindow.Compress.cs`，新增 `FocusCompressedArchive`
