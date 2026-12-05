@@ -881,8 +881,7 @@ public class WidgetWindowBase : Window
     }
 
     private void RefreshAppearanceBrushes()
-    {
-        if (AccessibilityThemeManager.IsHighContrastEnabled)
+    {        if (AccessibilityThemeManager.IsHighContrastEnabled)
         {
             SetValue(WidgetBorderBrushPropertyKey, SystemColors.WindowTextBrush);
             SetValue(WidgetBorderThicknessPropertyKey, new Thickness(1));
@@ -899,16 +898,18 @@ public class WidgetWindowBase : Window
         }
 
         var rendered = DesktopStyleRules.ResolveRenderedCard(WidgetAppearance, _currentStyle);
+        // 子类可以让底色单独换一档浓度（收纳盒展开时更实），不影响外观里存的那档。
+        var surfaceOpacity = SurfaceBackgroundOpacityOverride ?? rendered.BackgroundOpacity;
         var (borderBrush, borderThickness) = ResolveSurfaceBorder(
             rendered.BackgroundColor,
-            rendered.BackgroundOpacity);
+            surfaceOpacity);
         SetValue(WidgetBorderBrushPropertyKey, borderBrush);
         SetValue(WidgetBorderThicknessPropertyKey, borderThickness);
         SetValue(
             WidgetBackgroundBrushPropertyKey,
             CreateAppearanceBrush(
                 rendered.BackgroundColor,
-                rendered.BackgroundOpacity));
+                surfaceOpacity));
         SetValue(
             WidgetHeaderBrushPropertyKey,
             CreateAppearanceBrush(
@@ -1184,6 +1185,14 @@ public class WidgetWindowBase : Window
     };
 
     protected void Settings_Click(object sender, RoutedEventArgs e) => RequestAppSettings();
+
+    /// <summary>
+    /// 底色可单独换一档不透明度；null 表示用外观里存的那档（默认）。
+    /// </summary>
+    protected virtual double? SurfaceBackgroundOpacityOverride => null;
+
+    /// <summary>重算底色，供子类在折叠/展开等只影响显示的地方调用。</summary>
+    protected void RefreshSurfaceAppearance() => RefreshAppearanceBrushes();
 
     protected void ApplyAppearance(WidgetAppearanceState appearance)
     {

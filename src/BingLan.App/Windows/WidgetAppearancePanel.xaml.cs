@@ -13,6 +13,25 @@ public partial class WidgetAppearancePanel : WpfUserControl
 {
     private WidgetWindowBase? _window;
     private bool _isRefreshing;
+
+    internal static void Diag(string message)
+    {
+        try
+        {
+            var dir = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "BingLanWidgets");
+            System.IO.Directory.CreateDirectory(dir);
+            System.IO.File.AppendAllText(
+                System.IO.Path.Combine(dir, "bold-diag.log"),
+                $"{DateTime.Now:HH:mm:ss.fff}  {message}{Environment.NewLine}");
+        }
+        catch
+        {
+            // 诊断日志失败不影响功能
+        }
+    }
+
     // A typed size applies after a short pause, or at once on Enter or leaving the box.
     private readonly System.Windows.Threading.DispatcherTimer _sizeTimer =
         new() { Interval = TimeSpan.FromMilliseconds(400) };
@@ -77,8 +96,57 @@ public partial class WidgetAppearancePanel : WpfUserControl
 
     public void Attach(WidgetWindowBase window)
     {
+        if (_window is not null)
+        {
+            _window.WidgetChanged -= OnWidgetChanged;
+        }
+
         _window = window;
+        _window.WidgetChanged += OnWidgetChanged;
         RefreshValues();
+    }
+
+    /// <summary>
+    /// 卡片自己换了外观（比如组合盒切到别的分页）时，把这几项跟着改过来。
+    /// 不跟着改的话，勾选框显示的还是上一页的值，勾一下等于把「已经是这样」再设一遍，
+    /// 看着就像勾了没反应。
+    /// </summary>
+    private void OnWidgetChanged(WidgetWindowBase window)
+    {
+        if (_isRefreshing || _window is null || !ReferenceEquals(window, _window))
+        {
+            return;
+        }
+
+        var appearance = _window.WidgetAppearance;
+        _isRefreshing = true;
+        try
+        {
+            if (TitleFontBoldToggle.IsChecked != appearance.TitleFontBold)
+            {
+                TitleFontBoldToggle.IsChecked = appearance.TitleFontBold;
+            }
+            if (TitleFontItalicToggle.IsChecked != appearance.TitleFontItalic)
+            {
+                TitleFontItalicToggle.IsChecked = appearance.TitleFontItalic;
+            }
+            if (Math.Abs(BackgroundOpacitySlider.Value - appearance.BackgroundOpacity) > 0.001)
+            {
+                BackgroundOpacitySlider.Value = appearance.BackgroundOpacity;
+            }
+            if (_window is FileBoxWindow fileBox &&
+                Math.Abs(ExpandedOpacitySlider.Value -
+                    (fileBox.ExpandedBackgroundOpacity ?? appearance.BackgroundOpacity)) > 0.001)
+            {
+                ExpandedOpacitySlider.Value =
+                    fileBox.ExpandedBackgroundOpacity ?? appearance.BackgroundOpacity;
+            }
+        }
+        finally
+        {
+            _isRefreshing = false;
+        }
+        RefreshLabels();
     }
 
     public void RefreshValues()
@@ -102,12 +170,28 @@ public partial class WidgetAppearancePanel : WpfUserControl
             TitleFontFamilyPicker.SelectedItem = titleFontFamily;
             TitleFontBoldToggle.IsChecked = _window.WidgetAppearance.TitleFontBold;
             TitleFontItalicToggle.IsChecked = _window.WidgetAppearance.TitleFontItalic;
+            Diag(
+                $"refresh window={_window.GetType().Name} obj={System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_window.WidgetAppearance)} " +
+                $"bold={_window.WidgetAppearance.TitleFontBold} checkbox={TitleFontBoldToggle.IsChecked} " +
+                (_window is FileBoxWindow rfb && rfb.Tabs.Count > 0 ? $"tab0Bold={rfb.Tabs[0].Appearance.TitleFontBold}" : "tabs=-"));
             var inferredLook = SettingsWindow.InferLook(_window.WidgetAppearance);
             CardLookLightRadio.IsChecked = inferredLook == BingLan.Core.Models.GlassMode.Light;
             CardLookDarkRadio.IsChecked = inferredLook == BingLan.Core.Models.GlassMode.Dark;
             CardLookClearRadio.IsChecked = inferredLook == BingLan.Core.Models.GlassMode.Clear;
             WidthEditor.Text = $"{_window.ActualWidth:0.#}";
             HeightEditor.Text = $"{_window.ActualHeight:0.#}";
+            if (_window is FileBoxWindow fileBox)
+            {
+                // 收纳盒：展开态可以单独一档浓度，折叠条不受影响。
+                ExpandedOpacityRow.Visibility = Visibility.Visible;
+                ExpandedOpacitySlider.Value =
+                    fileBox.ExpandedBackgroundOpacity ?? _window.WidgetAppearance.BackgroundOpacity;
+                ExpandedOpacityFollowButton.IsEnabled = fileBox.ExpandedBackgroundOpacity is not null;
+            }
+            else
+            {
+                ExpandedOpacityRow.Visibility = Visibility.Collapsed;
+            }
             RefreshLabels();
             RefreshColorChips();
         }
@@ -127,6 +211,29 @@ public partial class WidgetAppearancePanel : WpfUserControl
             NotifyAppearanceEdited();
         }
         RefreshLabels();
+    }
+
+    private void ExpandedOpacitySlider_ValueChanged(
+        object sender,
+        RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_isRefreshing && _window is FileBoxWindow fileBox)
+        {
+            fileBox.SetExpandedBackgroundOpacity(e.NewValue);
+            NotifyAppearanceEdited();
+        }
+
+        RefreshLabels();
+    }
+
+    private void ExpandedOpacityFollowButton_Click(object sender, System.Windows.RoutedEventArgs e)
+    {
+        if (_window is FileBoxWindow fileBox)
+        {
+            fileBox.SetExpandedBackgroundOpacity(null);
+            RefreshValues();
+            NotifyAppearanceEdited();
+        }
     }
 
     private void HeaderOpacitySlider_ValueChanged(
@@ -160,6 +267,11 @@ public partial class WidgetAppearancePanel : WpfUserControl
             TitleFontFamilyPicker.SelectedItem is string fontFamily)
         {
             _window?.SetWidgetTitleFontFamily(fontFamily);
+            if (_window is FileBoxWindow fileBox)
+            {
+                fileBox.PropagateTitleTypographyToTabs();
+            }
+            NotifyAppearanceEdited();
         }
     }
 
@@ -172,6 +284,17 @@ public partial class WidgetAppearancePanel : WpfUserControl
 
         _window.SetWidgetTitleFontBold(TitleFontBoldToggle.IsChecked == true);
         _window.SetWidgetTitleFontItalic(TitleFontItalicToggle.IsChecked == true);
+        var fb = _window as FileBoxWindow;
+        if (fb is not null)
+        {
+            // 组合盒：组里其它页也一起改，否则切一次标签就被旧外观盖回去。
+            fb.PropagateTitleTypographyToTabs();
+        }
+        NotifyAppearanceEdited();
+        Diag(
+            $"toggle window={_window.GetType().Name} obj={System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_window.WidgetAppearance)} " +
+            $"appearanceBold={_window.WidgetAppearance.TitleFontBold} checkbox={TitleFontBoldToggle.IsChecked} " +
+            (fb is null || fb.Tabs.Count == 0 ? "tabs=-" : $"tab0Bold={fb.Tabs[0].Appearance.TitleFontBold} tabs={fb.Tabs.Count}"));
     }
 
     private void BackgroundColorEditor_LostFocus(object sender, RoutedEventArgs e) =>
@@ -359,6 +482,10 @@ public partial class WidgetAppearancePanel : WpfUserControl
             return;
         }
         BackgroundOpacityText.Text = $"{BackgroundOpacitySlider.Value:P0}";
+        if (ExpandedOpacityText is not null && ExpandedOpacitySlider is not null)
+        {
+            ExpandedOpacityText.Text = $"{ExpandedOpacitySlider.Value:P0}";
+        }
         HeaderOpacityText.Text = $"{HeaderOpacitySlider.Value:P0}";
         CornerRadiusText.Text = $"{CornerRadiusSlider.Value:0.#}";
     }

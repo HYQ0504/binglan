@@ -11,6 +11,58 @@ public partial class FileBoxWindow
 {
     private bool ExpandsUpward => State.ExpandUpward && !IsEdgeDocked;
 
+    /// <summary>展开态可以单独用一档更实的玻璃浓度，折叠条仍然保持自己那档。</summary>
+    protected override double? SurfaceBackgroundOpacityOverride
+    {
+        get
+        {
+            var state = State;
+            if (state is null || state.IsCollapsed)
+            {
+                return null;
+            }
+            return state.ExpandedBackgroundOpacity;
+        }
+    }
+
+    internal double? ExpandedBackgroundOpacity => State?.ExpandedBackgroundOpacity;
+
+    internal void SetExpandedBackgroundOpacity(double? value)
+    {
+        if (State is null || State.ExpandedBackgroundOpacity == value)
+        {
+            return;
+        }
+
+        State.ExpandedBackgroundOpacity = value;
+        RefreshSurfaceAppearance();
+        SyncGroupSharedProperties();
+        NotifyStateChanged();
+    }
+
+    /// <summary>
+    /// 字体/字重改完以后，把当前这份外观推给组里其它盒，并强制重排一次标题。
+    /// 只靠 CaptureState 的事后同步，切标签时会被别的标签的旧外观盖回去，
+    /// 表现就是「勾了粗体没变化」。
+    /// </summary>
+    internal void PropagateTitleTypographyToTabs()
+    {
+        var source = WidgetAppearance;
+        foreach (var tab in Tabs)
+        {
+            if (ReferenceEquals(tab.Appearance, source))
+            {
+                continue;
+            }
+
+            tab.Appearance.TitleFontFamily = source.TitleFontFamily;
+            tab.Appearance.TitleFontBold = source.TitleFontBold;
+            tab.Appearance.TitleFontItalic = source.TitleFontItalic;
+        }
+
+        SetWidgetTitleFontBold(source.TitleFontBold);
+    }
+
     public void SetExpandUpward(bool enabled)
     {
         if (State.ExpandUpward == enabled)
@@ -37,6 +89,7 @@ public partial class FileBoxWindow
         System.Windows.Controls.Grid.SetRow(ExpandedBodyHost, upward ? 0 : 1);
         TitleDivider.VerticalAlignment = upward ? VerticalAlignment.Top : VerticalAlignment.Bottom;
         RefreshCollapseButton();
+        RefreshSurfaceAppearance();
     }
 
     private void RefreshCollapseButton()

@@ -141,6 +141,29 @@
                     <TextBlock x:Name="BackgroundOpacityText" Style="{StaticResource ValueTextStyle}"/>
                 </StackPanel>
             </local:SettingsRow>
+            <local:SettingsRow x:Name="ExpandedOpacityRow"
+                               Style="{StaticResource NestedSettingsRowStyle}"
+                               Header="展开时玻璃浓度"
+                               Visibility="Collapsed">
+                <StackPanel Orientation="Horizontal">
+                    <Slider x:Name="ExpandedOpacitySlider"
+                            Width="190"
+                            Minimum="0"
+                            Maximum="1"
+                            SmallChange="0.01"
+                            LargeChange="0.05"
+                            TickFrequency="0.01"
+                            AutomationProperties.Name="展开时玻璃浓度"
+                            ValueChanged="ExpandedOpacitySlider_ValueChanged"/>
+                    <Button x:Name="ExpandedOpacityFollowButton"
+                            Margin="10,0,0,0"
+                            Padding="10,2,10,2"
+                            Content="跟随上面的浓度"
+                            AutomationProperties.Name="展开时玻璃浓度跟随上面的值"
+                            Click="ExpandedOpacityFollowButton_Click"/>
+                    <TextBlock x:Name="ExpandedOpacityText" Style="{StaticResource ValueTextStyle}"/>
+                </StackPanel>
+            </local:SettingsRow>
             <local:SettingsRow Style="{StaticResource NestedSettingsRowStyle}" Header="色标不透明度">
                 <StackPanel Orientation="Horizontal">
                     <Slider x:Name="HeaderOpacitySlider"

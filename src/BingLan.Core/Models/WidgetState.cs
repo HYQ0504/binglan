@@ -496,6 +496,13 @@ public sealed class FileBoxState
     public double ExpandedHeight { get; set; }
 
     /// <summary>
+    /// 展开时的玻璃浓度；null 表示跟 <see cref="Appearance"/> 里那档一起变。
+    /// 折叠条平时可以很透，但展开后底下压着图标和窗口，透到一定程度就读不清了，
+    /// 所以允许单独给展开态一档更实的底。
+    /// </summary>
+    public double? ExpandedBackgroundOpacity { get; set; }
+
+    /// <summary>
     /// Optional outer screen edge (Left/Right) this box docks to as a 6 DIP accent strip.
     /// Machine-local nullable fields (never exported in themes; null keeps normal free placement).
     /// </summary>

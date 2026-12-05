@@ -173,6 +173,7 @@ public static class FileBoxGroupRules
             member.IsHidden = source.IsHidden;
             member.IsCollapsed = source.IsCollapsed;
             member.ExpandedHeight = source.ExpandedHeight;
+            member.ExpandedBackgroundOpacity = source.ExpandedBackgroundOpacity;
             member.AutoCollapse = source.AutoCollapse;
             member.HoverExpand = source.HoverExpand;
             member.ExpandUpward = source.ExpandUpward;

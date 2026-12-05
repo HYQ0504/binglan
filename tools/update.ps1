@@ -125,19 +125,12 @@ function Invoke-Deploy {
         ForEach-Object { Say "  $_" 'DarkGray' }
     if ($LASTEXITCODE -ne 0) { Die "deploy.ps1 返回 $LASTEXITCODE" }
 
-    # 启动后全局样式会覆盖卡片配色，按定制外观写回
-    Stop-Process -Name BingLan -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 6
-    if (Test-Path -LiteralPath $widgets) {
-        $j = Get-Content -LiteralPath $widgets -Raw -Encoding UTF8 | ConvertFrom-Json
-        $w = $j.DesktopExperience.Components | Where-Object { $_.Kind -eq 2 }
-        if ($w) {
-            $w.Appearance.BackgroundColor = '#2F74CC'; $w.Appearance.BackgroundOpacity = 0.92
-            $w.Appearance.HeaderColor = '#FFFFFF'; $w.Appearance.TextColor = '#FFFFFF'
-            $j | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $widgets -Encoding UTF8
-        }
+    # 这里以前会在每次部署后把天气卡强制写回蓝底 #2F74CC/0.92 并重启一次。
+    # 结果是用户每改一次功能、部署一次，天气卡上自己调的透明就没了。
+    # 现在不再改动配置文件，卡片外观只由程序内的全局样式和用户自己的设置决定。
+    if (-not (Get-Process BingLan -ErrorAction SilentlyContinue)) {
+        Start-Process (Join-Path $InstallDir 'BingLan.exe')
     }
-    Start-Process (Join-Path $InstallDir 'BingLan.exe')
     $deadline = (Get-Date).AddSeconds(45)
     while ((Get-Date) -lt $deadline -and -not (Get-Process BingLan -ErrorAction SilentlyContinue)) {
         Start-Sleep -Milliseconds 400

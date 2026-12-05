@@ -234,3 +234,11 @@ Start-Process D:\BingLan\BingLan.exe; Start-Sleep 16
 - 高度是按最挤的一个组合（5 个盒、其中两个 4 字名）算过的：`ExpandedHeight 370.4` 减上下边距后刚好放得下，不出现滚动；标签上下内边距 6→3、外间距 4→2、`ScrollViewer` 上下边距 8→4，把这几个像素让给了字号
 - 代码：`FileBoxWindow.xaml` 的 `FileBoxTabTemplate`（去掉原来右侧那条 2.5px 指示条，改成左侧书脊 + 当前项底色）；`FileBoxWindow.Groups.cs` 的 `FileBoxTabItem` 新增 `AccentBrush`/`AccentSoftBrush`
 - 备注：合并态"看不出里面有几个盒、都叫啥"是另一件事（折叠条上的「共 5 页」），本次没动
+
+## 二十、展开态独立玻璃浓度 / 天气底色不再被部署覆盖 / 字体样式勾选同步（2026-12-05）
+
+- **天气卡片每次改完功能都变回蓝底**：`tools/update.ps1` 在部署后会把 `widgets.json` 里 `Kind=2`（天气）的外观强写成 `#2F74CC/0.92/#FFFFFF` 再重启一次，等于每次部署都抹掉用户自己调的透明。已删掉这段，只在程序没起来时补一次启动，不再改配置
+- **收纳盒展开态单独一档浓度**：`FileBoxState` 新增 `ExpandedBackgroundOpacity`（null=跟随），`WidgetWindowBase` 加 `SurfaceBackgroundOpacityOverride` 钩子，`FileBoxWindow` 折叠时返回 null、展开时返回该值；`RefreshExpansionLayout` 里重算底色，`FileBoxGroupRules` 把它一起同步给同组各盒
+- 设置面板「玻璃浓度」下方新增「展开时玻璃浓度」滑杆 +「跟随上面的浓度」按钮，只在收纳盒上出现。折叠条走「玻璃浓度」，展开体走这一档，互不影响
+- **字体样式勾选对不上**：面板只在创建时读一次外观，组合盒切换分页后勾选框还停在上一页的值，勾一下等于把「已经是粗体」再设一遍，看着就像没反应。现在面板订阅窗口的 `WidgetChanged`，外观变了就同步勾选框；勾选时把字重/字体一起推给组里每个盒（`PropagateTitleTypographyToTabs`），切分页不会再被旧外观盖回去
+- 代码：`tools/update.ps1`、`Core/Models/WidgetState.cs`、`Core/Models/FileBoxGroupRules.cs`、`Windows/WidgetWindowBase.cs`、`Windows/FileBoxWindow.Expansion.cs`、`Windows/WidgetAppearancePanel.xaml(.cs)`
