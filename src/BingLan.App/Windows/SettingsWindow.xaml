@@ -1845,6 +1845,23 @@
                                                       Checked="ComponentToggle_Changed"
                                                       Unchecked="ComponentToggle_Changed"/>
                                         </local:SettingsRow>
+                                        <local:SettingsRow x:Name="WeatherForecastDaysRow"
+                                                           Header="未来几天"
+                                                           local:SettingsSearch.Keywords="天气 预报 未来 几天 天数 五列 七天">
+                                            <ComboBox x:Name="WeatherForecastDaysSelector"
+                                                      Width="160"
+                                                      AutomationProperties.Name="天气卡片显示的预报天数"
+                                                      SelectionChanged="WeatherForecastDays_SelectionChanged">
+                                                <ComboBoxItem Content="不显示" Tag="0"/>
+                                                <ComboBoxItem Content="1 天" Tag="1"/>
+                                                <ComboBoxItem Content="2 天" Tag="2"/>
+                                                <ComboBoxItem Content="3 天" Tag="3"/>
+                                                <ComboBoxItem Content="4 天" Tag="4"/>
+                                                <ComboBoxItem Content="5 天" Tag="5"/>
+                                                <ComboBoxItem Content="6 天" Tag="6"/>
+                                                <ComboBoxItem Content="7 天" Tag="7"/>
+                                            </ComboBox>
+                                        </local:SettingsRow>
                                     </local:SettingsGroup>
                                 </StackPanel>
 

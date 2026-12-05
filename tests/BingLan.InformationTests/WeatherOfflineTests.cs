@@ -259,6 +259,27 @@ internal static class WeatherOfflineTests
         Assert(airUrl.Contains("current=us_aqi"), "空气质量字段");
     }
 
+    /// <summary>“未来几天”可选 0–7 天，默认 5 天；请求天数跟着设置走（设置 N 天要 N + 1 天数据）。</summary>
+    public static void ForecastDaysSetting()
+    {
+        var component = new DesktopComponentState { Kind = DesktopComponentKind.Weather };
+        AssertEqual(5, component.ForecastDays, "默认五天");
+
+        component.ForecastDays = 7;
+        AssertEqual(7, component.ForecastDays, "可以调到七天");
+        component.ForecastDays = 99;
+        AssertEqual(DesktopExperienceRules.MaximumForecastDays, component.ForecastDays, "超过上限按上限");
+        component.ForecastDays = -3;
+        AssertEqual(0, component.ForecastDays, "负数按不显示");
+
+        var service = new WeatherService();
+        AssertEqual(WeatherService.ForecastDays, service.RequestedDays, "默认请求今天加五天");
+        service.RequestedDays = 8;
+        AssertEqual(8, service.RequestedDays, "请求天数可跟随设置");
+        Assert(WeatherService.BuildRequestUrl(39.9, 116.4, service.RequestedDays)
+            .Contains("forecast_days=8"), "按设置天数请求");
+    }
+
     public static void DailyForecastParsing()
     {
         const string json = """

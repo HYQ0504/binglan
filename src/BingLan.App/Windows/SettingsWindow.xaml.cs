@@ -737,6 +737,8 @@ public partial class SettingsWindow : Window
             SpectrumBaselineThicknessText.Text = $"{component.SpectrumBaselineThickness:0.##} px";
             UpdateSpectrumStyleEditor();
             WeatherTopLineCheckBox.IsChecked = component.ShowWeatherTopLine;
+            WeatherForecastDaysSelector.SelectedIndex = DesktopExperienceRules.CoerceForecastDays(
+                component.ForecastDays);
             SelectedComponentCenteredCheckBox.IsChecked = component.KeepHorizontallyCentered;
             SelectedComponentFontPicker.SelectedItem = fontFamily is { } font
                 ? InstalledFontCatalog.Resolve(font)
@@ -948,6 +950,15 @@ public partial class SettingsWindow : Window
         catch (FormatException)
         {
             // Keep the last valid swatch while a colour is still being typed.
+        }
+    }
+
+    private void WeatherForecastDays_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_loadingComponentEditor && _selectedComponentEntry?.Kind == DesktopComponentKind.Weather)
+        {
+            _componentApplyTimer.Stop();
+            ApplySelectedComponent(refreshList: false);
         }
     }
 
@@ -1392,6 +1403,10 @@ public partial class SettingsWindow : Window
             if (kind == DesktopComponentKind.Weather)
             {
                 component.ShowWeatherTopLine = WeatherTopLineCheckBox.IsChecked == true;
+                if (WeatherForecastDaysSelector.SelectedIndex >= 0)
+                {
+                    component.ForecastDays = WeatherForecastDaysSelector.SelectedIndex;
+                }
             }
             if (CanKeepCentered(kind))
             {

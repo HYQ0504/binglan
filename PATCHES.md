@@ -179,3 +179,11 @@ Start-Process D:\BingLan\BingLan.exe; Start-Sleep 16
 - 底部透明：`FadeBottom` 打开后 `BodySurface.Background` 换成 `CreateFadingBrush`（上实色 → 55% 处 72% alpha → 底部 0），并去掉卡片投影与描边，视觉上融进壁纸
 - 外观：Kind=2 `IsVisible=true / FadeBottom=true / BackgroundColor #2F74CC / 0.92 / 白字 / 圆角 18 / 380×200`；独立卡温度取整、隐藏「更新于」与分割线，现象字号压到 15，组合卡保持原样
 - 测试：`WeatherOfflineTests` 加「天气五天日程解析」「空气质量等级」、URL 断言改 `forecast_days=6`；`WidgetWindowTests` 两个天气布局用例改测预报行并给桩 JSON 补 6 天；`BingLan.InformationTests` 全绿
+
+## 十三、天气卡片「未来几天」可设置
+
+- 设置页「桌面卡片 → 天气 → 未来几天」下拉：不显示 / 1–7 天，改完即时生效（不必重开卡片）
+- 模型：`DesktopComponentState.ForecastDays`（0–7，默认 5），规则常量与 `CoerceForecastDays` 统一夹取
+- 请求：`WeatherService.RequestedDays` 默认 6（今天 + 5 天），窗口按设置写成 `天数 + 1`；设置调大而缓存天数不够时会强制补拉一次
+- 渲染：`ApplyWeatherForecast` 用设置值 `Take(n)` 并把 `WeatherForecastHost.Columns` 一起改；6 列起字号/图标逐级缩小（7 列时 10/15/9.5），避免「17°/13°」互相顶到；天数为 0 或数据不足时整行收起，`CalculateWeatherMinHeight` 不再预留预报行高
+- 测试：`WeatherOfflineTests.ForecastDaysSetting`（默认 5、上限 7、负数归 0、请求天数跟随设置）

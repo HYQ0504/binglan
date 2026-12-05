@@ -32,6 +32,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
     private AudioSpectrumView? _spectrumView;
     private HwndSource? _spectrumWheelSource;
     private IReadOnlyList<WeatherDay>? _weatherDaily;
+    private int _forecastDaysApplied = DesktopExperienceRules.DefaultForecastDays;
     private double _weatherBackingOpacity = 0.66d;
 
     public InformationWidgetWindow(
@@ -257,7 +258,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
                 ? DesktopExperienceRules.CalculateWeatherMinHeight(
                     weather.FontScale,
                     weather.Density,
-                    includeForecast: true)
+                    includeForecast: DesktopExperienceRules.CoerceForecastDays(weather.ForecastDays) > 0)
                 : 72d;
             Title = DesktopExperienceRules.GetComponentName(isolatedComponent.Kind);
             isolatedRender = DesktopStyleRules.ResolveRenderedCard(isolatedComponent, CurrentStyle);
@@ -293,6 +294,11 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         }
         Surface.BorderBrush = surfaceBorderBrush;
         Surface.BorderThickness = surfaceBorderThickness;
+
+        if (_componentKind == DesktopComponentKind.Weather)
+        {
+            ApplyWeatherForecastDays(weather);
+        }
 
         ApplyClockLayout(timeDate, greeting, showTimeDate, showGreeting, lowChrome);
         SettingsButton.Foreground = GetComponentTextBrush(isolatedComponent ?? timeDate);
@@ -1176,6 +1182,11 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         }
 
         _weatherInFlight = true;
+        // 请求天数跟着卡片设置走：显示 N 天就要 N + 1 天的数据（今天 + 未来 N 天）。
+        _weather.RequestedDays = (_experience is null
+            ? DesktopExperienceRules.DefaultForecastDays
+            : DesktopExperienceRules.CoerceForecastDays(
+                _experience.GetComponent(DesktopComponentKind.Weather).ForecastDays)) + 1;
         SetWeatherStatusText("更新中…");
         _ = RefreshWeatherAsync(manual);
     }
@@ -1322,6 +1333,35 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         });
     }
 
+    /// <summary>
+    /// 组件设置里的“显示几天”落到请求和画面：请求天数为 N + 1（含今天），
+    /// 缓存不够撑满 N 天时补一次拉取，够就直接按新列数重排。
+    /// </summary>
+    private void ApplyWeatherForecastDays(DesktopComponentState weather)
+    {
+        var days = DesktopExperienceRules.CoerceForecastDays(weather.ForecastDays);
+        _weather.RequestedDays = days + 1;
+        if (days != _forecastDaysApplied)
+        {
+            _forecastDaysApplied = days;
+            var cachedDays = State.HasWeatherLocation
+                ? _weather.GetLastSnapshot(
+                    State.WeatherCity,
+                    State.WeatherLatitude!.Value,
+                    State.WeatherLongitude!.Value)?.Daily?.Count ?? 0
+                : 0;
+            if (days > 0 && State.HasWeatherLocation && _weatherDaily is { Count: > 0 } && cachedDays < days + 1)
+            {
+                MaybeRefreshWeather(true);
+            }
+        }
+
+        ApplyWeatherForecast(
+            GetComponentTextBrush(weather),
+            GetComponentSecondaryTextBrush(weather, _weatherBackingOpacity),
+            weather.FontScale);
+    }
+
     /// <summary>明天起的五天：日期 / 图标 / 高低温，等宽五列，只在独立天气卡上出现。</summary>
     private void ApplyWeatherForecast(Brush primary, Brush secondary, double scale)
     {
@@ -1332,20 +1372,34 @@ public partial class InformationWidgetWindow : WidgetWindowBase
 
         WeatherForecastHost.Children.Clear();
         var daily = _weatherDaily;
-        if (_componentKind != DesktopComponentKind.Weather || daily is not { Count: > 1 })
+        var days = _experience is null
+            ? DesktopExperienceRules.DefaultForecastDays
+            : DesktopExperienceRules.CoerceForecastDays(
+                _experience.GetComponent(DesktopComponentKind.Weather).ForecastDays);
+        if (_componentKind != DesktopComponentKind.Weather || days == 0 || daily is not { Count: > 1 })
         {
             WeatherForecastHost.Visibility = Visibility.Collapsed;
             return;
         }
 
+        if (WeatherForecastHost.Columns != days)
+        {
+            WeatherForecastHost.Columns = days;
+        }
+
+        // 列数多了就整体缩一号，否则 7 列时“17°/13°”会互相顶到。
+        var dayLabelSize = days >= 7 ? 10d : days >= 6 ? 11d : 12d;
+        var iconSize = days >= 7 ? 15d : days >= 6 ? 16.5d : 18d;
+        var rangeSize = days >= 7 ? 9.5d : days >= 6 ? 10.5d : 11.5d;
+
         var today = DateOnly.FromDateTime(DateTime.Now);
-        foreach (var day in daily.Skip(1).Take(5))
+        foreach (var day in daily.Skip(1).Take(days))
         {
             var column = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
             column.Children.Add(new TextBlock
             {
                 Text = DescribeForecastDay(day.Date, today),
-                FontSize = 12d * scale,
+                FontSize = dayLabelSize * scale,
                 Foreground = secondary,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 0, 0, 3)
@@ -1353,8 +1407,8 @@ public partial class InformationWidgetWindow : WidgetWindowBase
             column.Children.Add(new System.Windows.Shapes.Path
             {
                 Data = Geometry.Parse(WeatherIconRules.GetPathData(day.Condition)),
-                Width = 18d * scale,
-                Height = 18d * scale,
+                Width = iconSize * scale,
+                Height = iconSize * scale,
                 Stretch = Stretch.Uniform,
                 Stroke = primary,
                 StrokeThickness = 1.6,
@@ -1373,13 +1427,13 @@ public partial class InformationWidgetWindow : WidgetWindowBase
             range.Children.Add(new TextBlock
             {
                 Text = day.HighCelsius is { } dayHigh ? $"{Math.Round(dayHigh):0}°" : "--",
-                FontSize = 11.5d * scale,
+                FontSize = rangeSize * scale,
                 Foreground = primary
             });
             range.Children.Add(new TextBlock
             {
                 Text = day.LowCelsius is { } dayLow ? $"/{Math.Round(dayLow):0}°" : "/--",
-                FontSize = 11.5d * scale,
+                FontSize = rangeSize * scale,
                 Foreground = secondary
             });
             column.Children.Add(range);

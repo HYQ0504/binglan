@@ -11,8 +11,19 @@ public sealed class WeatherService
     public const string ForecastEndpoint = "https://api.open-meteo.com/v1/forecast";
     public const string AirQualityEndpoint = "https://air-quality-api.open-meteo.com/v1/air-quality";
 
-    /// <summary>今天 + 未来 5 天：桌面卡片的大数字用今天，下面一行画明天起的 5 天。</summary>
+    /// <summary>请求默认取「今天 + 未来 5 天」；卡片可选 0–7 天，由 <see cref="RequestedDays"/> 覆盖。</summary>
     public const int ForecastDays = 6;
+
+    private int _requestedDays = ForecastDays;
+
+    /// <summary>
+    /// 请求里要取的天数（含今天）。卡片设置“显示 N 天”时传 N + 1，换设置不必重建服务。
+    /// </summary>
+    public int RequestedDays
+    {
+        get => Volatile.Read(ref _requestedDays);
+        set => Volatile.Write(ref _requestedDays, Math.Clamp(value, 1, 16));
+    }
 
     public static readonly TimeSpan SuccessRefreshInterval = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan BaseRetryDelay = TimeSpan.FromMinutes(1);
@@ -152,7 +163,7 @@ public sealed class WeatherService
             try
             {
                 var json = await _httpClient
-                    .GetStringAsync(BuildRequestUrl(latitude, longitude), cancellationToken)
+                    .GetStringAsync(BuildRequestUrl(latitude, longitude, RequestedDays), cancellationToken)
                     .ConfigureAwait(false);
                 WeatherSnapshot snapshot;
                 try

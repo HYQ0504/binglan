@@ -69,6 +69,15 @@ public sealed class DesktopComponentState
     /// </summary>
     public bool FadeBottom { get; set; }
 
+    private int _forecastDays = DesktopExperienceRules.DefaultForecastDays;
+
+    /// <summary>未来几天的预报行（0 收起来不显示，最多 7 天）。</summary>
+    public int ForecastDays
+    {
+        get => _forecastDays;
+        set => _forecastDays = DesktopExperienceRules.CoerceForecastDays(value);
+    }
+
     /// <summary>Keeps the card in the horizontal middle of its screen.</summary>
     public bool KeepHorizontallyCentered { get; set; }
 
@@ -145,6 +154,14 @@ public static class DesktopExperienceRules
     public const double PresetColumnGap = 12d;
     public const double DefaultWeatherCardHeight = 137d;
     public const double DefaultPerformanceCardHeight = 86d;
+
+    /// <summary>独立天气卡默认显示未来几天（今天之后的列数）。</summary>
+    public const int DefaultForecastDays = 5;
+    public const int MinimumForecastDays = 0;
+    public const int MaximumForecastDays = 7;
+
+    public static int CoerceForecastDays(int value) =>
+        Math.Clamp(value, MinimumForecastDays, MaximumForecastDays);
 
     public static IReadOnlyList<DesktopComponentKind> ComponentOrder { get; } =
     [
