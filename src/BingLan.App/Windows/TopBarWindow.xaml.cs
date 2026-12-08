@@ -1373,10 +1373,9 @@ public sealed partial class TopBarWindow : Window
             if (TopBarRules.EffectivePerformanceWidth(_state) is { } pinnedWidth)
             {
                 // 用户钉住宽度后，读数不再随位数伸缩：网速从 9.9 涨到 1024.9 时顶栏也不动。
-                // MaxWidth 必须跟着放宽，否则会被上面的样式上限（Compact 200 / Full 360）掐回去，
-                // 拖动就变成"只能停在 200"。
-                text.MaxWidth = pinnedWidth;
-                text.Width = pinnedWidth;
+                // 但以前这里把 Width 也写死，读数一变长就被 TextTrimming 裁成“CPU 10% ↓11…”，
+                // 看着就像性能模块的数字/网速没了。钉宽只当最小宽度用，超长时按上面的样式上限放宽。
+                text.MinWidth = pinnedWidth;
                 text.TextAlignment = TextAlignment.Left;
                 _performanceReservedTextWidth = pinnedWidth;
             }
