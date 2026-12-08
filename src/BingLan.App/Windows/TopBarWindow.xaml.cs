@@ -1046,6 +1046,35 @@ public sealed partial class TopBarWindow : Window
     private static readonly System.Windows.Media.FontFamily StatusIconFont =
         new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
+    /// <summary>
+    /// WPF 解析字体族是惰性的。顶栏如果在字体缓存建起来之前就画完第一帧，glyph 会落到
+    /// 默认字体上，显示成一个小方框，直到下一次重绘才恢复——这正是“性能模块只剩个方框”
+    /// 的来源。先量一遍常用图标，把缓存提前建好。
+    /// </summary>
+    private void PrewarmStatusIconFont()
+    {
+        try
+        {
+            var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+            foreach (var glyph in new[] { GlyphDiagnostic, GlyphPower, GlyphVolume, GlyphWifi })
+            {
+                var measured = new FormattedText(
+                    glyph,
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    System.Windows.FlowDirection.LeftToRight,
+                    new Typeface(StatusIconFont, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
+                    12d,
+                    System.Windows.Media.Brushes.White,
+                    dpi);
+                _ = measured.Width;
+            }
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+        {
+            // 预热只是兜底，失败不影响顶栏绘制。
+        }
+    }
+
     // Marks the glyph TextBlock inside a module's content so the value text can be
     // told apart when reading a module's state back.
     private const string IconTag = "topbar-icon";
@@ -1083,6 +1112,7 @@ public sealed partial class TopBarWindow : Window
 
     private void BuildModules()
     {
+        PrewarmStatusIconFont();
         if (_attentionPanel.Parent is Panel attentionParent)
         {
             attentionParent.Children.Remove(_attentionPanel);
