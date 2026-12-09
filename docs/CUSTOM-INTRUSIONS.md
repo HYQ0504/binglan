@@ -1,6 +1,6 @@
 # 自研改动面（合并官方时的必看清单）
 
-基线：`v0.9.14`。下面是 `git diff v0.9.14 HEAD` 的分类结果。官方发新版时，**只有第二张表里的文件可能冲突**。
+基线：`v1.0.0`（2026-12-09 已合并）。下面是 `git diff v1.0.0 HEAD` 的分类结果，当前为 89 文件、+19744 / -10531；第二张表里的数字是 v0.9.14 时代留下的，**用前先按 `git diff --numstat v1.0.0 HEAD` 重新生成**。官方发新版时，**只有第二张表里的文件可能冲突**。
 
 ## 一、独立新增文件（合并零冲突，不用管）
 
@@ -47,16 +47,16 @@
 ## 三、合并流程（照做，别临场发挥）
 
 ```powershell
-pwsh -NoProfile -File tools\merge-upstream.ps1 -Tag v0.9.15
+pwsh -NoProfile -File tools\merge-upstream.ps1 -Tag v1.0.0
 ```
 
-脚本会：拉标签 → 合并 → 文档/版本号类冲突自动解（取自研、换版本串）→ 把代码冲突连同上下文打进 `D:\BingLanCustom\merge-report-v0.9.15.txt`，只留代码冲突给人工。只想看看有多少冲突就加 `-ProbeOnly`，试完自动 `merge --abort`。
+脚本会：拉标签 → 合并 → 文档/版本号类冲突自动解（取自研、换版本串）→ 把代码冲突连同上下文打进 `D:\BingLanCustom\merge-report-v1.0.0.txt`，只留代码冲突给人工。只想看看有多少冲突就加 `-ProbeOnly`，试完自动 `merge --abort`。
 
 改完之后：
 
 ```powershell
 dotnet build 'src\BingLan.App\BingLan.App.csproj' -c Release -r win-x64   # 热编译约 16 秒
-dotnet publish 'src\BingLan.App\BingLan.App.csproj' -c Release -r win-x64 --self-contained true -o D:\BingLanCustom\publish-0914 -v:q
+dotnet publish 'src\BingLan.App\BingLan.App.csproj' -c Release -r win-x64 --self-contained true -o D:\BingLanCustom\publish-100 -v:q
 ```
 
 `-r win-x64` 必须带，否则原生 Tray 目标的输出路径对不上，会去调 `build.ps1` 然后因为缺 Visual Studio C++ 工具链报错。
