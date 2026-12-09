@@ -28,9 +28,10 @@ internal sealed class TopBarHost : IDisposable
     private bool _disposed;
     private bool _desktopShown;
     private bool _desktopTopmost;
-    // 顶栏可能同时被多个原因要求隐藏（免打扰/游戏模式、显示桌面图标等），
+// 顶栏可能同时被多个原因要求隐藏（免打扰/游戏模式、显示桌面图标等），
     // 用原因集合代替单一布尔，避免两方互相覆盖导致顶栏该回来时不回来。
     private readonly HashSet<string> _suppressReasons = new(StringComparer.Ordinal);
+    private bool _sessionLocked;
 
     internal TopBarHost(
         TopBarState state,
@@ -62,9 +63,20 @@ internal sealed class TopBarHost : IDisposable
         foreach (var window in _windows.Values.ToArray()) window.RenderPeripheralModule();
     }
 
+    internal void RefreshLyrics()
+    {
+        foreach (var window in _windows.Values.ToArray()) window.RenderLyricsModule();
+    }
+
     internal void RefreshSystemModules()
     {
         foreach (var window in _windows.Values.ToArray()) window.RefreshSystemModules();
+    }
+
+    internal void SetSessionLocked(bool locked)
+    {
+        _sessionLocked = locked;
+        foreach (var window in _windows.Values.ToArray()) window.SetSessionLocked(locked);
     }
 
     internal bool HasWindow => _windows.Count > 0;
@@ -234,7 +246,15 @@ internal sealed class TopBarHost : IDisposable
         finally
         {
             _applying = false;
-            if (_windows.Count == 0) _environment.StopPeripheralBattery();
+            if (_windows.Count == 0)
+            {
+                _environment.StopPeripheralBattery();
+                _environment.StopMediaService();
+            }
+            else
+            {
+                _environment.UpdateMediaService();
+            }
             AvailabilityChanged?.Invoke();
         }
     }
@@ -305,6 +325,10 @@ internal sealed class TopBarHost : IDisposable
         };
         _windows[target.Key] = window;
         window.Show();
+        if (_sessionLocked)
+        {
+            window.SetSessionLocked(true);
+        }
     }
 
     private void Close()
@@ -312,7 +336,14 @@ internal sealed class TopBarHost : IDisposable
         var windows = _windows.Values.ToArray();
         _windows.Clear();
         _window = null;
-        _environment.StopPeripheralBattery();
+TeardownIsolation.RunStep(
+            "PeripheralBattery",
+            _environment.StopPeripheralBattery,
+            static (step, exception) => Services.StartupLog.WriteCrash($"TopBarHost.Close.{step}", exception));
+        TeardownIsolation.RunStep(
+            "MediaService",
+            _environment.StopMediaService,
+            static (step, exception) => Services.StartupLog.WriteCrash($"TopBarHost.Close.{step}", exception));
         foreach (var window in windows)
         {
             if (!window.IsClosingOrClosed) window.Close();

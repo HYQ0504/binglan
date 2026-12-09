@@ -38,7 +38,9 @@ internal sealed class DockRuntime
     private IReadOnlySet<DockBackgroundPinMatch> _backgroundMatches = FrozenSet<DockBackgroundPinMatch>.Empty;
     private IReadOnlySet<string> _runningTrayExecutables = FrozenSet<string>.Empty;
     private long _nextBackgroundScan;
+    private int _unchangedBackgroundScans;
     private bool _backgroundScanRunning;
+    private bool _paused;
 
     internal DockRuntime(
         Func<IReadOnlyList<RunningAppProcess>>? captureProcesses = null,
@@ -86,6 +88,30 @@ internal sealed class DockRuntime
         }
     }
 
+    internal void SetPaused(bool paused)
+    {
+        if (_paused == paused)
+        {
+            return;
+        }
+        _paused = paused;
+        if (!paused)
+        {
+            _unchangedBackgroundScans = 0;
+            _nextBackgroundScan = 0;
+        }
+    }
+
+    internal void NotifyActivity()
+    {
+        _unchangedBackgroundScans = 0;
+        var activeDeadline = _backgroundTick() + DockBackgroundScanRules.ActiveIntervalMs;
+        if (_nextBackgroundScan > activeDeadline)
+        {
+            _nextBackgroundScan = activeDeadline;
+        }
+    }
+
     // All Dock windows share the same pins and dispatcher. Their window updates use the
     // latest completed match immediately; native process enumeration never holds up activation.
     internal IReadOnlySet<DockBackgroundPinMatch> GetBackgroundPins(IReadOnlyList<DockPinnedApp> pins)
@@ -93,6 +119,12 @@ internal sealed class DockRuntime
         if (_backgroundMatcher is null || !_backgroundMatcher.HasSamePins(pins))
         {
             _backgroundMatcher = new DockBackgroundPinMatcher(pins);
+            _unchangedBackgroundScans = 0;
+        }
+
+        if (_paused)
+        {
+            return _backgroundMatches;
         }
 
         var scanDue = _backgroundTick() >= _nextBackgroundScan;
@@ -109,30 +141,47 @@ internal sealed class DockRuntime
         DockBackgroundPinMatcher matcher, IReadOnlyList<RunningAppProcess>? cachedProcesses)
     {
         var changed = false;
+        var succeeded = false;
+        var previousProcesses = _backgroundProcesses;
+        var matcherAlreadyApplied = ReferenceEquals(matcher, _matchedBy);
         try
         {
-            var (processes, matches, trayPaths) = await Task.Run(() =>
+            var (processes, matches, trayPaths, skippedUnchanged) = await Task.Run(() =>
             {
                 var snapshot = cachedProcesses ?? _captureProcesses();
+                if (cachedProcesses is null
+                    && matcherAlreadyApplied
+                    && previousProcesses is not null
+                    && ReferenceEquals(snapshot, previousProcesses))
+                {
+                    return (snapshot, (IReadOnlySet<DockBackgroundPinMatch>?)null, (IReadOnlySet<string>?)null, true);
+                }
+
                 // The unpinned running section uses the same native scan as pinned indicators.
                 var trayExecutables = cachedProcesses is null
                     ? snapshot.Select(process => process.ExecutablePath).OfType<string>()
                         .Where(TrayAppRevealRules.PreventsRelaunchWhenRunning)
                         .ToFrozenSet(StringComparer.OrdinalIgnoreCase)
                     : null;
-                return (snapshot, matcher.MatchProcesses(snapshot), trayExecutables);
+                return (snapshot, (IReadOnlySet<DockBackgroundPinMatch>?)matcher.MatchProcesses(snapshot), trayExecutables, false);
             });
-            _backgroundProcesses = processes;
-            if (trayPaths is not null && !_runningTrayExecutables.SetEquals(trayPaths))
+            if (!skippedUnchanged)
             {
-                _runningTrayExecutables = trayPaths;
-                changed = true;
+                _backgroundProcesses = processes;
+                if (trayPaths is not null && !_runningTrayExecutables.SetEquals(trayPaths))
+                {
+                    _runningTrayExecutables = trayPaths;
+                    changed = true;
+                }
+                if (matches is not null
+                    && ReferenceEquals(matcher, _backgroundMatcher)
+                    && !_backgroundMatches.SetEquals(matches))
+                {
+                    _backgroundMatches = matches;
+                    changed = true;
+                }
             }
-            if (ReferenceEquals(matcher, _backgroundMatcher) && !_backgroundMatches.SetEquals(matches))
-            {
-                _backgroundMatches = matches;
-                changed = true;
-            }
+            succeeded = true;
         }
         catch (Exception exception)
         {
@@ -141,13 +190,15 @@ internal sealed class DockRuntime
         finally
         {
             _backgroundScanRunning = false;
-            if (ReferenceEquals(matcher, _backgroundMatcher))
+            // A failed scan neither counts as applied to this matcher nor lengthens the back-off.
+            if (succeeded && ReferenceEquals(matcher, _backgroundMatcher))
             {
                 _matchedBy = matcher;
             }
             if (cachedProcesses is null)
             {
-                _nextBackgroundScan = _backgroundTick() + 2_000;
+                _unchangedBackgroundScans = changed || !succeeded ? 0 : Math.Min(_unchangedBackgroundScans + 1, 10);
+                _nextBackgroundScan = _backgroundTick() + DockBackgroundScanRules.ResolveIntervalMs(_unchangedBackgroundScans);
             }
         }
         if (changed || !ReferenceEquals(matcher, _backgroundMatcher))

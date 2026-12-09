@@ -242,3 +242,41 @@ Start-Process D:\BingLan\BingLan.exe; Start-Sleep 16
 - 设置面板「玻璃浓度」下方新增「展开时玻璃浓度」滑杆 +「跟随上面的浓度」按钮，只在收纳盒上出现。折叠条走「玻璃浓度」，展开体走这一档，互不影响
 - **字体样式勾选对不上**：面板只在创建时读一次外观，组合盒切换分页后勾选框还停在上一页的值，勾一下等于把「已经是粗体」再设一遍，看着就像没反应。现在面板订阅窗口的 `WidgetChanged`，外观变了就同步勾选框；勾选时把字重/字体一起推给组里每个盒（`PropagateTitleTypographyToTabs`），切分页不会再被旧外观盖回去
 - 代码：`tools/update.ps1`、`Core/Models/WidgetState.cs`、`Core/Models/FileBoxGroupRules.cs`、`Windows/WidgetWindowBase.cs`、`Windows/FileBoxWindow.Expansion.cs`、`Windows/WidgetAppearancePanel.xaml(.cs)`
+
+## 二十一、v1.0.0 合并（2026-12-09）
+
+基线 v0.9.14（`ad78ef1`）→ 官方 v1.0.0（`7aa4774`），差异 184 文件、约 3.4 万行新增，是历次升级里最大的一次。备份分支 `backup/pre-100-20261209`。冲突 17 文件 / 32 块，报告留在 `D:\BingLanCustom\merge-report-v1.0.0.txt`。
+
+### 官方带来的新能力（已吸收）
+
+- 专注/计时助手 FocusAssistant、媒体与歌词卡（Lyrics + SMTC）、外设电量卡（Windows 原生数据源 + SMTC 读法）
+- 任务栏 XAML 常驻与 StuckRects3 保护、文件收纳盒文件夹栈、待办导出、本机文件搜索
+- 设置页改为标签页 / 模块中心、单实例唤醒、电源动作两步确认
+
+### 冲突取舍（以自研为准的部分）
+
+- `TopBarState`：枚举 Power + Lyrics 并存，`Power` 默认仍 `= true`；`DefaultRightOrder` 只留自研那份 Power（PeripheralBattery 之后、Network 之前），删掉官方追加在末尾的重复项
+- `WidgetCoordinator`：外设电量段整体换官方新结构（`PeripheralBatterySource` 枚举、Windows 读法、MyFinder 缓存读法），但保留自研回退——选了 BatteryHub 却没配路径时自动退 `MyFinderCache`；保留 `EnsureDailyBackup` / `StartOfficialUpdateCheck`；会话结束走官方 `RunTeardownStep` 全套
+- `TopBarHost`：自研 `_suppressReasons`（多原因抑制）与官方 `_sessionLocked` 并存，关闭流程用官方 `TeardownIsolation.RunStep`
+- `SettingsWindow`：整文件取官方版（2941 行 vs 自研 4369 行，官方把页面结构整个换了），再手工把自研唯一的改动——天气「未来几天」下拉（1~7 天）——插回 `WeatherTopLineRow` 之后，并在 `.xaml.cs` 重新注入加载/保存/事件三处；官方新增的异步诊断接口改回自研同步签名（`SettingsMaintenance` 里那两个可空 Func 在自研分支已删）
+- `TopBarWindow.xaml.cs`：保留自研 `case Power`（通用 `AddModule` 实现），只追加官方 `case Lyrics`；删掉官方 `AddPowerModule` 死代码；三处浮层管理都同时含 power 与 lyrics
+- `FileBoxWindow`：文件名仍用自研 `TrimmedTextBlock`（两行截断）、保留撤销按钮 + 自动整理的 StackPanel，tooltip 用官方「仅整理当前盒」新文案；`TakeGoneMappings` 加官方按 tab 过滤
+- `InformationWidgetWindow`：官方 `ApplyWeatherFit/ApplyWeatherTypography` 排版管线 + 自研垂直对齐与「独立卡片字号 15 / 组合卡 19」规则，天气最小高度与 fit 参考高度都传 `includeForecast`
+- `LocalStateStore`：自研 `OverwriteBytes`（原地重写，不留删除重建痕迹）与官方备份预加载机制并存
+- 三个测试套件：注册列表取并集，自研的每日备份 / 官方版本提醒用例保留，官方新用例全量追加
+
+### 编译后的功能性缺口（官方调用点与自研分支脱节，逐个补）
+
+| 症状 | 修法 |
+| --- | --- |
+| `DockPreviewRules.IsUsableThumbnailSourceSize` 缺 `dpiScale` | 补默认参数与 DPI 缩放逻辑，调用处传 `_currentDpiScale` |
+| `FileMappingWatchService` 官方新增 `renamed`/`modified` 两个 Action，旧调用点编译不过 | 两参改可选，内部用空 lambda 兜底 |
+| Steam 主程序 / steamwebhelper 同目录归属规则失效 | `SameApp` 补回 `IsKnownWindowHostPair`；`DockItemComposer.Compose` 补回 `MatchesLauncherStub` |
+| 每日备份在固定日期测试里失败 | `WriteBackup` 加可选 `stampNow`，日备份用传入的 `now` 而不是 `DateTime.Now` |
+| 天气卡上下留白超限（顶 9.6 / 底 4） | `CalculateWeatherFit` 的 `referenceHeight` 也要传 `includeForecast`；预报行高度改成精确模型（日期行 + 2×3px 内距 + 18px 图标 + 11.5px 温度行） |
+| 三处断言与自研定制冲突 | 按「保全自研」改测试：顶栏隐藏默认 `true`、电源默认开启、`DefaultRightOrder` 里 Power 紧跟 PeripheralBattery、提醒上限用 `MaximumAttentionApps`（自研 **3**，官方 8）、收纳盒排序期望改为显式顺序（自研用 `StrCmpLogicalW`，中文排在拉丁字母后） |
+
+### 部署踩坑（新增，务必记住）
+
+- **发布必须自包含**：`dotnet publish ... --self-contained true`。若用框架依赖（`--self-contained false`），`BingLan.exe` 双击会弹一个「缺少 .NET 运行时」的对话框（窗口类 `#32770`、标题就是 `BingLan.exe`），进程不退出、不写 startup.log，`deploy.ps1` 只能干等到 45 秒超时——现象很像「进程在跑但没就绪」。`dotnet BingLan.dll` 能跑，会让人误判成 apphost 慢
+- 判断方法：`Get-Process BingLan | Select Responding` 为 True 且 CPU 极低、`$p.Modules` 里只有 `BingLan.exe` 没有 `BingLan.dll`，基本就是这个对话框在等人点

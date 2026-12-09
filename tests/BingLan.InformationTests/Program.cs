@@ -21,8 +21,9 @@ internal static class Program
         Run("吞吐计算规则", CoreLogicTests.ThroughputRules, failures);
         Run("速率格式化", CoreLogicTests.RateFormatting, failures);
         Run("天气城市与坐标守卫", CoreLogicTests.WeatherCityGuard, failures);
-        Run("每日自动备份一天一份", BackupAndUpdateTests.DailyBackupWritesOncePerDay, failures);
+Run("每日自动备份一天一份", BackupAndUpdateTests.DailyBackupWritesOncePerDay, failures);
         Run("官方版本解析与提醒判定", BackupAndUpdateTests.OfficialTagParsingAndNotifyRule, failures);
+        Run("主题携带频谱不透明度", CoreLogicTests.ThemeCarriesSpectrumOpacity, failures);
 
         Run("天气成功解析（离线桩）", WeatherOfflineTests.SuccessParse, failures);
         Run("天气超时（离线桩）", WeatherOfflineTests.TimeoutFailure, failures);

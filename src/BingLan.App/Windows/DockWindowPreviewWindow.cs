@@ -912,7 +912,7 @@ internal sealed class DockWindowPreviewWindow : Window
                 }
 
                 if (NativeMethods.DwmQueryThumbnailSourceSize(thumbHandle, out var sourceSize) != 0
-                    || !DockPreviewRules.IsUsableThumbnailSourceSize(sourceSize.Width, sourceSize.Height, slot.IsMinimized))
+                    || !DockPreviewRules.IsUsableThumbnailSourceSize(sourceSize.Width, sourceSize.Height, slot.IsMinimized, _currentDpiScale))
                 {
                     NativeMethods.DwmUnregisterThumbnail(thumbHandle);
                     continue;

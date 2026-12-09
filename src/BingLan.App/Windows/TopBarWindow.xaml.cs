@@ -74,6 +74,24 @@ internal interface ITopBarEnvironment
     /// <summary>Cancels pending reads when no information bar is running.</summary>
     void StopPeripheralBattery() { }
 
+    /// <summary>Latest local Windows SMTC session snapshot from the shared media service.</summary>
+    SmtcMediaSnapshot ReadMediaSnapshot() => SmtcMediaSnapshot.Empty;
+
+    /// <summary>Current single track's parsed lyrics held in memory (never cached on disk).</summary>
+    LyricDocument ReadCurrentLyrics() => LyricDocument.Empty;
+
+    /// <summary>Human-readable source label for the active track's lyrics, or empty when none.</summary>
+    string ReadCurrentLyricSourceLabel() => string.Empty;
+
+    /// <summary>Queues a basic SMTC transport command (play/pause, next, previous) on the native bridge.</summary>
+    bool SendMediaCommand(SmtcCommand command) => false;
+
+    /// <summary>Starts or stops the shared SMTC media bridge based on active TopBar state.</summary>
+    void UpdateMediaService() { }
+
+    /// <summary>Shuts down the shared SMTC media bridge and clears in-memory lyrics.</summary>
+    void StopMediaService() { }
+
     int CountIncompleteTodos();
 
     /// <summary>The first to-do card's live items, for the to-do flyout.</summary>
@@ -259,8 +277,15 @@ public sealed partial class TopBarWindow : Window
     private readonly DispatcherTimer _minuteTimer;
     private readonly DispatcherTimer _backdropTimer;
     private int _backdropSampleInFlight;
+    private int _backdropUnchangedStreak;
+    private nint _lastBackdropForeground;
+    private bool _sessionLocked;
     private ColorContrastRules.SrgbColor? _sampledBackdrop;
     private bool? _lastAdaptiveDarkInk;
+    private bool _hasAppliedAdaptivePalette;
+    private bool _appliedAdaptiveHighContrast;
+    private bool? _appliedAdaptiveInkShadow;
+    private TopBarAdaptivePalette? _appliedAdaptivePalette;
     private TopBarAdaptivePalette _palette = BarAdaptiveInkRules.ResolveTopBarPalette(
         DesktopStyleRules.TopBar(new DesktopStyleState(), new TopBarState()),
         hasAcrylicBackdrop: true,
@@ -309,13 +334,12 @@ public sealed partial class TopBarWindow : Window
     private int _tick;
     private TextBlock? _inputMethodBadgeText;
     private TextBlock? _inputMethodNameText;
-    private nint _lastInputLayout;
+    private InputMethodBadgeState _inputMethodState;
     private nint _lastInputForeground;
     private long _lastInputProfileCheckAt;
     private string? _inputMethodName;
     private string _inputMethodFullName = string.Empty;
     private string _inputMethodToolTip = string.Empty;
-    private string _inputMethodLabel = string.Empty;
     private int _imeReadInFlight;
     private IDisposable? _inputMethodSubscription;
     private nint _inputMethodTargetForeground;
@@ -398,6 +422,7 @@ public sealed partial class TopBarWindow : Window
         IsVisibleChanged += (_, _) =>
         {
             if (!IsVisible) CloseTrayPanel();
+            OnLyricsWindowVisibilityChanged(IsVisible);
             UpdateBackdropSampling(immediate: IsVisible);
         };
         AccessibilityThemeManager.HighContrastChanged += OnHighContrastChanged;
@@ -455,6 +480,7 @@ public sealed partial class TopBarWindow : Window
         }
 
         _monitor = ResolveMonitor();
+        ApplyLyricAlignment();
         if (_monitor is null)
         {
             Close();
@@ -879,6 +905,7 @@ public sealed partial class TopBarWindow : Window
             searchPopup.RequestClose();
         }
         _foregroundTimer.Stop();
+        CleanupLyricsModule();
         _ambientTimer.Stop();
         _minuteTimer.Stop();
         _backdropTimer.Stop();
@@ -937,7 +964,7 @@ public sealed partial class TopBarWindow : Window
 
     private void OnAmbientTick()
     {
-        if (_closing || !IsLoaded)
+        if (_closing || _sessionLocked || !IsLoaded)
         {
             return;
         }
@@ -963,19 +990,29 @@ public sealed partial class TopBarWindow : Window
     private void OnSampled(PerformanceSnapshot snapshot)
     {
         _lastSnapshot = snapshot;
+        if (_sessionLocked)
+        {
+            return;
+        }
         // System facts are read off the UI thread: network enumeration and the volume COM
         // call are not free. The tick counter keeps them on their slower cadence.
         TopBarSystemFacts? facts = null;
-        if (_ownsGlobalEvents && Interlocked.Increment(ref _tick) % SystemInfoTickDivisor == 0)
+        var factsVersion = Volatile.Read(ref _systemFactsVersion);
+        var needsBattery = TopBarRules.IsModuleOn(_state.Modules, TopBarModuleKind.Battery);
+        var needsVolume = TopBarRules.IsModuleOn(_state.Modules, TopBarModuleKind.Volume);
+        var needsNetwork = TopBarRules.IsModuleOn(_state.Modules, TopBarModuleKind.Network);
+        if (_ownsGlobalEvents
+            && (needsBattery || needsVolume || needsNetwork)
+            && Interlocked.Increment(ref _tick) % SystemInfoTickDivisor == 0)
         {
-            facts = ReadSystemFacts();
+            facts = ReadSystemFacts(needsBattery, needsVolume, needsNetwork);
         }
         Dispatcher.BeginInvoke(() =>
         {
-            if (_closing) return;
+            if (_closing || _sessionLocked) return;
             if (_ownsGlobalEvents)
             {
-                if (facts is not null)
+                if (facts is not null && factsVersion == Volatile.Read(ref _systemFactsVersion))
                 {
                     ApplySharedSystemFacts(facts);
                     SystemFactsChanged?.Invoke(facts);
@@ -991,31 +1028,44 @@ public sealed partial class TopBarWindow : Window
         });
     }
 
-    private static TopBarSystemFacts ReadSystemFacts() => new(
-        TopBarSystemInfo.ReadBattery(),
-        TopBarSystemInfo.ReadVolume(),
-        TopBarSystemInfo.ReadNetwork());
+    // A read only fills the modules that were on when it started. Changing the modules starts a
+    // new version, so a read begun under the old switches cannot overwrite a newer result.
+    private int _systemFactsVersion;
+
+    private static TopBarSystemFacts ReadSystemFacts(bool readBattery, bool readVolume, bool readNetwork) => new(
+        readBattery ? TopBarSystemInfo.ReadBattery() : (-1, TopBarBatteryStatus.Unknown),
+        readVolume ? TopBarSystemInfo.ReadVolume() : null,
+        readNetwork ? TopBarSystemInfo.ReadNetwork() : new TopBarNetworkStatus(false, false, string.Empty, null, null, string.Empty));
 
     private void RefreshSystemFacts()
     {
-        if (_closing || !_ownsGlobalEvents)
+        if (_closing || _sessionLocked || !_ownsGlobalEvents)
+        {
+            return;
+        }
+
+        var readBattery = TopBarRules.IsModuleOn(_state.Modules, TopBarModuleKind.Battery);
+        var readVolume = TopBarRules.IsModuleOn(_state.Modules, TopBarModuleKind.Volume);
+        var readNetwork = TopBarRules.IsModuleOn(_state.Modules, TopBarModuleKind.Network);
+        if (!readBattery && !readVolume && !readNetwork)
         {
             return;
         }
 
         // The reads leave the UI thread: enumerating interfaces and the volume COM call
         // are not free, and ApplyState can run on every display or settings change.
+        var version = Interlocked.Increment(ref _systemFactsVersion);
         Task.Run(() =>
         {
-            if (_closing || !_ownsGlobalEvents)
+            if (_closing || _sessionLocked || !_ownsGlobalEvents)
             {
                 return;
             }
 
-            var facts = ReadSystemFacts();
+            var facts = ReadSystemFacts(readBattery, readVolume, readNetwork);
             Dispatcher.BeginInvoke(() =>
             {
-                if (_closing || !_ownsGlobalEvents)
+                if (_closing || !_ownsGlobalEvents || version != Volatile.Read(ref _systemFactsVersion))
                 {
                     return;
                 }
@@ -1087,7 +1137,7 @@ public sealed partial class TopBarWindow : Window
     private const string GlyphWifi2 = "\uE873";
     private const string GlyphWifi3 = "\uE874";
     private const string GlyphEthernet = "\uE839";
-    private const string GlyphWifiOff = "\uE871";
+    private const string GlyphWifiOff = TopBarModuleRules.NetworkOfflineGlyph;
     private const string GlyphVolume = "\uE767";
     private const string GlyphVolume0 = "\uE992";
     private const string GlyphVolumeMuted = "\uE74F";
@@ -1130,6 +1180,7 @@ public sealed partial class TopBarWindow : Window
         CloseInputMethodFlyout();
         CloseSystemFlyouts();
         ClosePeripheralBatteryFlyout();
+        CleanupLyricsModule();
 
         CapsuleHeader.Children.Clear();
         CapsuleHeader.Visibility = IsCapsule ? Visibility.Visible : Visibility.Collapsed;
@@ -1336,41 +1387,10 @@ public sealed partial class TopBarWindow : Window
             case TopBarModuleKind.Clock:
                 AddClockModule(panel);
                 break;
+case TopBarModuleKind.Lyrics:
+                AddLyricsModule(panel);
+                break;
         }
-    }
-
-    private void AddPowerModule(StackPanel panel)
-    {
-        if (!TopBarRules.IsModuleOn(_state.Modules, TopBarModuleKind.Power))
-        {
-            return;
-        }
-
-        var icon = new TextBlock
-        {
-            FontFamily = StatusIconFont,
-            FontSize = 14,
-            Text = GlyphPower,
-            Tag = IconTag,
-            Opacity = 0.92,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 1)
-        };
-        icon.SetResourceReference(TextBlock.ForegroundProperty, "TopBarInkBrush");
-        var button = new Button
-        {
-            Style = (Style)Resources["ModuleButton"],
-            Content = icon,
-            Focusable = true
-        };
-        AutomationProperties.SetName(button, "电源模块，点击打开电源菜单");
-        var toolTip = CreateGlassToolTip();
-        AttachHoverToolTip(button, toolTip);
-        button.ToolTip = toolTip;
-        SetModuleGlassToolTip(button, "电源（睡眠、重启、关机）");
-        button.Click += (_, _) => TogglePowerFlyout(button);
-        _modules[TopBarModuleKind.Power] = button;
-        panel.Children.Add(button);
     }
 
     private void AddModule(TopBarModuleKind kind, StackPanel panel, string label, Action? click, string? glyph = null)
@@ -1709,12 +1729,14 @@ public sealed partial class TopBarWindow : Window
         {
             CornerRadius = new CornerRadius(5),
             Padding = new Thickness(6, 1, 6, 1),
+            VerticalAlignment = VerticalAlignment.Center,
             Child = badgeText
         };
         badgeBorder.SetResourceReference(Border.BackgroundProperty, "TopBarBadgeBackgroundBrush");
         block.Content = new StackPanel
         {
             Orientation = System.Windows.Controls.Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
             Children = { badgeBorder, nameText }
         };
         _inputMethodBadgeText = badgeText;
@@ -1722,16 +1744,15 @@ public sealed partial class TopBarWindow : Window
         var toolTip = CreateGlassToolTip();
         AttachHoverToolTip(block, toolTip);
         block.ToolTip = toolTip;
-        ApplyInputMethodSnapshot(TopBarSystemInfo.ReadInputMethod());
+        ApplyInputMethodSnapshot(TopBarSystemInfo.ReadInputMethod(TopBarNativeMethods.IsCapsLockOn()));
     }
 
     private const long InputProfileRefreshIntervalMs = 1000;
 
     /// <summary>
     /// Re-reads the input method on the fast focus tick off the UI thread so a busy or
-    /// hung foreground IME window cannot stall the bar; the TSF name also refreshes on TSF
-    /// activation notifications, foreground switches and a 1 s cadence so same-HKL switches
-    /// between Chinese IMEs (e.g. Microsoft Pinyin ↔ WeChat/Sogou IME) never get stuck.
+    /// hung foreground IME window cannot stall the bar; Caps Lock is read on the UI thread
+    /// before dispatching so GetKeyState queries a thread with a message queue.
     /// </summary>
     private void PollInputMethod(bool forceProfileRefresh = false)
     {
@@ -1740,21 +1761,29 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
+        var capsLock = TopBarNativeMethods.IsCapsLockOn();
+        var previousState = _inputMethodState;
+        var lastForeground = _lastInputForeground;
+
         Task.Run(() =>
         {
             try
             {
                 if (_closing) return;
-                var snapshot = TopBarSystemInfo.ReadInputMethod();
+                var snapshot = TopBarSystemInfo.ReadInputMethod(capsLock);
                 if (_closing) return;
                 var foreground = DockNativeMethods.GetForegroundWindow();
                 var now = Environment.TickCount64;
                 var shouldRefreshProfile = forceProfileRefresh
-                    || snapshot.Layout != _lastInputLayout
-                    || foreground != _lastInputForeground
+                    || snapshot.Layout != previousState.Layout
+                    || foreground != lastForeground
                     || now - Interlocked.Read(ref _lastInputProfileCheckAt) >= InputProfileRefreshIntervalMs;
-                if (!shouldRefreshProfile
-                    && (!snapshot.ModeKnown || snapshot.Label == _inputMethodLabel))
+                var nextState = TopBarModuleRules.ResolveInputMethodState(
+                    previousState,
+                    snapshot.Layout,
+                    snapshot.ConversionMode,
+                    snapshot.CapsLock);
+                if (!shouldRefreshProfile && nextState == previousState)
                 {
                     return;
                 }
@@ -1776,7 +1805,7 @@ public sealed partial class TopBarWindow : Window
         var active = TopBarSystemInfo.ReadActiveInputMethod();
         var displayName = TopBarModuleRules.ResolveInputMethodDisplayName(
             active.Name,
-            _lastInputLayout != 0 ? _lastInputLayout : active.Layout,
+            _inputMethodState.Layout != 0 ? _inputMethodState.Layout : active.Layout,
             _inputMethodFullName,
             active.IsInputProcessor ? active.LanguageId : null);
         var tooltip = displayName ?? (_inputMethodFullName.Length > 0 ? _inputMethodFullName : _inputMethodToolTip);
@@ -1790,29 +1819,21 @@ public sealed partial class TopBarWindow : Window
     }
 
     private void ApplyInputMethodSnapshot(
-        (nint Layout, string Label, string FullName, bool ModeKnown) snapshot,
+        TopBarSystemInfo.InputMethodSnapshot snapshot,
         bool refreshProfile = false,
         nint foreground = 0)
     {
-        var (layout, label, fullName, modeKnown) = snapshot;
-        var layoutChanged = layout != _lastInputLayout;
+        var layoutChanged = snapshot.Layout != _inputMethodState.Layout;
         if (foreground != 0)
         {
             _lastInputForeground = foreground;
         }
-        _inputMethodFullName = fullName;
-        if (layoutChanged)
-        {
-            _lastInputLayout = layout;
-            _inputMethodLabel = label;
-        }
-        else if (modeKnown)
-        {
-            // A typing user keeps the IME window busy, so the mode call can miss its
-            // timeout. Within one layout that means "no news": keep the last badge
-            // instead of flashing the language-code fallback.
-            _inputMethodLabel = label;
-        }
+        _inputMethodFullName = snapshot.FullName;
+        _inputMethodState = TopBarModuleRules.ResolveInputMethodState(
+            _inputMethodState,
+            snapshot.Layout,
+            snapshot.ConversionMode,
+            snapshot.CapsLock);
 
         if (layoutChanged || refreshProfile)
         {
@@ -1820,10 +1841,10 @@ public sealed partial class TopBarWindow : Window
             var active = TopBarSystemInfo.ReadActiveInputMethod();
             _inputMethodName = TopBarModuleRules.ResolveInputMethodDisplayName(
                 active.Name,
-                layout,
-                fullName,
+                snapshot.Layout,
+                snapshot.FullName,
                 active.IsInputProcessor ? active.LanguageId : null);
-            _inputMethodToolTip = _inputMethodName ?? fullName;
+            _inputMethodToolTip = _inputMethodName ?? snapshot.FullName;
         }
 
         UpdateInputMethodVisuals();
@@ -1833,7 +1854,7 @@ public sealed partial class TopBarWindow : Window
     {
         if (_inputMethodBadgeText is { } badge)
         {
-            badge.Text = _inputMethodLabel;
+            badge.Text = _inputMethodState.Label ?? string.Empty;
         }
         if (_inputMethodNameText is { } name)
         {
@@ -2114,7 +2135,14 @@ public sealed partial class TopBarWindow : Window
                 ? option.DisplayName
                 : null;
             _inputMethodToolTip = option.DisplayName;
-            _inputMethodLabel = option.LanguageTag;
+            var capsLock = TopBarNativeMethods.IsCapsLockOn();
+            var isChineseIme = TopBarModuleRules.IsChineseImeLayout(option.KeyboardLayout);
+            var label = isChineseIme && capsLock ? "英" : option.LanguageTag;
+            _inputMethodState = new InputMethodBadgeState(
+                option.KeyboardLayout != 0 ? option.KeyboardLayout : _inputMethodState.Layout,
+                label,
+                option.LanguageTag,
+                capsLock);
             UpdateInputMethodVisuals();
             PollInputMethod(forceProfileRefresh: true);
         }
@@ -3433,7 +3461,8 @@ public sealed partial class TopBarWindow : Window
         if (_inputMethodFlyout?.IsOpen == true) CloseInputMethodFlyout();
         if (HasOpenSystemFlyout) CloseSystemFlyouts();
         if (_peripheralFlyout?.IsOpen == true) ClosePeripheralBatteryFlyout();
-        if (_powerFlyout?.IsOpen == true) ClosePowerFlyout();
+if (_powerFlyout?.IsOpen == true) ClosePowerFlyout();
+        if (_lyricsFlyout?.IsOpen == true) CloseLyricsFlyout();
         _flyoutPointerLeftSinceTick = null;
         _flyoutOpenedForegroundWindow = 0;
     }
@@ -3445,7 +3474,7 @@ public sealed partial class TopBarWindow : Window
         : _networkFlyout is { IsOpen: true } n ? n
         : _inputMethodFlyout is { IsOpen: true } im ? im
         : _peripheralFlyout is { IsOpen: true } peripheral ? peripheral
-        : _powerFlyout is { IsOpen: true } power ? power
+: _lyricsFlyout is { IsOpen: true } lyrics ? lyrics
         : _clockFlyout is { IsOpen: true } c ? c
         : _todoFlyout is { IsOpen: true } t ? t
         : null;
@@ -3507,7 +3536,8 @@ public sealed partial class TopBarWindow : Window
             TryCloseOnOutsideClick(_clockFlyout, cursor);
             TryCloseOnOutsideClick(_inputMethodFlyout, cursor);
             TryCloseOnOutsideClick(_peripheralFlyout, cursor);
-            TryCloseOnOutsideClick(_powerFlyout, cursor);
+TryCloseOnOutsideClick(_powerFlyout, cursor);
+            TryCloseOnOutsideClick(_lyricsFlyout, cursor);
             TryCloseSystemFlyoutsOnOutsideClick(cursor);
             return;
         }
@@ -3558,6 +3588,7 @@ public sealed partial class TopBarWindow : Window
             : flyout == _clockFlyout ? TopBarModuleKind.Clock
             : flyout == _inputMethodFlyout ? TopBarModuleKind.InputMethod
             : flyout == _peripheralFlyout ? TopBarModuleKind.PeripheralBattery
+            : flyout == _lyricsFlyout ? TopBarModuleKind.Lyrics
             : ResolveSystemFlyoutOwner(flyout);
         if (owner is { } kind
             && _modules.TryGetValue(kind, out var element)
@@ -3605,6 +3636,8 @@ public sealed partial class TopBarWindow : Window
             ? TopBarModuleKind.TodoSummary
             : flyout == _clockFlyout ? TopBarModuleKind.Clock
             : flyout == _inputMethodFlyout ? TopBarModuleKind.InputMethod
+            : flyout == _peripheralFlyout ? TopBarModuleKind.PeripheralBattery
+            : flyout == _lyricsFlyout ? TopBarModuleKind.Lyrics
             : ResolveSystemFlyoutOwner(flyout);
         if (owner is { } kind
             && _modules.TryGetValue(kind, out var element)
@@ -4620,11 +4653,18 @@ public sealed partial class TopBarWindow : Window
 
     // ---------------------------------------------------------------- appearance
 
+    private const int WmSettingChange = 0x001A;
+    private const nint SpiSetDeskWallpaper = 0x0014;
+
     private nint OnCompositionMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
         if (message == NativeMethods.WmDwmCompositionChanged)
         {
             Dispatcher.BeginInvoke(DispatcherPriority.Background, ReapplyAcrylicAfterEnvironmentChange);
+        }
+        else if (message == WmSettingChange && wParam == SpiSetDeskWallpaper)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, () => UpdateBackdropSampling(immediate: true));
         }
         return 0;
     }
@@ -4716,6 +4756,9 @@ public sealed partial class TopBarWindow : Window
         {
             _backdropTimer.Stop();
             ModuleHeader.Effect = CenterHost.Effect = null;
+            _hasAppliedAdaptivePalette = false;
+            _appliedAdaptivePalette = null;
+            _appliedAdaptiveInkShadow = null;
             if (!frosted)
             {
                 _capsuleGlass?.Dispose();
@@ -4759,11 +4802,25 @@ public sealed partial class TopBarWindow : Window
             acrylic,
             _sampledBackdrop,
             _lastAdaptiveDarkInk);
+        var needsSampling = BarAdaptiveInkRules.NeedsBackdropSampling(glass.Surface);
+        var inkShadowDark = !highContrast && needsSampling ? (bool?)palette.UseDarkInk : null;
         _palette = palette;
-        _lastAdaptiveDarkInk = BarAdaptiveInkRules.NeedsBackdropSampling(glass.Surface)
-            ? palette.UseDarkInk
-            : null;
-        ModuleHeader.Effect = CenterHost.Effect = !highContrast && _lastAdaptiveDarkInk is { } usesDarkInk
+        _lastAdaptiveDarkInk = needsSampling ? palette.UseDarkInk : null;
+
+        if (_hasAppliedAdaptivePalette
+            && _appliedAdaptiveHighContrast == highContrast
+            && _appliedAdaptiveInkShadow == inkShadowDark
+            && (highContrast || Equals(_appliedAdaptivePalette, palette)))
+        {
+            return;
+        }
+
+        _hasAppliedAdaptivePalette = true;
+        _appliedAdaptiveHighContrast = highContrast;
+        _appliedAdaptiveInkShadow = inkShadowDark;
+        _appliedAdaptivePalette = palette;
+
+        ModuleHeader.Effect = CenterHost.Effect = inkShadowDark is { } usesDarkInk
             ? PopupGlassBackdrop.InkShadow(usesDarkInk)
             : null;
 
@@ -4792,7 +4849,30 @@ public sealed partial class TopBarWindow : Window
         Resources["TopBarAttentionBrush"] = FrozenBrush(palette.AttentionForeground);
     }
 
-    private bool CanSampleBackdrop => !_closing && !IsCapsule && IsVisible && !_trueFullScreenForeground
+    internal void SetSessionLocked(bool locked)
+    {
+        if (_closing || _sessionLocked == locked)
+        {
+            return;
+        }
+        _sessionLocked = locked;
+        if (locked)
+        {
+            _backdropTimer.Stop();
+            _foregroundTimer.Stop();
+            _ambientTimer.Stop();
+            _minuteTimer.Stop();
+            return;
+        }
+        _foregroundTimer.Start();
+        _ambientTimer.Start();
+        ArmMinuteTimer();
+        UpdateBackdropSampling(immediate: true);
+        RefreshSystemFacts();
+        UpdateForForeground();
+    }
+
+    private bool CanSampleBackdrop => !_closing && !_sessionLocked && !IsCapsule && IsVisible && !_trueFullScreenForeground
         && !AccessibilityThemeManager.IsHighContrastEnabled && !SystemParameters.HighContrast;
 
     private bool IsBackdropSampleObstructed => HasAnyOpenFlyout || _searchPopup is not null || _menuOpen;
@@ -4812,6 +4892,11 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
+        if (immediate)
+        {
+            _backdropUnchangedStreak = 0;
+            _backdropTimer.Interval = TimeSpan.FromMilliseconds(BarAdaptiveInkRules.BackdropSampleInitialIntervalMs);
+        }
         if (!_backdropTimer.IsEnabled)
         {
             _backdropTimer.Start();
@@ -4819,6 +4904,16 @@ public sealed partial class TopBarWindow : Window
         if (immediate)
         {
             ScheduleBackdropSample();
+        }
+    }
+
+    private void ResetBackdropSamplingInterval()
+    {
+        _backdropUnchangedStreak = 0;
+        var initial = TimeSpan.FromMilliseconds(BarAdaptiveInkRules.BackdropSampleInitialIntervalMs);
+        if (_backdropTimer.Interval > initial)
+        {
+            _backdropTimer.Interval = initial;
         }
     }
 
@@ -4863,9 +4958,15 @@ public sealed partial class TopBarWindow : Window
                         || sampledOverlap != _smartHideOverlappingWindow) return;
                     var currentGlass = DesktopStyleRules.TopBar(_style, _state);
                     if (surface != currentGlass.Surface || sampledAcrylic != _acrylicBackdrop) return;
+                    var previousBackdrop = _sampledBackdrop;
                     _sampledBackdrop = sampled;
                     var previousDark = _palette.UseDarkInk;
                     ApplyAdaptivePalette(currentGlass, _acrylicBackdrop, highContrast: false);
+                    var changed = previousDark != _palette.UseDarkInk
+                        || BarAdaptiveInkRules.HasMeaningfulBackdropChange(previousBackdrop, sampled);
+                    _backdropUnchangedStreak = changed ? 0 : Math.Min(_backdropUnchangedStreak + 1, 10);
+                    _backdropTimer.Interval = TimeSpan.FromMilliseconds(
+                        BarAdaptiveInkRules.ResolveBackdropSampleIntervalMs(_backdropUnchangedStreak));
                     if (previousDark != _palette.UseDarkInk)
                     {
                         Surface.BorderBrush = FrozenBrush(_palette.BarBorderColor);
@@ -4929,6 +5030,14 @@ public sealed partial class TopBarWindow : Window
         var taskbarOverlaps = _state.ShowAtBottom && liveTaskbar is { Edge: DockEdge.Bottom, AutoHidden: true }
             && TaskbarEdgeGuard.IsVisibleTaskbarOverlapping(monitor, bounds);
         var foreground = ForegroundWindowRect(out var foregroundBounds, out var foregroundWindow);
+        if (foregroundWindow != 0 && foregroundWindow != _lastBackdropForeground)
+        {
+            _lastBackdropForeground = foregroundWindow;
+            if (CanSampleBackdrop)
+            {
+                ResetBackdropSamplingInterval();
+            }
+        }
         var hasBacking = TransientForegroundResolver.TryResolveBackingWindow(foregroundWindow, _handle, out var backing);
         // The keyboard layout follows the focused window, and the IME's own
         // Chinese/English toggle changes no window at all, so the module re-reads on

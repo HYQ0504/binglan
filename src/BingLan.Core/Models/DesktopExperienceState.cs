@@ -19,7 +19,13 @@ public enum DesktopComponentKind
     Performance,
     Todo,
     AudioVisualizer,
-    QuickLaunch
+    QuickLaunch,
+
+    /// <summary>The battery levels of the Bluetooth/HID peripherals Windows reports.</summary>
+    PeripheralBattery,
+
+    /// <summary>Countdown, pomodoro cycle and repeating reminders, one standalone card.</summary>
+    FocusAssistant
 }
 
 public enum DesktopInformationDensity
@@ -43,6 +49,7 @@ public sealed class DesktopComponentState
     private double _spectrumBarWidth = DesktopExperienceRules.DefaultSpectrumBarWidth;
     private AudioSpectrumStyle _spectrumStyle = AudioSpectrumStyle.Bars;
     private double _spectrumBaselineThickness = DesktopExperienceRules.DefaultSpectrumBaselineThickness;
+    private double _spectrumOpacity = DesktopExperienceRules.DefaultSpectrumOpacity;
 
     public DesktopComponentKind Kind { get; set; }
     public bool IsVisible { get; set; } = true;
@@ -63,7 +70,7 @@ public sealed class DesktopComponentState
     /// <summary>For the weather card: the thin line above the city.</summary>
     public bool ShowWeatherTopLine { get; set; } = true;
 
-    /// <summary>
+/// <summary>
     /// For the weather card: the fill fades out towards the bottom edge so the card
     /// dissolves into the desktop instead of ending on a hard line.
     /// </summary>
@@ -77,6 +84,9 @@ public sealed class DesktopComponentState
         get => _forecastDays;
         set => _forecastDays = DesktopExperienceRules.CoerceForecastDays(value);
     }
+
+    /// <summary>For the peripheral battery card: its title row with the refresh button.</summary>
+    public bool ShowPeripheralBatteryHeader { get; set; } = true;
 
     /// <summary>Keeps the card in the horizontal middle of its screen.</summary>
     public bool KeepHorizontallyCentered { get; set; }
@@ -123,6 +133,13 @@ public sealed class DesktopComponentState
         set => _spectrumBaselineThickness = DesktopExperienceRules.CoerceSpectrumBaselineThickness(value);
     }
 
+    /// <summary>How strongly the bars show, from 0.15 to 1; silent gaps stay fully transparent.</summary>
+    public double SpectrumOpacity
+    {
+        get => _spectrumOpacity;
+        set => _spectrumOpacity = DesktopExperienceRules.CoerceSpectrumOpacity(value);
+    }
+
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
@@ -151,9 +168,36 @@ public static class DesktopExperienceRules
     public const double DefaultSpectrumBaselineThickness = 1.25d;
     public const double MinimumSpectrumBaselineThickness = 1d;
     public const double MaximumSpectrumBaselineThickness = 6d;
+    public const double DefaultSpectrumOpacity = 1d;
+    public const double MinimumSpectrumOpacity = 0.15d;
+    public const double MaximumSpectrumOpacity = 1d;
     public const double PresetColumnGap = 12d;
     public const double DefaultWeatherCardHeight = 137d;
     public const double DefaultPerformanceCardHeight = 86d;
+    public const double DefaultPeripheralBatteryCardHeight = 128d;
+    public const double DefaultFocusAssistantCardHeight = 196d;
+
+    /// <summary>Ring diameter of the focus card's dial.</summary>
+    public const double FocusAssistantRingSize = 96d;
+
+    /// <summary>Diameter of one battery ring in the peripheral battery card at scale 1.0.</summary>
+    public const double PeripheralBatteryRingSize = 44d;
+
+    /// <summary>Total width of one peripheral battery cell (44 DIP ring slot + 3 DIP side margins) at scale 1.0.</summary>
+    public const double PeripheralBatteryItemWidth = 50d;
+
+    /// <summary>Width of one paging arrow button on each side while devices span multiple pages.</summary>
+    public const double PeripheralBatteryArrowWidth = 16d;
+
+    /// <summary>Outer vertical margin reserved around the peripheral battery card (2 DIP top + 2 DIP bottom).</summary>
+    public const double PeripheralBatteryOuterVerticalMargin = 4d;
+
+    /// <summary>Outer horizontal margin reserved around the peripheral battery card (2 DIP left + 2 DIP right).</summary>
+    public const double PeripheralBatteryOuterHorizontalMargin = 4d;
+
+    public const double PeripheralBatteryMinFitScale = 0.85d;
+    public const double PeripheralBatteryMaxFitScale = 3.4d;
+    public const double PeripheralBatteryMinWidth = 72d;
 
     /// <summary>独立天气卡默认显示未来几天（今天之后的列数）。</summary>
     public const int DefaultForecastDays = 5;
@@ -171,7 +215,9 @@ public static class DesktopExperienceRules
         DesktopComponentKind.Performance,
         DesktopComponentKind.Todo,
         DesktopComponentKind.AudioVisualizer,
-        DesktopComponentKind.QuickLaunch
+        DesktopComponentKind.QuickLaunch,
+        DesktopComponentKind.PeripheralBattery,
+        DesktopComponentKind.FocusAssistant
     ];
 
     public static DesktopExperienceState CreateDefault() => new()
@@ -188,7 +234,9 @@ public static class DesktopExperienceRules
         {
             Kind = kind,
             IsVisible = kind is not DesktopComponentKind.AudioVisualizer and
-                not DesktopComponentKind.QuickLaunch,
+                not DesktopComponentKind.QuickLaunch and
+                not DesktopComponentKind.PeripheralBattery and
+                not DesktopComponentKind.FocusAssistant,
             Placement = kind switch
             {
                 DesktopComponentKind.TimeDate => Placement(92, 92, 328, 166),
@@ -198,6 +246,10 @@ public static class DesktopExperienceRules
                 DesktopComponentKind.Todo => Placement(92, 517, 328, 300),
                 DesktopComponentKind.AudioVisualizer => Placement(536, 720, 520, 96),
                 DesktopComponentKind.QuickLaunch => Placement(92, 829, 328, 72),
+                DesktopComponentKind.PeripheralBattery =>
+                    Placement(536, 517, 328, DefaultPeripheralBatteryCardHeight),
+                DesktopComponentKind.FocusAssistant =>
+                    Placement(536, 270, 328, DefaultFocusAssistantCardHeight),
                 _ => new WindowPlacement()
             }
         };
@@ -277,9 +329,125 @@ public static class DesktopExperienceRules
         ? Math.Clamp(value, MinimumSpectrumBaselineThickness, MaximumSpectrumBaselineThickness)
         : DefaultSpectrumBaselineThickness;
 
+    public static double CoerceSpectrumOpacity(double value) => double.IsFinite(value)
+        ? Math.Clamp(value, MinimumSpectrumOpacity, MaximumSpectrumOpacity)
+        : DefaultSpectrumOpacity;
+
     public static AudioSpectrumStyle CoerceSpectrumStyle(AudioSpectrumStyle value) =>
         Enum.IsDefined(value) ? value : AudioSpectrumStyle.Bars;
 
+    /// <summary>
+    /// Evaluates whether the current foreground window constitutes an opaque true full-screen
+    /// surface (global spectrum suspend) and/or an opaque full-monitor occluder (per-monitor
+    /// spectrum suspend). Transparent, click-through, tool, and translucent layered windows that
+    /// directly cover a monitor are excluded from both flags so desktop-layer spectrum bars
+    /// visible behind overlays are not blanked, while transient dialogs/popups over an underlying
+    /// game-like full-screen surface remain suspended.
+    /// </summary>
+    public static (bool OpaqueTrueFullScreen, bool OpaqueMonitorOccluded) ResolveForegroundOpaqueFullScreenState(
+        bool directFullScreen,
+        bool directTrueFullScreen,
+        bool gameLikeFullScreen,
+        bool foregroundIsOpaque)
+    {
+        var foregroundIsDirectOpaque = directFullScreen && foregroundIsOpaque;
+        var opaqueGameLikeFullScreen = gameLikeFullScreen && (!directFullScreen || foregroundIsDirectOpaque);
+        var opaqueTrueFullScreen = (directTrueFullScreen && foregroundIsDirectOpaque) || opaqueGameLikeFullScreen;
+        var opaqueMonitorOccluded = foregroundIsDirectOpaque || opaqueGameLikeFullScreen;
+        return (opaqueTrueFullScreen, opaqueMonitorOccluded);
+    }
+
+    /// <summary>
+    /// Decides whether an audio spectrum card hosted on <paramref name="spectrumMonitorHandle"/>
+    /// should suspend audio capture and rendering.
+    /// Manual game mode and any foreground opaque true full-screen surface suspend all spectrum
+    /// windows globally to protect full-screen frame pacing; otherwise only a spectrum whose own
+    /// monitor is covered by an opaque full-monitor window (including an opaque maximized app when
+    /// the taskbar is hidden) or an unobstructed visible full-screen surface suspends. A maximized
+    /// app on a different monitor, or a transparent/tool/translucent full-screen overlay, never
+    /// blanks a spectrum on this monitor.
+    /// </summary>
+    public static bool ShouldSuspendAudioSpectrum(
+        bool gameModeActive,
+        bool opaqueTrueFullScreenInFront,
+        nint spectrumMonitorHandle,
+        nint opaqueOccludedMonitorHandle,
+        bool monitorHasVisibleFullScreen = false) =>
+        gameModeActive
+        || opaqueTrueFullScreenInFront
+        || (spectrumMonitorHandle != 0
+            && (opaqueOccludedMonitorHandle == spectrumMonitorHandle || monitorHasVisibleFullScreen));
+
+    /// <summary>
+    /// Determines whether a window covering a monitor is guaranteed to be an opaque occluder of
+    /// desktop-layer cards beneath it. Hidden, cloaked, tool/click-through overlay windows, and
+    /// translucent or per-pixel-alpha layered windows are not treated as opaque occluders.
+    /// </summary>
+    public static bool IsOpaqueOccludingWindowStyle(
+        bool isVisible,
+        bool isCloaked,
+        bool isToolOrTransparent,
+        bool isLayered,
+        bool hasLayeredAttributes,
+        bool usesColorKey,
+        bool usesAlpha,
+        byte layeredAlpha)
+    {
+        if (!isVisible || isCloaked || isToolOrTransparent)
+        {
+            return false;
+        }
+
+        if (!isLayered)
+        {
+            return true;
+        }
+
+        return hasLayeredAttributes && !usesColorKey && usesAlpha && layeredAlpha == byte.MaxValue;
+    }
+
+    /// <summary>
+    /// Computes a uniform frame-adaptive scale factor from both available width and height
+    /// against reference card dimensions, taking the tighter axis (<see cref="Math.Min(double, double)"/>)
+    /// clamped to [<paramref name="minScale"/>, <paramref name="maxScale"/>] so taller-and-wider
+    /// frames grow proportionally while narrow or short frames scale down symmetrically. Returns
+    /// <c>1.0</c> clamped to [<paramref name="minScale"/>, <paramref name="maxScale"/>] when
+    /// dimension inputs are non-finite or non-positive, or <c>1.0</c> when the scale bounds
+    /// themselves are invalid.
+    /// </summary>
+    public static double CalculateFitScale(
+        double availableWidth,
+        double referenceWidth,
+        double availableHeight,
+        double referenceHeight,
+        double minScale = 0.85d,
+        double maxScale = 3d)
+    {
+        if (!double.IsFinite(minScale) || !double.IsFinite(maxScale)
+            || minScale <= 0d || maxScale <= 0d || minScale > maxScale)
+        {
+            return 1d;
+        }
+
+        var fallback = Math.Clamp(1d, minScale, maxScale);
+        if (!double.IsFinite(availableWidth) || !double.IsFinite(referenceWidth)
+            || !double.IsFinite(availableHeight) || !double.IsFinite(referenceHeight)
+            || availableWidth <= 0d || referenceWidth <= 0d
+            || availableHeight <= 0d || referenceHeight <= 0d)
+        {
+            return fallback;
+        }
+
+        var widthRatio = availableWidth / referenceWidth;
+        var heightRatio = availableHeight / referenceHeight;
+        var ratio = Math.Min(widthRatio, heightRatio);
+        return double.IsFinite(ratio)
+            ? Math.Clamp(ratio, minScale, maxScale)
+            : fallback;
+    }
+
+    private const double WeatherOuterHorizontalMargin = 20d;
+    private const double WeatherBaseContentWidth = 236d;
     private const double WeatherSymmetricOuterVerticalMargin = 16d;
     private const double WeatherRuleHeight = 8d;
     private const double WeatherRefreshButtonHeight = 22d;
@@ -287,8 +455,36 @@ public static class DesktopExperienceRules
     private const double WeatherForecastTopMargin = 10d;
     private const double WeatherForecastIconHeight = 18d;
     private const double WeatherForecastGap = 4d;
+    private const double WeatherForecastInnerGap = 3d;
     private const double PerformanceOuterVerticalMargin = 10d;
     private const double TypographicLineHeightFactor = 1.28d;
+
+    public static double GetWeatherHorizontalPadding(DesktopInformationDensity density) => density switch
+    {
+        DesktopInformationDensity.Comfortable => 28d,
+        DesktopInformationDensity.Compact => 18d,
+        _ => 24d
+    };
+
+    /// <summary>
+    /// Fixed horizontal margin and card padding (DIP) that do not scale with typography fit.
+    /// </summary>
+    public static double GetWeatherHorizontalChromeWidth(DesktopInformationDensity density) =>
+        WeatherOuterHorizontalMargin + GetWeatherHorizontalPadding(density);
+
+    /// <summary>
+    /// Computes the reference DIP width needed by an isolated weather card at its configured font
+    /// scale and density so frame-adaptive scaling stays bounded horizontally on narrow frames.
+    /// </summary>
+    public static double CalculateWeatherMinWidth(
+        double fontScale,
+        DesktopInformationDensity density = DesktopInformationDensity.Standard)
+    {
+        var scale = CoerceFontScale(fontScale);
+        return Math.Ceiling(
+            GetWeatherHorizontalChromeWidth(density)
+            + (WeatherBaseContentWidth * scale));
+    }
 
     public static double GetWeatherVerticalPadding(DesktopInformationDensity density) => density switch
     {
@@ -328,11 +524,15 @@ public static class DesktopExperienceRules
         var detailsRow = includeForecast
             ? 0d
             : WeatherDetailsTopMargin + 12d * scale * TypographicLineHeightFactor;
+        // 自研预报行是「日期 / 图标 / 温度」三行紧凑排布：两段 3px 内距 + 18px 图标
+        // + 12px 日期行 + 11.5px 温度行，按三行实际高度算，卡片底部才不会把预报压到边。
         var forecastRow = includeForecast
             ? WeatherForecastTopMargin
+                + 12d * scale * TypographicLineHeightFactor
+                + WeatherForecastInnerGap
                 + WeatherForecastIconHeight * scale
-                + 2d * 12d * scale * TypographicLineHeightFactor
-                + WeatherForecastGap
+                + WeatherForecastInnerGap
+                + 11.5d * scale * TypographicLineHeightFactor
             : 0d;
         var contentHeight = WeatherSymmetricOuterVerticalMargin
             + GetWeatherVerticalPadding(density)
@@ -342,6 +542,108 @@ public static class DesktopExperienceRules
             + detailsRow
             + forecastRow;
         return Math.Ceiling(contentHeight);
+    }
+
+    public static double GetPeripheralBatteryVerticalPadding(DesktopInformationDensity density) => density switch
+    {
+        DesktopInformationDensity.Compact => 4d,
+        _ => 6d
+    };
+
+    public static double GetPeripheralBatteryHorizontalPadding(DesktopInformationDensity density) => 4d;
+
+    /// <summary>
+    /// Lowest DIP height the peripheral battery card stays readable at: the ring row plus its
+    /// label, with the title row included only while enabled.
+    /// </summary>
+    public static double CalculatePeripheralBatteryMinHeight(
+        double fontScale,
+        DesktopInformationDensity density = DesktopInformationDensity.Standard,
+        bool showHeader = true)
+    {
+        var scale = CoerceFontScale(fontScale);
+        var padding = GetPeripheralBatteryVerticalPadding(density);
+        var header = showHeader ? 21d * scale : 0d;
+        var ring = PeripheralBatteryRingSize * Math.Clamp(scale, 0.85d, 1.6d);
+        return Math.Ceiling(
+            PeripheralBatteryOuterVerticalMargin
+            + (padding * 2d)
+            + header
+            + 2d
+            + ring
+            + (15d * scale));
+    }
+
+    /// <summary>
+    /// Computes the adaptive scale factor for the standalone peripheral battery card from BOTH
+    /// available width and height via <see cref="CalculateFitScale"/> (bounded to
+    /// [<see cref="PeripheralBatteryMinFitScale"/>, <see cref="PeripheralBatteryMaxFitScale"/>]),
+    /// reserving paging arrow width when multiple devices require more than one page.
+    /// </summary>
+    public static double CalculatePeripheralBatteryFitScale(
+        double hostWidth,
+        double hostHeight,
+        double headerHeight,
+        DesktopInformationDensity density,
+        int deviceCount)
+    {
+        if (!double.IsFinite(hostWidth) || !double.IsFinite(hostHeight)
+            || hostWidth <= 1d || hostHeight <= 1d)
+        {
+            return 1d;
+        }
+
+        var horizontalPadding = GetPeripheralBatteryHorizontalPadding(density) * 2d;
+        var verticalPadding = GetPeripheralBatteryVerticalPadding(density) * 2d;
+        var safeHeader = double.IsFinite(headerHeight) && headerHeight > 0d ? headerHeight : 0d;
+        var availableWidth = hostWidth - PeripheralBatteryOuterHorizontalMargin - horizontalPadding;
+        var availableHeight = hostHeight - PeripheralBatteryOuterVerticalMargin - verticalPadding - safeHeader - 2d;
+        if (availableWidth <= 0d || availableHeight <= 0d)
+        {
+            return PeripheralBatteryMinFitScale;
+        }
+
+        const double unitHeight = PeripheralBatteryRingSize + 15d;
+        var scale = CalculateFitScale(
+            availableWidth,
+            PeripheralBatteryItemWidth,
+            availableHeight,
+            unitHeight,
+            PeripheralBatteryMinFitScale,
+            PeripheralBatteryMaxFitScale);
+
+        if (deviceCount > 1 && availableWidth < (deviceCount * PeripheralBatteryItemWidth * scale))
+        {
+            var pagedWidth = Math.Max(1d, availableWidth - (PeripheralBatteryArrowWidth * 2d));
+            scale = CalculateFitScale(
+                pagedWidth,
+                PeripheralBatteryItemWidth,
+                availableHeight,
+                unitHeight,
+                PeripheralBatteryMinFitScale,
+                PeripheralBatteryMaxFitScale);
+        }
+
+        return scale;
+    }
+
+    /// <summary>
+    /// Lowest height the focus card stays readable at: the dial, the task line and the action
+    /// button row.
+    /// </summary>
+    public static double CalculateFocusAssistantMinHeight(
+        double fontScale,
+        DesktopInformationDensity density = DesktopInformationDensity.Standard)
+    {
+        var scale = CoerceFontScale(fontScale);
+        var padding = density switch
+        {
+            DesktopInformationDensity.Comfortable => 11d,
+            DesktopInformationDensity.Compact => 6d,
+            _ => 9d
+        };
+        var ring = FocusAssistantRingSize * Math.Clamp(scale, 0.85d, 1.3d);
+        return Math.Ceiling((padding * 2d) + 18d + ring + (16d * scale) + 34d);
     }
 
     public static double CalculateCombinedInformationMinHeight(
@@ -423,6 +725,8 @@ public static class DesktopExperienceRules
         DesktopComponentKind.Todo => "待办",
         DesktopComponentKind.AudioVisualizer => "音频频谱",
         DesktopComponentKind.QuickLaunch => "快捷入口",
+        DesktopComponentKind.PeripheralBattery => "外设电量",
+        DesktopComponentKind.FocusAssistant => "计时",
         _ => kind.ToString()
     };
 

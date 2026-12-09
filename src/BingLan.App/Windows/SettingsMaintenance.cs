@@ -91,6 +91,10 @@ public sealed class SettingsMaintenance
 {
     public Action<bool>? SetTaskbarFullHide { get; init; }
     public Func<(bool CanChange, string Status)>? TaskbarFullHideStatus { get; init; }
+    public Func<bool>? IsTaskbarFullHideActiveOrRestoring { get; init; }
+    public Func<bool>? IsTaskbarTransparentTripped { get; init; }
+    public Action? RetryTaskbarTransparent { get; init; }
+    public Func<Task<string?>>? RetryTaskbarTransparentAsync { get; init; }
     public Func<bool>? ForceRefreshPeripheralBattery { get; init; }
     public bool CanChangeStartup { get; init; }
     public Func<bool> IsStartupEnabled { get; init; } = () => false;
@@ -114,6 +118,11 @@ public sealed class SettingsMaintenance
     /// <summary>The icons in the quick-launch row, and saving a changed list.</summary>
     public Func<IReadOnlyList<BingLan.Core.Models.QuickPlaceState>> QuickPlaces { get; init; } = () => [];
     public Action<List<BingLan.Core.Models.QuickPlaceState>> SetQuickPlaces { get; init; } = _ => { };
+
+    /// <summary>The countdown / pomodoro / reminder settings shared with the focus card, plus a save hook.</summary>
+    public Func<BingLan.Core.Models.FocusAssistantState> FocusAssistant { get; init; } =
+        () => new BingLan.Core.Models.FocusAssistantState();
+    public Action SaveFocusAssistant { get; init; } = () => { };
 
     /// <summary>Applies a look read from a Rainmeter skin to every card; returns a status line.</summary>
     public Func<RainmeterLook, string, string> ImportRainmeterLook { get; init; } = (_, _) => string.Empty;
@@ -160,6 +169,10 @@ public sealed class SettingsMaintenance
     public Action<BingLan.Core.Models.IconSizeLevel> SetLauncherIconSize { get; init; } = _ => { };
     public Func<bool> IsLauncherAutoFrequentApps { get; init; } = () => true;
     public Action<bool> SetLauncherAutoFrequentApps { get; init; } = _ => { };
+    public Func<bool> IsLauncherHideSystemTools { get; init; } = () => false;
+    public Action<bool> SetLauncherHideSystemTools { get; init; } = _ => { };
+    public Func<int> GetLauncherHiddenAppCount { get; init; } = () => 0;
+    public Func<int> ClearLauncherHiddenApps { get; init; } = () => 0;
     public Func<BingLan.Core.Models.LauncherFavoriteMode> GetLauncherFavoriteMode { get; init; } =
         () => BingLan.Core.Models.LauncherFavoriteMode.FollowDock;
     public Action<BingLan.Core.Models.LauncherFavoriteMode> SetLauncherFavoriteMode { get; init; } = _ => { };
@@ -169,6 +182,9 @@ public sealed class SettingsMaintenance
     /// <summary>Creates a card of the given kind and returns its window, or null.</summary>
     public Func<NewWidgetKind, WidgetWindowBase?> AddWidget { get; init; } = _ => null;
     public Action ExitApp { get; init; } = () => { };
+
+    /// <summary>Opens the first-run onboarding guide again on user request.</summary>
+    public Action? ReplayOnboarding { get; init; }
 
     /// <summary>Whether this copy was installed by setup and can be uninstalled.</summary>
     public bool CanUninstall { get; init; }

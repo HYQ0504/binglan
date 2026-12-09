@@ -185,6 +185,8 @@ public sealed partial class WidgetCoordinator
         InformationWidgetWindow { ComponentKind: { } kind } =>
             _state.DesktopExperience.GetComponent(kind).Placement,
         QuickPlacesWindow => _state.DesktopExperience.GetComponent(DesktopComponentKind.QuickLaunch).Placement,
+        PeripheralBatteryWidgetWindow => _state.DesktopExperience.GetComponent(DesktopComponentKind.PeripheralBattery).Placement,
+        FocusWidgetWindow => _state.DesktopExperience.GetComponent(DesktopComponentKind.FocusAssistant).Placement,
         _ => null
     };
 
@@ -271,6 +273,9 @@ public sealed partial class WidgetCoordinator
             CreateNoteWindow = CreateSecondaryNoteWindow,
             CreateFileBoxWindow = CreateSecondaryFileBoxWindow,
             CreateQuickPlacesWindow = CreateSecondaryQuickPlacesWindow,
+            CreatePeripheralBatteryWindow = CreateSecondaryPeripheralBatteryWindow,
+            OnPeripheralBatteryChanged = OnSecondaryPeripheralBatteryChanged,
+            CreateFocusWidgetWindow = CreateFocusWidgetWindow,
             ApplyTodoComponent = ApplyTodoComponent,
             CopyTodoLookFromComponent = CopyTodoLookFromComponent,
             SyncComponentFromTodo = SyncComponentFromTodo,
@@ -318,7 +323,7 @@ public sealed partial class WidgetCoordinator
         {
             ShowInTaskbar = false
         };
-        window.SetAudioSpectrumSuspended(_fullScreenWatcher.IsFullScreenInFront || _gameModeActive);
+        ApplyInitialAudioSpectrumSuspension(window);
         Wire(window);
         _windows.Add(window);
         return window;
@@ -471,6 +476,7 @@ public sealed partial class WidgetCoordinator
         else if (CanPresentRootWidgets && _cardRuntimeStarted)
         {
             ApplyRootInformationCards(_state.DesktopExperience);
+            ApplyPeripheralBatteryCard();
         }
         ApplyDisplayRecovery();
         UpdateSamplingMode();

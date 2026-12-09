@@ -118,8 +118,7 @@ public partial class IceBlueDockWindow : Window
     private const int HshellRudeAppActivated = 0x8004;
     private const int HshellFlash = 0x8006;
     private bool _dragging;
-    private Point? _dragStart;
-    private DockItem? _dragItem;
+    private readonly DockPressDragTracker<DockItem> _pressDrag = new();
     private readonly DockDragHoverState _dragHover = new();
     private readonly DispatcherTimer _dragHoverTimer;
     private DockButtonParts? _hoveredDragParts;
@@ -199,8 +198,11 @@ public partial class IceBlueDockWindow : Window
     private readonly DesktopStyleState _style;
     private readonly DispatcherTimer _backdropTimer;
     private int _backdropSampleInFlight;
+    private int _backdropUnchangedStreak;
+    private bool _sessionLocked;
     private ColorContrastRules.SrgbColor? _sampledBackdrop;
     private bool? _lastAdaptiveDarkInk;
+    private DockAdaptiveColors? _appliedAdaptiveColors;
 
     internal IceBlueDockWindow(DockState state, DesktopStyleState? style = null, DockRuntime? runtime = null)
     {
@@ -241,12 +243,17 @@ public partial class IceBlueDockWindow : Window
         _morph.CollapseCompleted += OnCollapseMorphCompleted;
         _watcher = new WindowEventWatcher(Dispatcher);
         _watcher.SnapshotInvalidated += RefreshWindows;
+        _watcher.ActivityObserved += _runtime.NotifyActivity;
         _runtime.BackgroundPinsChanged += RefreshWindows;
         // Start, a tray panel or the taskbar taking the foreground is answered at once
         // instead of on the next poll, so the dock steps aside while the taskbar slides in.
         _watcher.ForegroundChanged += () =>
         {
-            if (!_closing) UpdateForForeground();
+            if (!_closing)
+            {
+                ResetBackdropSamplingInterval();
+                UpdateForForeground();
+            }
         };
         _watcher.WindowMinimized += handle =>
         {
@@ -1580,7 +1587,7 @@ public partial class IceBlueDockWindow : Window
             {
                 LaunchNewInstance(current, currentName);
             }
-            else
+            else if (!TryOpenFolderStack(current, button))
             {
                 InvokeFromButton(current, button);
             }
@@ -1626,9 +1633,11 @@ public partial class IceBlueDockWindow : Window
             _windowPreview.Close();
             if (button.Item is not DockItem current) return;
             // Pinned apps are dragged to reorder; running apps are dragged in to pin them.
-            _dragStart = eventArgs.GetPosition(this);
-            _dragItem = current;
+            var start = eventArgs.GetPosition(this);
+            _pressDrag.Press(button, current, start.X, start.Y);
         };
+        button.PreviewMouseLeftButtonUp += (_, _) => _pressDrag.Reset();
+        button.LostMouseCapture += (_, _) => _pressDrag.Reset();
         button.PreviewMouseMove += OnItemMouseMove;
 
         var parts = new DockButtonParts(button, icon, iconHost, dot, iconScale);
@@ -1878,6 +1887,7 @@ public partial class IceBlueDockWindow : Window
         {
             _sampledBackdrop = null;
             _lastAdaptiveDarkInk = null;
+            _appliedAdaptiveColors = null;
             _backdropTimer.Stop();
             Resources.Remove("DockRunningDotBrush");
             Resources.Remove("DockSurfaceBorderBrush");
@@ -1908,15 +1918,39 @@ public partial class IceBlueDockWindow : Window
             needsSampling ? _sampledBackdrop : null,
             needsSampling ? _lastAdaptiveDarkInk : null);
         _lastAdaptiveDarkInk = needsSampling ? adaptive.UseDarkInk : null;
+        if (Equals(_appliedAdaptiveColors, adaptive))
+        {
+            return;
+        }
 
+        _appliedAdaptiveColors = adaptive;
         Resources["DockRunningDotBrush"] = CreateFrozenBrush(adaptive.RunningDot);
         Resources["DockSurfaceBorderBrush"] = CreateFrozenBrush(adaptive.Border);
         Resources["DockDividerBrush"] = CreateFrozenBrush(adaptive.Divider);
     }
 
+    internal void SetSessionLocked(bool locked)
+    {
+        if (_closing || _sessionLocked == locked)
+        {
+            return;
+        }
+        _sessionLocked = locked;
+        _watcher.SetPaused(locked);
+        if (locked)
+        {
+            _backdropTimer.Stop();
+            _foregroundTimer.Stop();
+            return;
+        }
+        _foregroundTimer.Start();
+        UpdateBackdropSampling(immediate: true);
+        UpdateForForeground();
+    }
+
     private void UpdateBackdropSampling(bool immediate)
     {
-        if (_closing || !IsVisible || _hiddenBySmartHide || _trueFullScreenForeground
+        if (_closing || _sessionLocked || !IsVisible || _hiddenBySmartHide || _trueFullScreenForeground
             || AccessibilityThemeManager.IsHighContrastEnabled || SystemParameters.HighContrast)
         {
             _backdropTimer.Stop();
@@ -1930,6 +1964,11 @@ public partial class IceBlueDockWindow : Window
             return;
         }
 
+        if (immediate)
+        {
+            _backdropUnchangedStreak = 0;
+            _backdropTimer.Interval = TimeSpan.FromMilliseconds(BarAdaptiveInkRules.BackdropSampleInitialIntervalMs);
+        }
         if (!_backdropTimer.IsEnabled)
         {
             _backdropTimer.Start();
@@ -1940,9 +1979,19 @@ public partial class IceBlueDockWindow : Window
         }
     }
 
+    private void ResetBackdropSamplingInterval()
+    {
+        _backdropUnchangedStreak = 0;
+        var initial = TimeSpan.FromMilliseconds(BarAdaptiveInkRules.BackdropSampleInitialIntervalMs);
+        if (_backdropTimer.Interval > initial)
+        {
+            _backdropTimer.Interval = initial;
+        }
+    }
+
     private void ScheduleBackdropSample()
     {
-        if (_closing || !IsVisible || _hiddenBySmartHide || _trueFullScreenForeground
+        if (_closing || _sessionLocked || !IsVisible || _hiddenBySmartHide || _trueFullScreenForeground
             || AccessibilityThemeManager.IsHighContrastEnabled || SystemParameters.HighContrast)
         {
             return;
@@ -1982,14 +2031,21 @@ public partial class IceBlueDockWindow : Window
                 if (_closing || sampled is null) return;
                 Dispatcher.BeginInvoke(() =>
                 {
-                    if (_closing || !IsVisible || _hiddenBySmartHide) return;
+                    if (_closing || _sessionLocked || !IsVisible || _hiddenBySmartHide) return;
                     if (AccessibilityThemeManager.IsHighContrastEnabled || SystemParameters.HighContrast) return;
+                    var previousBackdrop = _sampledBackdrop;
+                    var previousDark = _lastAdaptiveDarkInk;
                     _sampledBackdrop = sampled;
                     var currentGlass = DesktopStyleRules.Dock(_style, _state);
                     var stillNeedsSampling = BarAdaptiveInkRules.NeedsBackdropSampling(
                         currentGlass.Surface,
                         hasDarkAcrylicScrim: false);
                     ApplyDockAdaptiveResources(currentGlass, stillNeedsSampling);
+                    var changed = previousDark != _lastAdaptiveDarkInk
+                        || BarAdaptiveInkRules.HasMeaningfulBackdropChange(previousBackdrop, sampled);
+                    _backdropUnchangedStreak = changed ? 0 : Math.Min(_backdropUnchangedStreak + 1, 10);
+                    _backdropTimer.Interval = TimeSpan.FromMilliseconds(
+                        BarAdaptiveInkRules.ResolveBackdropSampleIntervalMs(_backdropUnchangedStreak));
                 });
             }
             finally
@@ -3334,6 +3390,11 @@ public partial class IceBlueDockWindow : Window
         }
 
         var isPathPin = item.Pinned is { } pathPin && DockPinRules.IsPathPin(pathPin);
+        if (item.Pinned is { } stackPin && DockFolderStackRules.MayOpenAsStack(stackPin))
+        {
+            // A plain click on a folder lists its contents, so the menu keeps a direct way to open it.
+            menu.AddItem("打开", async () => ReportWithAnchor(await WindowCommandService.LaunchAsync(stackPin), anchor));
+        }
         var executablePath = item.LaunchTarget?.ExecutablePath
             ?? item.Pinned?.TargetPath
             ?? item.Group?.Windows
@@ -3491,21 +3552,22 @@ public partial class IceBlueDockWindow : Window
 
     private void OnItemMouseMove(object sender, MouseEventArgs e)
     {
-        if (_dragStart is not { } start
-            || _dragItem is not { } dragged
-            || e.LeftButton != MouseButtonState.Pressed)
+        if (!_pressDrag.HasPress)
+        {
+            return;
+        }
+        var position = e.GetPosition(this);
+        if (_pressDrag.TryStart(
+                sender,
+                position.X,
+                position.Y,
+                e.LeftButton == MouseButtonState.Pressed,
+                SystemParameters.MinimumHorizontalDragDistance,
+                SystemParameters.MinimumVerticalDragDistance) is not { } dragged)
         {
             return;
         }
 
-        var offset = e.GetPosition(this) - start;
-        if (Math.Abs(offset.X) < SystemParameters.MinimumHorizontalDragDistance
-            && Math.Abs(offset.Y) < SystemParameters.MinimumVerticalDragDistance)
-        {
-            return;
-        }
-
-        _dragStart = null;
         _dragging = true;
         try
         {
@@ -3521,7 +3583,6 @@ public partial class IceBlueDockWindow : Window
         finally
         {
             _dragging = false;
-            _dragItem = null;
         }
     }
 
@@ -4295,7 +4356,7 @@ public partial class IceBlueDockWindow : Window
                     revealDepth,
                     edge),
             PointerOverDock: pointerOverDock,
-            InteractionActive: _menuOpen || _hintOpen || _dragging || _externalDragActive
+            InteractionActive: _menuOpen || _folderStackLoading > 0 || _hintOpen || _dragging || _externalDragActive
                 || _windowPreview.IsActive || ShellSurfaceService.IsShellMenuInteractionActive
                 || now < _attentionRevealUntil || now < _handleRevealUntil,
             OverlapIsMaximizedWindow: effectiveOverlapMaximized);
@@ -4426,6 +4487,7 @@ public partial class IceBlueDockWindow : Window
             return;
         }
 
+        var expanding = _hiddenBySmartHide || !IsVisible || _morph.IsCollapsing;
         _hiddenBySmartHide = false;
         if (_morph.IsCollapsing)
         {
@@ -4447,6 +4509,10 @@ public partial class IceBlueDockWindow : Window
                 _morph.BeginReappear(BottomEdgeCentre(placement), Motion);
             }
             Show();
+        }
+        if (expanding)
+        {
+            UpdateBackdropSampling(immediate: true);
         }
         if (_refreshPending)
         {

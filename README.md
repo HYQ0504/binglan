@@ -6,7 +6,7 @@
 
 **在一个轻量应用里管理 Windows 11 桌面信息、待办、文件收纳、Dock 与任务栏。**
 
-[官方网站与演示](https://binglan.win) · [下载 v0.9.14](https://github.com/keros68/binglan/releases/tag/v0.9.14) · [使用说明](docs/USER-GUIDE.md) · [开发说明](docs/DEVELOPMENT.md) · [English](README_en.md)
+[官方网站与演示](https://binglan.win) · [下载 v1.0.0](https://github.com/keros68/binglan/releases/tag/v1.0.0) · [使用说明](docs/USER-GUIDE.md) · [开发说明](docs/DEVELOPMENT.md) · [English](README_en.md)
 
 </div>
 
@@ -44,7 +44,7 @@
 ## 下载与快速开始
 
 - **推荐**：打开官网 **[binglan.win](https://binglan.win)** 获取加速直连下载（含安装版、免安装版与夸克网盘）。
-- **GitHub Releases**：[v0.9.14 发布页](https://github.com/keros68/binglan/releases/tag/v0.9.14) · [安装版](https://github.com/keros68/binglan/releases/download/v0.9.14/BingLan-Setup-0.9.14.exe) · [免安装版](https://github.com/keros68/binglan/releases/download/v0.9.14/BingLan-0.9.14-portable.zip) · `SHA256SUMS.txt`
+- **GitHub Releases**：[v1.0.0 发布页](https://github.com/keros68/binglan/releases/tag/v1.0.0) · [安装版](https://github.com/keros68/binglan/releases/download/v1.0.0/BingLan-Setup-1.0.0.exe) · [免安装版](https://github.com/keros68/binglan/releases/download/v1.0.0/BingLan-1.0.0-portable.zip) · `SHA256SUMS.txt`
 
 1. 打开[官网](https://binglan.win)或 [GitHub Releases](https://github.com/keros68/binglan/releases/latest)，下载 `BingLan-Setup-*.exe`（安装版）或 `BingLan-*-portable.zip`（免安装版）。
 2. 安装版运行安装包，按当前用户安装，不需要管理员权限；免安装版解压到任意文件夹后运行其中的 `BingLan.exe`。两者均自带 .NET 运行时，尚未加入代码签名，首次运行需按 Windows 提示手动放行。
@@ -56,9 +56,9 @@
 
 ## 隐私与边界
 
-- **本地存储**：无遥测，待办、便签、文件路径、应用列表与窗口标题仅留在 `%LOCALAPPDATA%\BingLanWidgets`。
+- **本地存储**：无遥测，待办、便签、计时记录、文件路径、应用列表与窗口标题仅留在 `%LOCALAPPDATA%\BingLanWidgets`；在线歌词默认关闭，启用后仅在未命中本地 `.lrc` 时向 `lrclib.net` 发送当前曲目的歌名、歌手、专辑与时长，且不写入本地歌词缓存文件。
 - **手动选城**：不使用 IP 或设备定位，天气城市由用户手动搜索选择（[城市数据来源与许可](docs/CITY-DATA.md#在线搜索数据)）。
-- **安全映射**：文件收纳盒的添加、排序与移除只操作路径映射，不动原文件；删除原文件默认关闭且每次确认。
+- **安全映射**：文件收纳盒的添加、排序与移除只操作路径映射，不动原文件；重命名原文件是单独的菜单操作（F2），改名后各收纳盒自动跟随；删除原文件默认关闭且每次确认。
 - **可选检查更新**：每天检查一次版本号（优先 `dl.binglan.win`，不可用时回退 GitHub），可在通用设置关闭。
 
 ## 从源码构建
@@ -68,7 +68,7 @@
 ```powershell
 dotnet build .\BingLan.slnx -c Release
 dotnet run --project .\tests\BingLan.SmokeTests\BingLan.SmokeTests.csproj -c Release
-pwsh -NoProfile -File .\installer\build.ps1 -Version 0.9.14
+pwsh -NoProfile -File .\installer\build.ps1 -Version 1.0.0
 ```
 
 架构说明与测试命令见 [开发说明](docs/DEVELOPMENT.md)，打包选项见 [安装包说明](docs/INSTALLER.md)。

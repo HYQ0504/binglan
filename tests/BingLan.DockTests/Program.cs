@@ -81,6 +81,8 @@ Run("隐藏的应用不出现在 Dock 且可恢复", TestDockHiddenApps);
 Run("已固定应用不被跨身份隐藏项吞掉窗口组且隔离浏览器 PWA", TestDockHiddenPinnedCrossIdentity);
 Run("总览卡和独立托盘临时持有前台时 Dock 评估原窗口", TestDockForegroundRules);
 Run("文件夹与文件固定项：识别、去重、不匹配运行窗口", TestPathPins);
+Run("Dock 文件夹栈：只对普通路径固定项生效，两级浏览与条目上限", TestFolderStackRules);
+Run("Dock 拖动排序：点击后残留的按下记录不会让之后别处的按住滑动拖走该图标", TestPressDragTracker);
 Run("文件夹与文件固定项保存往返且不进入主题导出", TestPathPinsPersistAndStayOutOfThemes);
 Run("拖拽文件到应用判定是否直接打开及收集有效目标", TestDockFileDropCanOpenFilesAndDecide);
 Run("拖拽文件命令行参数转义与悬停 500ms 唤起状态机", TestDockFileDropLaunchArgumentsAndHoverState);
@@ -103,6 +105,11 @@ Run("微信共享热键区分已退出进程与未能读取身份的运行进程
 Run("Dock 结束应用：同目录托盘宿主/子进程/启动器联动清理与系统/多应用安全边界", TestDockQuitProcessTreeAndSafety);
 Run("Dock 管理员窗口按需辅助规则：决策状态机、管道校验、Schema v75 迁移与主题隔离", TestElevatedWindowControlRulesAndPersistence);
 Run("Dock 悬停窗口预览规则：双段延迟、放大避让、四边夹紧、紧凑列表降级、动态桥接与 Schema v76 迁移", TestDockHoverWindowPreviewRulesAndPersistence);
+Run("静默托盘首次补齐期间 Dock 不对瞬态任务栏或折叠区让位，但保留全局系统菜单让位", TestSilentTrayBootstrapDockYieldSuppression);
+Run("Dock 托盘闭环唤醒防连点自取消：覆盖双开微信、启动器路径差异与跨应用取代", TestRapidRepeatClickProtectionRules);
+Run("Steam 跨模块归属一致性：SameApp、先隐藏后固定、隐藏过滤与后台运行小点", TestSteamCrossModuleConsistency);
+Run("Dock 悬停预览高 DPI 最小化标题栏存根阈值过滤", TestDockPreviewHighDpiMinimizedStubThreshold);
+Run("Dock 后台进程扫描退避规则：无变化递增至 10 秒，有活动立即回落 2 秒", TestDockBackgroundScanBackoffRules);
 
 if (failures.Count > 0)
 {
@@ -5175,6 +5182,185 @@ static void TestDockHoverWindowPreviewRulesAndPersistence()
             Directory.Delete(temp, true);
         }
     }
+}
+
+static void TestSilentTrayBootstrapDockYieldSuppression()
+{
+    var monitor = new PixelRect(0, 0, 1920, 1080);
+    var dock = new PixelRect(600, 1010, 1320, 1076);
+    var taskbar = new PixelRect(0, 1032, 1920, 1080);
+    var overlappingOverflow = new PixelRect(1100, 820, 1360, 1032);
+
+    Assert(DockVacateRules.ShouldYieldToSystemSurface(
+            SystemSurfaceKind.Taskbar, taskbar, monitor, dock, silentTrayBootstrapActive: false),
+        "常规模式下与 Dock 重叠的任务栏应触发让位");
+    Assert(DockVacateRules.ShouldYieldToSystemSurface(
+            SystemSurfaceKind.TaskbarPopup, overlappingOverflow, monitor, dock, silentTrayBootstrapActive: false),
+        "常规模式下与 Dock 重叠的原生托盘折叠区应触发让位");
+
+    Assert(!DockVacateRules.ShouldYieldToSystemSurface(
+            SystemSurfaceKind.Taskbar, taskbar, monitor, dock, silentTrayBootstrapActive: true),
+        "静默托盘首次补齐期间瞬态出现的任务栏不得令 Dock 闪隐");
+    Assert(!DockVacateRules.ShouldYieldToSystemSurface(
+            SystemSurfaceKind.TaskbarPopup, overlappingOverflow, monitor, dock, silentTrayBootstrapActive: true),
+        "静默托盘首次补齐期间瞬态出现的原生折叠区不得令 Dock 闪隐");
+
+    Assert(DockVacateRules.ShouldYieldToSystemSurface(
+            SystemSurfaceKind.GlobalSystemMenu, default, monitor, dock, silentTrayBootstrapActive: true),
+        "静默托盘补齐期间全局系统菜单仍应保持让位");
+}
+
+static void TestRapidRepeatClickProtectionRules()
+{
+    Assert(!TrayAppRevealRules.ShouldIgnoreRapidRepeatClick(
+            revealPending: false,
+            pendingItemKey: "exe:C:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
+            pendingExecutablePath: @"C:\Program Files\Tencent\Weixin\Weixin.exe",
+            clickedItemKey: "exe:C:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
+            clickedExecutablePath: @"C:\Program Files\Tencent\Weixin\Weixin.exe"),
+        "无在途唤醒时不得忽略点击");
+
+    Assert(TrayAppRevealRules.ShouldIgnoreRapidRepeatClick(
+            revealPending: true,
+            pendingItemKey: "exe:C:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
+            pendingExecutablePath: @"C:\Program Files\Tencent\Weixin\4.1.15\Weixin.exe",
+            clickedItemKey: "exe:C:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
+            clickedExecutablePath: @"C:\Program Files\Tencent\Weixin\Weixin.exe"),
+        "同一 Dock 项（含双开微信或启动器子目录路径差异）连点应忽略而非取消在途唤醒");
+
+    Assert(TrayAppRevealRules.ShouldIgnoreRapidRepeatClick(
+            revealPending: true,
+            pendingItemKey: "pin:qq",
+            pendingExecutablePath: @"C:\Program Files\Tencent\QQNT\QQ.exe",
+            clickedItemKey: "exe:qq",
+            clickedExecutablePath: @"c:\program files\tencent\qqnt\qq.exe"),
+        "相同可执行路径（忽略大小写）连点应忽略");
+
+    Assert(!TrayAppRevealRules.ShouldIgnoreRapidRepeatClick(
+            revealPending: true,
+            pendingItemKey: "exe:C:\\Program Files\\Tencent\\QQNT\\QQ.exe",
+            pendingExecutablePath: @"C:\Program Files\Tencent\QQNT\QQ.exe",
+            clickedItemKey: "exe:C:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
+            clickedExecutablePath: @"C:\Program Files\Tencent\Weixin\Weixin.exe"),
+        "唤醒应用 A 途中点击不同应用 B 不得被拦截");
+}
+
+static void TestSteamCrossModuleConsistency()
+{
+    var steamPin = new DockPinnedApp
+    {
+        DisplayName = "Steam",
+        ExecutablePath = @"D:\Games\Steam\steam.exe"
+    };
+    var helperPin = new DockPinnedApp
+    {
+        DisplayName = "steamwebhelper",
+        ExecutablePath = @"D:\Games\Steam\bin\cef\cef.win64\steamwebhelper.exe"
+    };
+    var otherDirHelperPin = new DockPinnedApp
+    {
+        DisplayName = "steamwebhelper",
+        ExecutablePath = @"E:\Other\bin\cef\cef.win64\steamwebhelper.exe"
+    };
+
+    Assert(DockPinRules.SameApp(steamPin, helperPin), "同目录下 steam.exe 与 steamwebhelper.exe 应判为同一应用");
+    Assert(DockPinRules.SameApp(helperPin, steamPin), "SameApp 对 steamwebhelper.exe 与 steam.exe 应对称");
+    Assert(!DockPinRules.SameApp(steamPin, otherDirHelperPin), "不同目录下的 steamwebhelper.exe 不应误判为同一应用");
+
+    var state = new DockState();
+    DockPinRules.Hide(state, helperPin);
+    Assert(state.HiddenApps.Count == 1, "应记录隐藏的 steamwebhelper 项");
+    DockPinRules.Pin(state, steamPin);
+    Assert(state.HiddenApps.Count == 0, "固定 steam.exe 时应自动清除已隐藏的 steamwebhelper 项");
+    Assert(!DockPinRules.Hide(state, helperPin), "已固定 steam.exe 时不应再把同目录 steamwebhelper 写入隐藏列表");
+
+    // 隐藏 steam.exe 后，运行中的 steamwebhelper 窗口组也应被隐藏过滤。
+    var helperGroup = new WindowGroup(
+        "exe:d:\\games\\steam\\bin\\cef\\cef.win64\\steamwebhelper.exe",
+        "Steam",
+        [new TrackedWindow(0x9001, 4200, "Steam", null, @"D:\Games\Steam\bin\cef\cef.win64\steamwebhelper.exe", true, false)]);
+    var composed = DockItemComposer.Compose([], [helperGroup], [steamPin]);
+    Assert(composed.Count == 0, "隐藏 steam.exe 后不应在 Dock 运行区再显示同目录 steamwebhelper 分组");
+
+    // 后台运行小点匹配器：仅剩 steamwebhelper 运行时也能认领到已固定的 steam.exe。
+    var matcher = new DockBackgroundPinMatcher([steamPin]);
+    var matchedKeys = matcher.Match([], [new RunningAppProcess(@"D:\Games\Steam\bin\cef\cef.win64\steamwebhelper.exe", null)]);
+    Assert(matchedKeys.Contains(DockPinRules.IdentityKey(steamPin)),
+        "后台小点匹配器应把 steamwebhelper 归属到同目录 steam.exe 固定项");
+}
+
+static void TestDockPreviewHighDpiMinimizedStubThreshold()
+{
+    Assert(!DockPreviewRules.IsUsableThumbnailSourceSize(0, 200, isMinimized: false, dpiScale: 1d), "零宽缩略图应拒绝");
+    Assert(!DockPreviewRules.IsUsableThumbnailSourceSize(200, 0, isMinimized: false, dpiScale: 1d), "零高缩略图应拒绝");
+    Assert(!DockPreviewRules.IsUsableThumbnailSourceSize(160, 28, isMinimized: true, dpiScale: 1d), "100% DPI 下 160x28 最小化存根应拒绝");
+    Assert(!DockPreviewRules.IsUsableThumbnailSourceSize(240, 42, isMinimized: true, dpiScale: 1.5d), "150% DPI 下 240x42 最小化存根应拒绝");
+    Assert(!DockPreviewRules.IsUsableThumbnailSourceSize(320, 56, isMinimized: true, dpiScale: 2d), "200% DPI 下 320x56 最小化存根应拒绝");
+    Assert(DockPreviewRules.IsUsableThumbnailSourceSize(1280, 720, isMinimized: true, dpiScale: 2d), "200% DPI 下完整 DWM 保留画面应接受");
+    Assert(DockPreviewRules.IsUsableThumbnailSourceSize(160, 28, isMinimized: false, dpiScale: 1d), "非最小化小窗口不应被存根规则误拒");
+}
+
+static void TestFolderStackRules()
+{
+    Assert(DockFolderStackRules.MayOpenAsStack(DockPinRules.CreateFromPath(@"D:\Work")!), "普通文件夹固定项应尝试文件夹栈");
+    Assert(DockFolderStackRules.MayOpenAsStack(DockPinRules.CreateFromPath(@"\\server\share\docs")!), "网络路径应尝试文件夹栈");
+    Assert(!DockFolderStackRules.MayOpenAsStack(DockPinRules.CreateFromSystemPlace(QuickPlaceRules.ComputerTarget)!), "此电脑应直接打开");
+    Assert(!DockFolderStackRules.MayOpenAsStack(DockPinRules.CreateFromSystemPlace(QuickPlaceRules.RecycleBinTarget)!), "回收站应直接打开");
+    Assert(!DockFolderStackRules.MayOpenAsStack(new DockPinnedApp { DisplayName = "记事本", ExecutablePath = @"C:\Windows\notepad.exe" }),
+        "应用固定项不应走文件夹栈");
+    Assert(!DockFolderStackRules.MayOpenAsStack(new DockPinnedApp { DisplayName = "x", TargetPath = "shell:Downloads" }),
+        "shell 位置应直接打开");
+
+    Assert(DockFolderStackRules.CanBrowseInto(0), "第一级里的子文件夹应可进入");
+    Assert(!DockFolderStackRules.CanBrowseInto(1), "第二级里的子文件夹应改为在资源管理器中打开");
+    Assert(!DockFolderStackRules.CanBrowseInto(-1), "非法层级不可进入");
+
+    AssertEqual(0, DockFolderStackRules.VisibleCount(0), "空文件夹不列条目");
+    AssertEqual(12, DockFolderStackRules.VisibleCount(12), "未超上限时全部列出");
+    AssertEqual(DockFolderStackRules.MaxRows, DockFolderStackRules.VisibleCount(300), "超出上限时截断");
+    Assert(!DockFolderStackRules.HasMore(DockFolderStackRules.MaxRows, listingTruncated: false), "恰好等于上限不提示更多");
+    Assert(DockFolderStackRules.HasMore(DockFolderStackRules.MaxRows + 1, listingTruncated: false), "超出上限应提示更多");
+    Assert(DockFolderStackRules.HasMore(5, listingTruncated: true), "读取已截断时应提示更多");
+}
+
+static void TestPressDragTracker()
+{
+    var buttonA = new object();
+    var buttonFirst = new object();
+    var appA = DockPinRules.CreateFromPath(@"D:\A")!;
+
+    // Click on A: press then release without moving.
+    var tracker = new DockPressDragTracker<DockPinnedApp>();
+    tracker.Press(buttonA, appA, 300, 20);
+    tracker.Reset();
+    Assert(!tracker.HasPress, "松开鼠标后应结束按下记录");
+    // Later: press on a blank part of the dock and slide over the first icon.
+    Assert(tracker.TryStart(buttonFirst, 40, 20, leftButtonPressed: true, 4, 4) is null,
+        "点击过的图标不应被之后在别处的按住滑动拖走");
+
+    // Even if the release was missed, a move over another icon must not drag A.
+    tracker.Press(buttonA, appA, 300, 20);
+    Assert(tracker.TryStart(buttonFirst, 40, 20, leftButtonPressed: true, 4, 4) is null,
+        "只有在按下的那个图标上移动才可开始拖动");
+    // A move with the left button already up ends the stale press.
+    Assert(tracker.TryStart(buttonA, 330, 20, leftButtonPressed: false, 4, 4) is null && !tracker.HasPress,
+        "左键已松开时应丢弃按下记录");
+
+    // A real drag of A still starts once past the threshold.
+    tracker.Press(buttonA, appA, 300, 20);
+    Assert(tracker.TryStart(buttonA, 302, 21, leftButtonPressed: true, 4, 4) is null, "未超过拖动阈值不应开始拖动");
+    Assert(ReferenceEquals(tracker.TryStart(buttonA, 306, 20, leftButtonPressed: true, 4, 4), appA), "超过阈值应拖动按下的图标");
+    Assert(!tracker.HasPress, "开始拖动后应清除按下记录");
+}
+
+static void TestDockBackgroundScanBackoffRules()
+{
+    AssertEqual(2_000, DockBackgroundScanRules.ResolveIntervalMs(-1), "负数计数应返回活跃间隔");
+    AssertEqual(2_000, DockBackgroundScanRules.ResolveIntervalMs(0), "首次或重置后应为 2 秒");
+    AssertEqual(4_000, DockBackgroundScanRules.ResolveIntervalMs(1), "连续 1 次无变化应退避至 4 秒");
+    AssertEqual(6_000, DockBackgroundScanRules.ResolveIntervalMs(2), "连续 2 次无变化应退避至 6 秒");
+    AssertEqual(10_000, DockBackgroundScanRules.ResolveIntervalMs(3), "连续 3 次无变化应退避至 10 秒");
+    AssertEqual(10_000, DockBackgroundScanRules.ResolveIntervalMs(20), "后台扫描退避应封顶 10 秒");
 }
 
 static void AssertEqual<T>(T expected, T actual, string message)

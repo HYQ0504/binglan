@@ -17,6 +17,9 @@ public sealed record ThemeBindingResult(
 public static class ThemeRules
 {
     public const int MaximumNameLength = 64;
+
+    /// <summary>Written into every exported package so a shared theme points back to the official app.</summary>
+    public const string OfficialSource = "冰蓝桌面 · binglan.win";
     public const int MaximumBindings = 40;
     public const int MaximumIcons = 16;
     private const double MinimumFraction = 0.02d;
@@ -34,7 +37,8 @@ public static class ThemeRules
             Manifest = new ThemeManifest
             {
                 Name = CleanName(name),
-                MinimumAppVersion = $"{appVersion.Major}.{appVersion.Minor}.{Math.Max(0, appVersion.Build)}"
+                MinimumAppVersion = $"{appVersion.Major}.{appVersion.Minor}.{Math.Max(0, appVersion.Build)}",
+                Source = OfficialSource
             },
             Layout = new ThemeLayout { Preset = state.DesktopExperience.ActivePreset },
             Bindings = new ThemeBindings
@@ -54,6 +58,7 @@ public static class ThemeRules
                 TopBarPerformanceStyle = TopBarRules.EffectivePerformanceStyle(state.TopBar),
                 TopBarClockStyle = TopBarRules.EffectiveClockStyle(state.TopBar),
                 TopBarAttentionStyle = TopBarRules.EffectiveAttentionStyle(state.TopBar),
+                TopBarLyricAlignment = TopBarRules.EffectiveLyricAlignment(state.TopBar),
                 TopBarTrayIconOnly = TopBarRules.EffectiveTrayIconOnly(state.TopBar),
                 TopBarFollowCardLook = state.TopBar.FollowCardLook,
                 TopBarSurfaceColor = state.TopBar.SurfaceColor,
@@ -94,7 +99,9 @@ public static class ThemeRules
                 SpectrumStyle = component.SpectrumStyle,
                 ShowSpectrumBaseline = component.ShowSpectrumBaseline,
                 SpectrumBaselineThickness = component.SpectrumBaselineThickness,
+                SpectrumOpacity = component.SpectrumOpacity,
                 ShowWeatherTopLine = component.ShowWeatherTopLine,
+                ShowPeripheralBatteryHeader = component.ShowPeripheralBatteryHeader,
                 CornerRadius = component.CornerRadius,
                 Density = component.Density,
                 Appearance = CopyAppearance(component.Appearance)
@@ -234,6 +241,9 @@ public static class ThemeRules
         package.Manifest ??= new ThemeManifest();
         package.Manifest.Name = CleanName(package.Manifest.Name);
         package.Manifest.Author = CleanText(package.Manifest.Author, MaximumNameLength);
+        package.Manifest.Source = string.IsNullOrWhiteSpace(package.Manifest.Source)
+            ? null
+            : CleanText(package.Manifest.Source, MaximumNameLength);
         package.Tokens ??= new ThemeTokens();
         package.Layout ??= new ThemeLayout();
         package.Bindings ??= new ThemeBindings();
@@ -250,6 +260,8 @@ public static class ThemeRules
             component.SpectrumStyle = DesktopExperienceRules.CoerceSpectrumStyle(component.SpectrumStyle);
             component.SpectrumBaselineThickness =
                 DesktopExperienceRules.CoerceSpectrumBaselineThickness(component.SpectrumBaselineThickness);
+            component.SpectrumOpacity =
+                DesktopExperienceRules.CoerceSpectrumOpacity(component.SpectrumOpacity);
             component.CornerRadius = WidgetAppearanceRules.CoerceCornerRadius(component.CornerRadius);
             if (!Enum.IsDefined(component.Density))
             {
@@ -365,6 +377,10 @@ public static class ThemeRules
         if (package.Bindings.TopBarAttentionStyle is { } attentionStyle && !Enum.IsDefined(attentionStyle))
         {
             package.Bindings.TopBarAttentionStyle = null;
+        }
+        if (package.Bindings.TopBarLyricAlignment is { } lyricAlignment && !Enum.IsDefined(lyricAlignment))
+        {
+            package.Bindings.TopBarLyricAlignment = null;
         }
         if (package.Bindings.TopBarLeftOrder is not null || package.Bindings.TopBarRightOrder is not null)
         {
@@ -490,6 +506,10 @@ public static class ThemeRules
         {
             topBar.TrayIconOnly = trayIconOnly;
         }
+        if (package.Bindings.TopBarLyricAlignment is { } lyricAlignment && Enum.IsDefined(lyricAlignment))
+        {
+            topBar.LyricAlignment = lyricAlignment;
+        }
         if (package.Bindings.TopBarLeftOrder is not null || package.Bindings.TopBarRightOrder is not null)
         {
             topBar.LeftOrder = package.Bindings.TopBarLeftOrder is { } left ? [.. left] : null;
@@ -523,7 +543,9 @@ public static class ThemeRules
             component.SpectrumStyle = tokens.SpectrumStyle;
             component.ShowSpectrumBaseline = tokens.ShowSpectrumBaseline;
             component.SpectrumBaselineThickness = tokens.SpectrumBaselineThickness;
+            component.SpectrumOpacity = tokens.SpectrumOpacity;
             component.ShowWeatherTopLine = tokens.ShowWeatherTopLine;
+            component.ShowPeripheralBatteryHeader = tokens.ShowPeripheralBatteryHeader;
             component.CornerRadius = tokens.CornerRadius;
             component.Density = tokens.Density;
             component.Appearance = CopyAppearance(tokens.Appearance);
@@ -602,7 +624,8 @@ public static class ThemeRules
         TrayOverflow = source.TrayOverflow,
         Clock = source.Clock,
         PeripheralBattery = source.PeripheralBattery,
-        Power = source.Power
+        Power = source.Power,
+        Lyrics = source.Lyrics
     };
 
     private static string CleanName(string? name) =>

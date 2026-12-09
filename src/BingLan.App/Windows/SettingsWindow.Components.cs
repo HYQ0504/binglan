@@ -111,6 +111,21 @@ public partial class SettingsWindow
         ApplySelectedComponent(refreshList: false);
     }
 
+    private void SpectrumOpacity_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loadingComponentEditor || SpectrumOpacityText is null
+            || _selectedComponentEntry?.Kind != DesktopComponentKind.AudioVisualizer)
+        {
+            return;
+        }
+        SpectrumOpacityText.Text = $"{SpectrumOpacitySlider.Value * 100:0}%";
+        _componentApplyTimer.Stop();
+        ApplySelectedComponent(refreshList: false);
+    }
+
+    private void ResetSpectrumOpacity_Click(object sender, RoutedEventArgs e) =>
+        SpectrumOpacitySlider.Value = DesktopExperienceRules.DefaultSpectrumOpacity;
+
     private void UpdateSpectrumStyleEditor()
     {
         var style = (AudioSpectrumStyle)SpectrumStyleSelector.SelectedIndex;
@@ -380,6 +395,8 @@ public partial class SettingsWindow
         {
             DesktopComponentKind.Todo when canRename => "待办卡片 · 未锁定时可直接拖动空白区，改名立即同步到桌面卡片。",
             DesktopComponentKind.AudioVisualizer => "随默认扬声器或耳机的声音跳动，低音在中间，高音在两侧。",
+            DesktopComponentKind.PeripheralBattery => "显示蓝牙与 HID 外设电量，未锁定时可直接拖动空白区或缩放调整大小。",
+            DesktopComponentKind.FocusAssistant => "倒计时、番茄钟与循环提醒，未锁定时可直接拖动空白区。",
             _ => "未锁定时可直接拖动桌面空白区。"
         };
 

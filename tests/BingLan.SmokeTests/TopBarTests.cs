@@ -50,12 +50,15 @@ public static class TopBarTests
         Assert(state.SurfaceColor == TopBarState.DefaultSurfaceColor, "默认表面色");
         Assert(!state.FollowCardLook, "默认深色菜单栏外观，不跟随卡片");
         Assert(Math.Abs(state.Height - TopBarState.DefaultHeightDip) < 0.001d, "默认高度");
-        Assert(!state.HideWhenDesktopIconsVisible, "显示桌面图标时隐藏顶栏默认关闭");
+        // 自研：桌面图标可见时顶栏默认让位，避免挡住图标。
+        Assert(state.HideWhenDesktopIconsVisible, "显示桌面图标时隐藏顶栏默认开启");
         Assert(state.PeripheralBatterySource == PeripheralBatterySource.BatteryHub, "外设电量数据源默认 BatteryHub");
         Assert(TopBarRules.ModuleLabel(TopBarModuleKind.Power) == "电源", "电源模块标签应为电源");
-        Assert(TopBarRules.DefaultRightOrder[^2] == TopBarModuleKind.Clock
-            && TopBarRules.DefaultRightOrder[^1] == TopBarModuleKind.Power,
-            "电源模块默认排在右侧时钟之后");
+        // 自研：电源紧跟在外设电量之后、网络之前，和系统托盘的分组习惯一致。
+        var rightOrder = TopBarRules.DefaultRightOrder.ToList();
+        Assert(
+            rightOrder.IndexOf(TopBarModuleKind.Power) == rightOrder.IndexOf(TopBarModuleKind.PeripheralBattery) + 1,
+            "电源模块默认排在外设电量之后");
         foreach (var kind in TopBarRules.ModuleOrder)
         {
             // Fusion extension: the peripheral-battery module is opt-in, and power is opt-in.
@@ -66,7 +69,13 @@ public static class TopBarTests
             }
             if (kind == TopBarModuleKind.Power)
             {
-                Assert(!TopBarRules.IsModuleOn(state.Modules, kind), "电源模块默认关闭（按需开启）");
+                // 自研：电源按钮默认开启，点开就是睡眠 / 重启 / 关机。
+                Assert(TopBarRules.IsModuleOn(state.Modules, kind), "电源模块默认开启");
+                continue;
+            }
+            if (kind == TopBarModuleKind.Lyrics)
+            {
+                Assert(!TopBarRules.IsModuleOn(state.Modules, kind), "媒体与歌词模块默认关闭（按需开启）");
                 continue;
             }
             Assert(TopBarRules.IsModuleOn(state.Modules, kind), $"模块 {kind} 默认开启");
@@ -302,14 +311,15 @@ public static class TopBarTests
 
         // 动态提醒容量应遵守居中搜索框对称约束，不挤塌居中搜索条，且不超过安全上限。
         Assert(TopBarAttentionQueue.ComputeDisplayCapacity(0, 1920, 200, 200, true, true) == 0, "无提醒时容量为 0");
-        Assert(TopBarAttentionQueue.ComputeDisplayCapacity(8, 1920, 300, 200, true, true) == 8,
-            "宽屏居中搜索图标样式可展示全部 8 条提醒");
+        // 自研：同时最多 3 条提醒（TopBarState.MaximumAttentionApps），宽屏也不超。
+        Assert(TopBarAttentionQueue.ComputeDisplayCapacity(8, 1920, 300, 200, true, true) == TopBarState.MaximumAttentionApps,
+            "宽屏居中搜索图标样式受自研提醒上限约束");
         Assert(TopBarAttentionQueue.ComputeDisplayCapacity(20, 3840, 200, 200, true, true) == TopBarState.MaximumAttentionApps,
             "超大屏幕受安全上限 MaximumAttentionApps 约束");
         var tightCenteredCap = TopBarAttentionQueue.ComputeDisplayCapacity(8, 1280, 520, 100, true, iconOnly: false);
         Assert(tightCenteredCap == 1, $"居中搜索对称余量紧张时退回至少 1 条（实测 {tightCenteredCap}）");
         var nonCenteredCap = TopBarAttentionQueue.ComputeDisplayCapacity(8, 1280, 520, 100, centeredSearchActive: false, iconOnly: false);
-        Assert(nonCenteredCap == 4, $"无居中搜索时可利用对侧余量显示更多提醒（实测 {nonCenteredCap}）");
+        Assert(nonCenteredCap == TopBarState.MaximumAttentionApps, $"无居中搜索时可利用对侧余量，仍受自研上限约束（实测 {nonCenteredCap}）");
         var overflowAwareCap = TopBarAttentionQueue.ComputeDisplayCapacity(5, 1920, 768, 100, centeredSearchActive: true, iconOnly: true);
         Assert(overflowAwareCap == 3, $"溢出显示 +N 时应扣除徽标宽度避免挤压搜索框（实测 {overflowAwareCap}）");
 
@@ -1237,6 +1247,21 @@ public static class TopBarTests
         var leftDock = new PixelRect(20, 400, 96, 1200);
         var leftStrip = BarAdaptiveInkRules.ComputeDockSampleStrip(leftDock, monitor, DockEdge.Left);
         Assert(leftStrip is { Width: 1, Left: < 20 }, "左侧 Dock 应在胶囊外侧采样");
+
+        // 10b. Backdrop sampling exponential backoff and luminance-change threshold.
+        Assert(BarAdaptiveInkRules.ResolveBackdropSampleIntervalMs(0) == 1500
+            && BarAdaptiveInkRules.ResolveBackdropSampleIntervalMs(1) == 3000
+            && BarAdaptiveInkRules.ResolveBackdropSampleIntervalMs(2) == 6000
+            && BarAdaptiveInkRules.ResolveBackdropSampleIntervalMs(3) == 10000
+            && BarAdaptiveInkRules.ResolveBackdropSampleIntervalMs(4) == 15000
+            && BarAdaptiveInkRules.ResolveBackdropSampleIntervalMs(99) == 15000,
+            "背景采样连续无变化时应按 1.5s→3s→6s→10s→15s 退避并封顶");
+        var nearWhite = new ColorContrastRules.SrgbColor(0.995, 0.995, 0.995, 1);
+        Assert(!BarAdaptiveInkRules.HasMeaningfulBackdropChange(white, nearWhite)
+            && BarAdaptiveInkRules.HasMeaningfulBackdropChange(white, black)
+            && BarAdaptiveInkRules.HasMeaningfulBackdropChange(null, white)
+            && !BarAdaptiveInkRules.HasMeaningfulBackdropChange(null, null),
+            "背景亮度差异阈值应过滤微小抖动并识别真实明暗变化");
 
         // 11. Top bar clock formatting: weekday carries "周", follows ShowDate and ShowLunarDate.
         var sampleDay = new DateTime(2026, 11, 24, 20, 24, 0); // Tuesday

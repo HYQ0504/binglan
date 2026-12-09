@@ -50,12 +50,12 @@ public sealed class FileMappingWatchService : IDisposable
     }
 
     public FileMappingWatchService(Func<Task> sweep, Func<IReadOnlyList<string>, Task<IReadOnlySet<string>>> import,
-        Action<string, string> renamed, Action<IReadOnlyList<string>> modified)
+        Action<string, string>? renamed = null, Action<IReadOnlyList<string>>? modified = null)
     {
         _sweep = sweep;
         _import = import;
-        _renamed = renamed;
-        _modified = modified;
+        _renamed = renamed ?? ((_, _) => { });
+        _modified = modified ?? (_ => { });
         _sweepTimer = new DispatcherTimer { Interval = BatchDelay };
         _sweepTimer.Tick += (_, _) =>
         {

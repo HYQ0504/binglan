@@ -35,6 +35,7 @@ Run("待办临期判定、今日排列与关联文件", TestTodoDueSoonAndLinks)
 Run("待办截止时间与分钟倒计时", TestTodoDeadlines);
 Run("常驻待办与未完成待办跨天保留", TestTodoPersistentAndCarryOver);
 Run("待办周报文本", TestTodoWeeklyReport);
+Run("待办跨天保留旧配置迁移与自定义时间段导出", TodoFixesTests.Run);
 Run("文件盒与总览卡图标大小档位", TestIconSizeLevels);
 Run("文件盒图片缩略图的取舍规则", TestFileBoxThumbnailRules);
 Run("图片 EXIF 方向换算", TestImageOrientationRules);
@@ -57,6 +58,7 @@ Run("启动面板总开关迁移、保存与独立 Dock 偏好", TestLauncherEna
 Run("启动面板分组迁移、多组关联与保存", TestLauncherGroupsPersistence);
 Run("启动面板用途分类、维护入口与人工归类保存", TestLauncherAppCategories);
 Run("总览卡应用身份合并、变体折叠与可读性下限", LauncherIdentityTests.Run);
+Run("总览卡应用隐藏与隐藏系统工具偏好、持久化与主题隐私隔离", LauncherHideTests.RunAll);
 Run("启动面板多屏幕尺寸、缩放与竖屏自适应布局", TestLauncherLayoutBounds);
 Run("卡片按显示器排列记住位置", DisplayLayoutTests.TestPositionPerArrangement);
 Run("按排列记住的位置保存与 v21 迁移", DisplayLayoutTests.TestPersistenceAndMigration);
@@ -131,6 +133,7 @@ Run("主状态文件缺失时从备份恢复", () => CleanDesktopTests.TestState
 Run("整体风格迁移与取值范围", ThemeStyleTests.TestStyleMigrationAndLimits);
 Run("卡片外观配色与居中时钟布局", ThemeStyleTests.TestGlassAndCenterClockPreset);
 Run("内置卡片是否跟随全局外观", ThemeStyleTests.TestComponentLookFollowsSharedMaterial);
+Run("主题包写入并清洗官方出处", ThemeStyleTests.TestThemeSourceProvenance);
 Run("内置材质在亮暗壁纸上的墨色对比度", ThemeStyleTests.TestBuiltInMaterialReadabilityContrast);
 Run("天气卡片最小高度随字号与疏密缩放", ThemeStyleTests.TestWeatherCardMinimumHeightScalesWithFontAndDensity);
 Run("卡片折叠与条目增删动效规格", ThemeStyleTests.TestWp6CardMotionRules);
@@ -138,6 +141,7 @@ Run("设置窗口尺寸与最小尺寸不超过显示器工作区", ThemeStyleTe
 Run("设置中心更多选项折叠映射与搜索展开规则", SettingsFoldRulesTests.Run);
 Run("设置中心外观集中四行状态与摘要", AppearancePartLookRulesTests.Run);
 Run("设置中心分组导航、旧 Bars 迁移与页面键规范化", SettingsNavigationRulesTests.Run);
+Run("强制新人引导 4 步流程、模式对齐与关闭门禁规则", OnboardingFlowRulesTests.Run);
 Run("设置首页「我想…」任务入口定义与目标校验", SettingsQuickActionsTests.Run);
 Run("设置中心与全应用术语通俗化映射与搜索同义词校验", UserFacingTermsTests.Run);
 Run("卡片默认名称、重命名提交与组件列表溢出计数规则", WidgetTitleAndListRulesTests.Run);
@@ -172,6 +176,7 @@ Run("待办折叠状态迁移与持久化", StateRecoveryTests.TestTodoCollapseS
 Run("像素尺寸过大的 PNG 被拒绝", StateRecoveryTests.TestHugePngIsRejected);
 Run("读取 Rainmeter 皮肤的字体、颜色和底板", RainmeterLookTests.TestPerformanceSkinLook);
 Run("快捷入口列表规则", StateRecoveryTests.TestQuickPlaceRules);
+Run("LocalStateStore 启动后首次保存按字节比对并保持所有安全保护", StateRecoveryTests.TestFirstSaveAfterLoadSkipsRedundantDiskReadAndPreservesProtections);
 Run("Rainmeter 皮肤变量与空皮肤", RainmeterLookTests.TestVariablesAndEmptySkins);
 Run("显示桌面受控窗口遮挡判定与回落边界", TestDesktopSurfaceRegression);
 Run("清空待办与隐藏快捷入口在重启和迁移后不复活", TestEmptyTodoAndHiddenQuickLaunchDoNotResurrect);
@@ -179,6 +184,17 @@ Run("多屏独立档案、逐屏栏设置、旧配置迁移与混合缩放", Mul
 Run("外设电量服务：CLI 数组解析、并发取消、刷新间隔与陈旧快照", PeripheralBatteryTests.RunAll);
 Run("诊断摘要格式化、脱敏规则、邮件链接长度上限与完整日志白名单打包", DiagnosticReportTests.RunAll);
 Run("继承 RedirectionGuard 时的重新启动判定与命令行拼接", RedirectionGuardRelaunchTests.Run);
+Run("单实例再次启动唤醒设置与 Dock 自启动识别", SingleInstanceActivationTests.Run);
+Run("顶栏电源动作文案映射、能力判定与两步确认状态机", PowerActionTests.Run);
+Run("顶栏断网图标对齐、PDH CPU 采样与输入法 CapsLock 徽标修复", TopBarFixesTests.Run);
+Run("文件收纳盒单盒整理范围、未设规则仅清理与启动延迟重探", FileBoxFixesTests.Run);
+Run("文件收纳盒重命名原文件：名称规则、磁盘改名、同名保护与映射跟随", OriginalFileRenameTests.Run);
+Run("本机文件搜索规则（Everything/Windows 索引与提示）与托盘双开/Defender 菜单放置规则", SearchAndTrayFixesTests.Run);
+Run("频谱逐屏暂停与不透明度、天气宽高自适应缩放与收纳盒紧凑标题组共享", PrCardsBatchTests.Run);
+Run("媒体与歌词：LRC/YRC 解析、自适应时间轴钳制、LRCLIB 响应解析、本地路径安全、默认关闭与主题隔离", LyricsSmtcTests.Run);
+Run("计时卡片：默认关闭与安全迁移、置顶抑制矩阵、倒计时/番茄/提醒规则、使用日志与主题隐私隔离", FocusAssistantTests.Run);
+Run("第三步联合集成：v77→v78 多屏安全迁移与跨模块主题隐私导出隔离", Step3IntegrationTests.Run);
+Run("任务栏 StuckRects3 持久化清理、XAML 六项熔断保护与故障注入防崩溃循环", TaskbarFixTests.Run);
 
 if (failures.Count > 0)
 {
@@ -1736,10 +1752,8 @@ static void TestDesktopGrouping()
 
         FileMappingService.Sort(box, FileMappingSortMode.Name);
         var nameOrder = box.Items.OrderBy(item => item.Order).Select(item => item.Path).ToArray();
-        var expectedNameOrder = originalPaths
-            .OrderBy(Path.GetFileName, StringComparer.CurrentCultureIgnoreCase)
-            .ThenBy(path => path, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        // 自研：按资源管理器逻辑顺序（StrCmpLogicalW）排，中文排在拉丁字母之后。
+        var expectedNameOrder = new[] { shortcut, url, textFile, folder };
         Assert(nameOrder.SequenceEqual(expectedNameOrder), "按名称排序结果错误");
 
         FileMappingService.Sort(box, FileMappingSortMode.Type);
@@ -2903,30 +2917,34 @@ static void TestTaskbarFullHidePersistence()
 
 static void TestTaskbarCompatibility()
 {
-    var ready = new TaskbarEnvironment(26200, false, false, true, null);
+    var ready = new TaskbarEnvironment(26200, false, false, true, null, WindowsUpdateRevision: 3912);
     Assert(TaskbarCompatibility.Assess(TaskbarMode.Transparent, ready).IsSupported, "Windows 11 应支持透明");
     Assert(TaskbarCompatibility.Assess(TaskbarMode.SmartHide, ready).IsSupported, "Windows 11 应支持自动隐藏");
     Assert(TaskbarCompatibility.Assess(TaskbarMode.Blur, ready).IsSupported, "Windows 11 应支持模糊");
-    Assert(TaskbarCompatibility.Assess(TaskbarMode.Transparent,
-        ready with { WindowsBuild = 26300, WindowsUpdateRevision = 9711 }) is { IsSupported: true, SubstituteMode: null },
-        "已验证的 26300.9711 应支持 XAML 透明");
-    var affected = ready with { WindowsBuild = 26300, WindowsUpdateRevision = 9974 };
-    Assert(TaskbarCompatibility.Assess(TaskbarMode.Transparent, affected) is { IsSupported: true, SubstituteMode: null },
-        "真机验证过的 26300.9974 应支持 XAML 透明");
-    Assert(TaskbarCompatibility.Assess(TaskbarMode.Transparent, affected with { WindowsUpdateRevision = null }).SubstituteMode == TaskbarMode.Blur
-        && TaskbarCompatibility.Assess(TaskbarMode.Transparent, affected with { WindowsUpdateRevision = 9975 }).SubstituteMode == TaskbarMode.Blur,
-        "未验证或无法确认的 26300 修订号应使用窗口模糊");
-    Assert(TaskbarCompatibility.Assess(TaskbarMode.SmartHide, affected).SubstituteMode is null
-        && TaskbarCompatibility.Assess(TaskbarMode.SystemDefault, affected).SubstituteMode is null,
-        "原生任务栏的其他模式不需要 XAML 会话");
-    foreach (var build in new[] { 22631, 26100, 30000 })
+    foreach (var (build, ubr) in new (int, int?)[] { (22000, 1), (22621, 4460), (22631, 4460), (26100, 3912), (26200, 1), (26300, 9975), (26300, null) })
     {
-        var substituted = TaskbarCompatibility.Assess(TaskbarMode.Transparent, ready with { WindowsBuild = build });
-        Assert(substituted is { IsSupported: true, SubstituteMode: TaskbarMode.Blur } && substituted.Reason.Length > 0,
-            $"未验证的 Windows 11 Build {build} 应以模糊代替透明并说明");
+        var assessed = TaskbarCompatibility.Assess(TaskbarMode.Transparent, ready with { WindowsBuild = build, WindowsUpdateRevision = ubr });
+        Assert(assessed is { IsSupported: true, SubstituteMode: null },
+            $"未在黑名单中的 Windows 11 {build}.{ubr} 应支持原生 XAML 透明");
     }
-    Assert(TaskbarCompatibility.Assess(TaskbarMode.Transparent, ready).SubstituteMode is null,
-        "已验证版本的透明不应被替换");
+    var knownBad = new HashSet<(int Build, int? Ubr)> { (26300, 9975), (25999, null) };
+    Assert(TaskbarCompatibility.Assess(TaskbarMode.Transparent,
+        ready with { WindowsBuild = 26300, WindowsUpdateRevision = 9975 }, knownBad)
+        is { IsSupported: true, SubstituteMode: TaskbarMode.Blur },
+        "命中已知坏版本黑名单的 Build+UBR 应回退窗口模糊");
+    Assert(TaskbarCompatibility.Assess(TaskbarMode.Transparent,
+        ready with { WindowsBuild = 25999, WindowsUpdateRevision = 1 }, knownBad)
+        is { IsSupported: true, SubstituteMode: TaskbarMode.Blur },
+        "命中已知坏版本整 Build 黑名单应回退窗口模糊");
+    Assert(TaskbarCompatibility.Assess(TaskbarMode.Transparent, ready with { IsXamlKeyTripped = true })
+        is { IsSupported: true, SubstituteMode: TaskbarMode.Blur },
+        "已触发 XAML 熔断的指纹应回退窗口模糊");
+    Assert(TaskbarCompatibility.Assess(TaskbarMode.Transparent, ready with { IsExplorerPidExhausted = true })
+        is { IsSupported: true, SubstituteMode: TaskbarMode.Blur },
+        "该 Explorer 已加载过组件且无法重连时应回退窗口模糊");
+    Assert(TaskbarCompatibility.Assess(TaskbarMode.SmartHide, ready with { WindowsBuild = 26300, WindowsUpdateRevision = 9975 }, knownBad).SubstituteMode is null
+        && TaskbarCompatibility.Assess(TaskbarMode.SystemDefault, ready with { WindowsBuild = 26300, WindowsUpdateRevision = 9975 }, knownBad).SubstituteMode is null,
+        "原生任务栏的其他模式不需要 XAML 会话");
     Assert(TaskbarCompatibility.Assess(TaskbarMode.Blur, ready with { WindowsBuild = 26100 }).SubstituteMode is null,
         "模糊不应被替换");
     foreach (var mode in new[] { TaskbarMode.Transparent, TaskbarMode.Blur, TaskbarMode.SmartHide })
@@ -2942,12 +2960,12 @@ static void TestTaskbarCompatibility()
         .IsSupported, "Windows 10 对比度主题下不应模糊");
     Assert(!TaskbarCompatibility.Assess(TaskbarMode.Blur, ready with { WindowsBuild = 26100, IsRemoteSession = true })
         .IsSupported, "远程桌面中透明替换前仍先拒绝");
-    Assert(!TaskbarCompatibility.Assess(TaskbarMode.Transparent, ready with { WindowsBuild = 26100, IsHighContrast = true })
-        .IsSupported, "对比度主题下未验证版本的透明不应被替换为模糊");
+    Assert(!TaskbarCompatibility.Assess(TaskbarMode.Transparent, ready with { WindowsBuild = 26100, IsHighContrast = true, IsXamlKeyTripped = true })
+        .IsSupported, "对比度主题下透明应先保持系统默认，不被替换为模糊");
     Assert(TaskbarCompatibility.UsesWin32Taskbar(19045) && !TaskbarCompatibility.UsesWin32Taskbar(22000),
         "Build 22000 起为 XAML 任务栏");
     Assert(TaskbarCompatibility.Assess(TaskbarMode.SmartHide, ready with { WindowsBuild = 30000 }).IsSupported,
-        "透明适配的版本限制不应阻断系统自动隐藏");
+        "透明适配的限制不应阻断系统自动隐藏");
     Assert(
         TaskbarCompatibility.Assess(TaskbarMode.Blur, ready with { IsSystemTransparencyEnabled = false }).IsSupported,
         "系统透明效果关闭时模糊由适配层自行开启，不再拒绝");
@@ -3016,6 +3034,14 @@ static void TestTaskbarRecovery()
     Assert(
         TaskbarRecovery.Plan(autoHide, currentAutoHide: false).SetAutoHide is null,
         "用户已自行关闭自动隐藏时不应再改动");
+    Assert(
+        TaskbarRecovery.Plan(autoHide, currentAutoHide: false, storedAutoHide: true).SetAutoHide == false,
+        "任务栏已显示但 Windows 仍记着自动隐藏时，应关闭并保留检查点直到清除");
+    Assert(
+        TaskbarRecovery.Plan(
+            new TaskbarCheckpoint { AutoHideApplied = true, OriginalAutoHide = true },
+            currentAutoHide: false, storedAutoHide: true).SetAutoHide is null,
+        "原本就开着自动隐藏时，残留标记不应被关闭");
     Assert(
         TaskbarRecovery.Plan(new TaskbarCheckpoint(), currentAutoHide: true)
             is { ResetTransparency: false, SetAutoHide: null, ResetSystemTransparency: false },

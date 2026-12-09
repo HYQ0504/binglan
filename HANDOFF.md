@@ -17,10 +17,10 @@
 | --- | --- |
 | 仓库 | `D:\BingLanCustom\repo` |
 | 分支 | `custom-v093`（唯一在用的开发分支） |
-| 基线 | 已合并官方 `v0.9.14`；当前 HEAD 见 `git log -1` |
+| 基线 | 已合并官方 `v1.0.0`；当前 HEAD 见 `git log -1` |
 | 上游 | `https://github.com/keros68/binglan.git`（用户 fork：`https://github.com/HYQ0504/binglan.git`） |
 | 运行目录 | `D:\BingLan`（`BingLan.exe` 在这里） |
-| 发布输出 | `D:\BingLanCustom\publish-0914` |
+| 发布输出 | `D:\BingLanCustom\publish-100` |
 | dotnet | `C:\Program Files\dotnet\dotnet.exe`（10.0.404） |
 | git | `D:\tools\git\cmd\git.exe` |
 | 配置 | `%LOCALAPPDATA%\BingLanWidgets\widgets.json` |
@@ -34,18 +34,20 @@
 
 ```powershell
 # 合并官方新版（自动拉取、合并、解文档冲突、列出代码冲突）
-pwsh -NoProfile -File tools\merge-upstream.ps1 -Tag v0.9.15
-pwsh -NoProfile -File tools\merge-upstream.ps1 -Tag v0.9.15 -ProbeOnly   # 只探不动仓库
+pwsh -NoProfile -File tools\merge-upstream.ps1 -Tag v1.0.0
+pwsh -NoProfile -File tools\merge-upstream.ps1 -Tag v1.0.0 -ProbeOnly   # 只探不动仓库
 
 # 编译（16 秒）＋ 发布（4 秒）
 dotnet build 'src\BingLan.App\BingLan.App.csproj' -c Release -r win-x64
-dotnet publish 'src\BingLan.App\BingLan.App.csproj' -c Release -r win-x64 --self-contained true -o D:\BingLanCustom\publish-0914 -v:q
+dotnet publish 'src\BingLan.App\BingLan.App.csproj' -c Release -r win-x64 --self-contained true -o D:\BingLanCustom\publish-100 -v:q
 
 # 部署（停→等退出→覆盖→启动→等日志就绪，约 4 秒）
-pwsh -NoProfile -File tools\deploy.ps1
+pwsh -NoProfile -File tools\deploy.ps1 -Source 'D:\BingLanCustom\publish-100'
 ```
 
 `-r win-x64` 不能省：不带的话原生 Tray 目标会去调 `Tray/native/build.ps1`，本机没有 Visual Studio C++ 工具链，直接报 MSB3073。
+
+`--self-contained true` 同样不能省，`deploy.ps1` 的 `-Source` 也要显式传（它默认还指向 `publish-0914`）。
 
 ## 4. 一次合并的完整流程
 
@@ -93,6 +95,8 @@ $cap='D:\BingLanCustom\tools\cap\bin\Release\net10.0-windows\cap.exe'
 - **进程占用**：运行中 `robocopy` 覆盖会 exit 11，必须先停进程并等它真退出（`deploy.ps1` 已处理）。
 - **强杀不恢复桌面图标**，需要 `BingLan.exe --restore-taskbar` 才恢复任务栏。
 - **改配置**：必须「停进程 → 等 5–6 秒 → 改 → 立刻启动」，运行中改会被覆盖。
+- **框架依赖发布 = 假死**：`publish` 漏了 `--self-contained true`，`BingLan.exe` 一启动就弹「缺少 .NET 运行时」对话框等人点，进程在跑但不写 `startup.log`，`deploy.ps1` 只能干等到超时（很像启动慢）。判据：`Responding=True`、CPU 极低、`$p.Modules` 里只有 `BingLan.exe` 没有 `BingLan.dll`、窗口类 `#32770` 标题就是 `BingLan.exe`。用 `dotnet BingLan.dll` 又能跑起来，别因此误判 apphost。
+- **测试二进制有两套**：`bin\Release\net10.0\`（旧、不带 RID）和 `bin\Release\net10.0\win-x64\`（新），跑测试必须显式走 win-x64，否则跑的是旧二进制。
 
 ## 8. 边界
 

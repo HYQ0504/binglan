@@ -27,6 +27,9 @@ public sealed class ThemeManifest
     public string Author { get; set; } = string.Empty;
     public string ThemeVersion { get; set; } = "1.0.0";
     public string MinimumAppVersion { get; set; } = "0.1.0";
+
+    /// <summary>Where the package was made: the app and its official site. Absent in older packages.</summary>
+    public string? Source { get; set; }
 }
 
 public sealed class ThemeTokens
@@ -79,7 +82,9 @@ public sealed class ThemeComponentTokens
     public AudioSpectrumStyle SpectrumStyle { get; set; } = AudioSpectrumStyle.Bars;
     public bool ShowSpectrumBaseline { get; set; } = true;
     public double SpectrumBaselineThickness { get; set; } = DesktopExperienceRules.DefaultSpectrumBaselineThickness;
+    public double SpectrumOpacity { get; set; } = DesktopExperienceRules.DefaultSpectrumOpacity;
     public bool ShowWeatherTopLine { get; set; } = true;
+    public bool ShowPeripheralBatteryHeader { get; set; } = true;
     public double CornerRadius { get; set; } = WidgetAppearanceRules.DefaultCornerRadius;
     public DesktopInformationDensity Density { get; set; } = DesktopInformationDensity.Standard;
     public WidgetAppearanceState Appearance { get; set; } = new();
@@ -122,6 +127,7 @@ public sealed class ThemeBindings
     public TopBarPerformanceStyle? TopBarPerformanceStyle { get; set; }
     public TopBarClockStyle? TopBarClockStyle { get; set; }
     public TopBarAttentionStyle? TopBarAttentionStyle { get; set; }
+    public TopBarLyricAlignment? TopBarLyricAlignment { get; set; }
     public bool? TopBarTrayIconOnly { get; set; }
     public bool TopBarFollowCardLook { get; set; } = true;
     public string TopBarSurfaceColor { get; set; } = TopBarState.DefaultSurfaceColor;

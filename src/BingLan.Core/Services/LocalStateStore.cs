@@ -37,11 +37,19 @@ public sealed class LocalStateStore
     private Task<Exception?>? _deferredWriter;
     private byte[]? _lastSavedState;
     private byte[]? _lastValidBackupState;
+    private readonly bool _preloadBackupInBackground;
+    // Guards the background read of .bak; a save takes it before writing so the read never
+    // holds the file while it is replaced, and a result read before that write is discarded.
+    private readonly object _backupPreloadGate = new();
+    private int _backupPreloadGeneration;
+    private byte[]? _preloadedBackupState;
+    private Task? _backupPreloadTask;
     private (byte[] Bytes, string Path)? _stateArchive;
     private bool _loadedFromUnavailableState;
 
-    public LocalStateStore(string? dataDirectory = null)
+    public LocalStateStore(string? dataDirectory = null, bool preloadBackupInBackground = false)
     {
+        _preloadBackupInBackground = preloadBackupInBackground;
         DataDirectory = dataDirectory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "BingLanWidgets");
@@ -61,10 +69,21 @@ public sealed class LocalStateStore
             Directory.CreateDirectory(DataDirectory);
             ApplyPendingRestore();
             _loadedFromUnavailableState = false;
+            InvalidateBackupPreload();
 
             var primary = ReadStateFile(StatePath);
             if (primary.State is { } state)
             {
+                if (primary.SchemaVersion == AppState.CurrentSchemaVersion && !primary.MigratedDates)
+                {
+                    // Validated in full just now, so the first save can compare bytes instead
+                    // of deserializing the file again.
+                    _lastSavedState = primary.Bytes;
+                    if (_preloadBackupInBackground)
+                    {
+                        StartBackupPreload(StatePath + ".bak");
+                    }
+                }
                 if (primary.SchemaVersion > AppState.CurrentSchemaVersion)
                 {
                     TryArchiveState(NewerSchemaBackup, primary.Bytes!);
@@ -280,7 +299,7 @@ public sealed class LocalStateStore
                 && primary.Bytes is not null
                 && bytes.AsSpan().SequenceEqual(primary.Bytes))
             {
-                var existingBackup = ReadStateFile(backupPath, _lastValidBackupState);
+                var existingBackup = ReadStateFile(backupPath, _lastValidBackupState ?? TakePreloadedBackup());
                 if (existingBackup.Status == StateFileStatus.Valid
                     && existingBackup.SchemaVersion <= AppState.CurrentSchemaVersion)
                 {
@@ -293,6 +312,7 @@ public sealed class LocalStateStore
                 }
             }
 
+            InvalidateBackupPreload();
             Directory.CreateDirectory(DataDirectory);
 
             // 全程只覆盖内容，不写临时文件、不重命名、不删除任何文件。
@@ -328,7 +348,7 @@ public sealed class LocalStateStore
         }
     }
 
-    /// <summary>
+/// <summary>
     /// 原地重写文件内容：打开同一文件、清空、写入，不创建临时文件也不替换文件实体，
     /// 因此不产生任何删除动作（见 SaveCore 里的说明）。
     /// </summary>
@@ -338,6 +358,72 @@ public sealed class LocalStateStore
         stream.SetLength(0);
         stream.Write(bytes, 0, bytes.Length);
         stream.Flush(true);
+    }
+
+    private void StartBackupPreload(string backupPath)
+    {
+        int generation;
+        lock (_backupPreloadGate)
+        {
+            generation = ++_backupPreloadGeneration;
+            _preloadedBackupState = null;
+        }
+
+        _backupPreloadTask = Task.Run(() =>
+        {
+            byte[] bytes;
+            lock (_backupPreloadGate)
+            {
+                if (generation != _backupPreloadGeneration)
+                {
+                    return;
+                }
+                try
+                {
+                    bytes = File.ReadAllBytes(backupPath);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    return;
+                }
+            }
+
+            // Only a fully validated current-version backup may later skip deserialization;
+            // anything else leaves the save to read and judge .bak as before.
+            var backup = ReadStateBytes(bytes);
+            if (backup.Status != StateFileStatus.Valid
+                || backup.SchemaVersion != AppState.CurrentSchemaVersion
+                || backup.MigratedDates)
+            {
+                return;
+            }
+            lock (_backupPreloadGate)
+            {
+                if (generation == _backupPreloadGeneration)
+                {
+                    _preloadedBackupState = bytes;
+                }
+            }
+        });
+    }
+
+    private void InvalidateBackupPreload()
+    {
+        lock (_backupPreloadGate)
+        {
+            _backupPreloadGeneration++;
+            _preloadedBackupState = null;
+        }
+    }
+
+    private byte[]? TakePreloadedBackup()
+    {
+        lock (_backupPreloadGate)
+        {
+            var bytes = _preloadedBackupState;
+            _preloadedBackupState = null;
+            return bytes;
+        }
     }
 
     private static void ThrowIfUnavailable(StateFile file)
@@ -424,7 +510,7 @@ public sealed class LocalStateStore
         lock (_saveGate)
         {
             SaveCore(() => SerializeState(state));
-            return WriteBackup(DailyBackupPrefix, _lastSavedState!);
+            return WriteBackup(DailyBackupPrefix, _lastSavedState!, now);
         }
     }
 
@@ -470,7 +556,10 @@ public sealed class LocalStateStore
         }
         var informationCards = DesktopExperienceRules.ComponentOrder
             .Where(kind => kind is DesktopComponentKind.TimeDate or DesktopComponentKind.Greeting
-                or DesktopComponentKind.Weather or DesktopComponentKind.Performance or DesktopComponentKind.AudioVisualizer)
+                or DesktopComponentKind.Weather or DesktopComponentKind.Performance
+                or DesktopComponentKind.AudioVisualizer
+                or DesktopComponentKind.PeripheralBattery
+                or DesktopComponentKind.FocusAssistant)
             .Count(kind => state.DesktopExperience.GetComponent(kind).IsVisible);
         var cards = informationCards + state.TodoWidgets.Count + state.NoteWidgets.Count + state.FileBoxes.Count;
         return new BackupSummary(
@@ -560,10 +649,10 @@ public sealed class LocalStateStore
         _stateArchive = (bytes, WriteBackup(prefix, bytes));
     }
 
-    private string WriteBackup(string prefix, byte[] bytes)
+    private string WriteBackup(string prefix, byte[] bytes, DateTime? stampNow = null)
     {
         Directory.CreateDirectory(BackupDirectory);
-        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+        var stamp = (stampNow ?? DateTime.Now).ToString("yyyyMMdd-HHmmss");
         var path = Path.Combine(BackupDirectory, $"{prefix}-{stamp}.json");
         for (var suffix = 2; File.Exists(path); suffix++)
         {
@@ -1353,6 +1442,8 @@ public sealed class LocalStateStore
 
         state.DesktopExperience ??= DesktopExperienceRules.CreateDefault();
         DesktopExperienceRules.Normalize(state.DesktopExperience);
+        state.FocusAssistant ??= new FocusAssistantState();
+        FocusAssistantRules.Normalize(state.FocusAssistant);
         state.Dock ??= new DockState();
         DockPinRules.Normalize(state.Dock);
         state.TopBar ??= new TopBarState();
@@ -1468,6 +1559,36 @@ public sealed class LocalStateStore
         if (state.SchemaVersion < 76)
         {
             state.Dock.HoverWindowPreview = true;
+        }
+        if (state.SchemaVersion < 77)
+        {
+            // v0.9.11 changed TodoWidgetState.CarryOverIncomplete to default true,
+            // but pre-v77 files had serialized false under the old default so upgraded
+            // users still saw an empty Today list on the next day.
+            foreach (var todo in state.TodoWidgets)
+            {
+                todo.CarryOverIncomplete = true;
+            }
+        }
+        if (state.SchemaVersion < 78)
+        {
+            // Opt-in desktop cards (peripheral battery, focus timer) and TopBar media/lyrics stay
+            // strictly off when upgrading from pre-v78 configs; never auto-create new visible cards
+            // or opt existing users into audible/topmost alerts or online lyrics.
+            state.DesktopExperience.GetComponent(DesktopComponentKind.PeripheralBattery).IsVisible = false;
+            state.DesktopExperience.GetComponent(DesktopComponentKind.FocusAssistant).IsVisible = false;
+            if (state.MultiScreen is not null)
+            {
+                foreach (var screen in state.MultiScreen.Screens.Values)
+                {
+                    screen.Experience.GetComponent(DesktopComponentKind.PeripheralBattery).IsVisible = false;
+                    screen.Experience.GetComponent(DesktopComponentKind.FocusAssistant).IsVisible = false;
+                }
+            }
+            state.FocusAssistant.AlertSound = false;
+            state.FocusAssistant.AlertTopMost = false;
+            state.TopBar.Modules.Lyrics = false;
+            state.TopBar.OnlineLyricsEnabled = false;
         }
         state.UnclaimedDesktopDismissedPaths = UnclaimedDesktopRules.NormalizePaths(
             state.UnclaimedDesktopDismissedPaths);
