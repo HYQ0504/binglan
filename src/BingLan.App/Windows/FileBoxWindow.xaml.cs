@@ -1993,14 +1993,19 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
 
-        RunSystemDrag(button, draggedTiles);
+        RunSystemDrag(button, draggedTiles, preferMove: true);
     }
 
     /// <summary>
     /// 系统拖放这条路：拖出盒子、跨盒子、拖到资源管理器/Dock 时用。
     /// 内部换位默认走 PointerDrag，不走这里。
     /// </summary>
-    private void RunSystemDrag(DependencyObject source, List<FileTile> draggedTiles)
+    /// <param name="preferMove">
+    /// 只对资源管理器写 Preferred DropEffect = Move：同目录拖放等于原地不动，不会多出副本；
+    /// 得分不同的目录才是真的"移出去"。聊天窗口（微信/QQ）看到这个标记会拒收，
+    /// 所以给它们一律不写，让目标按自己的默认（复制）处理。
+    /// </param>
+    private void RunSystemDrag(DependencyObject source, List<FileTile> draggedTiles, bool preferMove)
     {
         var externalPaths = draggedTiles
             .Where(item => !item.IsShellEntry && !item.IsMissing)
@@ -2016,10 +2021,14 @@ public partial class FileBoxWindow : WidgetWindowBase
         {
             data.SetData(System.Windows.DataFormats.FileDrop, externalPaths);
 
-            // 不写这个的话，落到资源管理器/桌面会按“复制”处理：
-            // 桌面上的快捷方式会在 E:\桌面 多出一份同名副本（之前就重复出过一个微信）。
-            var preferred = new System.IO.MemoryStream(BitConverter.GetBytes((int)System.Windows.DragDropEffects.Move));
-            data.SetData("Preferred DropEffect", preferred);
+            // 只有去资源管理器（桌面、文件夹）才写 Move：同一目录拖放就是原地不动、
+            // 不会在 E:\桌面 多出同名副本。写给别人（微信、QQ 这类聊天窗口）会被直接拒收，
+            // 它们看到是"移动别人的文件"就不接，所以那一路一律不写，让它们按复制处理。
+            if (preferMove)
+            {
+                var preferred = new System.IO.MemoryStream(BitConverter.GetBytes((int)System.Windows.DragDropEffects.Move));
+                data.SetData("Preferred DropEffect", preferred);
+            }
         }
 
         _isTileOrFileDragActive = true;

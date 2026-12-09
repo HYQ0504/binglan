@@ -56,6 +56,24 @@ public sealed partial class FileBoxWindow
 
     private PointerDragState? _pointerDrag;
 
+    /// <summary>
+    /// 浏览器拿到文件就是直接传给网页（邮箱附件、上传框、网盘），误拖一下就会真发出去。
+    /// 所以浏览器这一格要多停一会儿才放行：快拖快放是"顺手甩出去"，不算要上传。
+    /// </summary>
+    private const int BrowserHandoffDelayMs = 400;
+
+    /// <summary>当前指针压在哪个外部进程上，以及从什么时候开始压着（毫秒 tick）。</summary>
+    private uint _externalHoverPid;
+
+    private long _externalHoverSince;
+
+    private static readonly HashSet<string> BrowserProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "chrome", "msedge", "firefox", "brave", "opera", "vivaldi",
+        "360se", "360chrome", "360browser", "qqbrowser", "sogouexplorer",
+        "liebao", "maxthon", "ucbrowser", "chromium",
+    };
+
     private Border? _dragSurface;
 
     private FileTile? _folderHoverTarget;
@@ -175,6 +193,49 @@ public sealed partial class FileBoxWindow
 
         // 指针还在本盒内就继续锁着；一旦压到另一个收纳盒，这一层放行并让目标盒亮起来。
         UpdateCrossBoxTarget();
+
+        // 压到别的进程身上了（微信、QQ、资源管理器、浏览器）：盒子不再管，交给系统拖放。
+        // 别的收纳盒属于本进程，会在上面被当成跨盒搬移，走不到这里。
+        if (_crossBoxTarget is null && TryResolveExternalProcess(out var externalPid, out var externalName))
+        {
+            if (BrowserProcesses.Contains(externalName))
+            {
+                if (externalPid != _externalHoverPid)
+                {
+                    _externalHoverPid = externalPid;
+                    _externalHoverSince = Environment.TickCount64;
+                    FollowPointer(drag, PointerInListClamped());
+                    e.Handled = true;
+                    return;
+                }
+
+                if (Environment.TickCount64 - _externalHoverSince < BrowserHandoffDelayMs)
+                {
+                    // 还没停够：图标继续贴在本盒边缘等，浏览器收不到东西。
+                    FollowPointer(drag, PointerInListClamped());
+                    e.Handled = true;
+                    return;
+                }
+            }
+
+            if (externalName.Equals("explorer", StringComparison.OrdinalIgnoreCase))
+            {
+                // 资源管理器（桌面、普通文件夹）：一律不接。交出去的话它会把这一下当成
+                // 「从外部来源移动文件」，同目录时弹「源文件名和目标文件名相同」的确认框，
+                // 别的目录时又把文件真搬走。盒子里的条目本来就在桌面上，这里直接回弹，
+                // 等于什么都没发生，也不会有任何弹窗。
+                FinishPointerDrag(commit: false);
+                e.Handled = true;
+                return;
+            }
+
+            HandOffToSystemDrag(preferMove: false);
+            e.Handled = true;
+            return;
+        }
+
+        _externalHoverPid = 0;
+
         var screenPoint = ClampIntoBox(e.GetPosition(this));
         var pointer = PointerInListClamped();
         FollowPointer(drag, pointer);
@@ -221,6 +282,71 @@ public sealed partial class FileBoxWindow
     }
 
     private static Point ToPoint(Vector vector) => new(vector.X, vector.Y);
+
+    /// <summary>
+    /// 交棒给系统拖放：先停掉内部跟手（图标复位、放开鼠标捕获、收掉盒子这边的拖放状态），
+    /// 下一拍再用系统拖放从当前指针位置接管。别在 MouseMove 里直接调 DoDragDrop，
+    /// 那层模态循环会卡在自己的消息处理中间。
+    /// </summary>
+    private void HandOffToSystemDrag(bool preferMove)
+    {
+        if (_pointerDrag is not { } drag)
+        {
+            return;
+        }
+
+        var tiles = drag.Tiles;
+        FinishPointerDrag(commit: false);
+        Dispatcher.BeginInvoke(
+            new Action(() => RunSystemDrag(this, tiles, preferMove)),
+            System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    /// <summary>指针下面压着别的进程的窗口时返回 true，并给出那个进程的名字。</summary>
+    private static bool TryResolveExternalProcess(out uint processId, out string processName)
+    {
+        processId = 0;
+        processName = string.Empty;
+        if (!GetCursorPos(out var cursor))
+        {
+            return false;
+        }
+
+        var hwnd = WindowFromPoint(cursor);
+        if (hwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        GetWindowThreadProcessId(hwnd, out var owner);
+        if (owner == 0 || owner == (uint)Environment.ProcessId)
+        {
+            // 本程序的窗口（另一个收纳盒、顶栏、Dock）不算外部目标，跨盒搬移在上一层处理。
+            return false;
+        }
+
+        try
+        {
+            processName = System.Diagnostics.Process.GetProcessById((int)owner).ProcessName;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+
+        processId = owner;
+        return processName.Length > 0;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(NativePoint point);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
 
     /// <summary>
     /// 「放进文件夹」和「换位」给两套完全不同的动作，免得手上一模一样分不清：
@@ -348,6 +474,7 @@ public sealed partial class FileBoxWindow
 
 
         _pointerDrag = null;
+        _externalHoverPid = 0;
         DetachPointerDragHandlers();
         ReleaseDragCursorClip();
         if (Mouse.Captured == this)
