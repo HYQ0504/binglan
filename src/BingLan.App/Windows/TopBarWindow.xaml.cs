@@ -304,7 +304,11 @@ public sealed partial class TopBarWindow : Window
     // 拖动调宽后紧跟的那次 Click 要吞掉，否则松手会把任务管理器打开。
     private DateTime _performanceClickSuppressUntil;
     private TopBarAppBarController? _appBar;
-    private PerformanceSnapshot? _lastSnapshot;
+    // 顶栏会因为主题、显示器、显隐等原因整个重建，新实例的实例字段是空的，
+    // 第一帧就只剩占位符「…」，看着像"性能模块坏了"。快照跟着采样器走，
+    // 存成静态的，重建出来的新窗口直接接上上一份读数，不再闪那一下。
+    private static PerformanceSnapshot? s_lastSnapshot;
+    private PerformanceSnapshot? _lastSnapshot = s_lastSnapshot;
     private TopBarSystemFacts? _facts;
     private Popup? _todoFlyout;
     private Popup? _clockFlyout;
@@ -989,6 +993,7 @@ public sealed partial class TopBarWindow : Window
 
     private void OnSampled(PerformanceSnapshot snapshot)
     {
+        s_lastSnapshot = snapshot;
         _lastSnapshot = snapshot;
         if (_sessionLocked)
         {
