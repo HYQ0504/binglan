@@ -107,6 +107,13 @@ internal sealed class WindowEventWatcher : IDisposable
             MuteWindowTransitions(message.Window);
         }
 
+        if (message.EventType == DockNativeMethods.EventSystemForeground)
+        {
+            // A window that comes to the front is fully drawn now, and it is exactly the window
+            // the user may minimize next: keep its picture for the Genie flight.
+            WindowFrameCache.Capture(message.Window);
+        }
+
         if (message.EventType == DockNativeMethods.EventSystemMinimizeStart && message.Window != 0)
         {
             var minimizedWindow = message.Window;

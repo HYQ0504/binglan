@@ -114,6 +114,20 @@ internal sealed class DockGenieFlight : Window
         PixelRect slot,
         double dpi,
         Action? arrived)
+        => TryFly(handle, window, slot, dpi, picture: null, arrived);
+
+    /// <summary>
+    /// Same flight, but from an already captured picture: a window that minimized itself is
+    /// gone from the screen by the time the dock hears about it, so its last front picture is
+    /// used instead of reading the window again.
+    /// </summary>
+    internal static bool TryFly(
+        nint handle,
+        PixelRect window,
+        PixelRect slot,
+        double dpi,
+        BitmapSource? picture,
+        Action? arrived)
     {
         var width = window.Right - window.Left;
         var height = window.Bottom - window.Top;
@@ -122,8 +136,8 @@ internal sealed class DockGenieFlight : Window
             return false;
         }
 
-        var picture = Capture(handle, width, height);
-        if (picture is null)
+        var frame = picture ?? Capture(handle, width, height);
+        if (frame is null)
         {
             Trace($"genie fallback {width}x{height} (capture)");
             return false;
@@ -145,7 +159,7 @@ internal sealed class DockGenieFlight : Window
             Bottom = slot.Bottom
         };
 
-        var flight = new DockGenieFlight(handle, picture, from, to, scale, arrived);
+        var flight = new DockGenieFlight(handle, frame, from, to, scale, arrived);
         if (!flight.Start(from, to))
         {
             Trace("genie fallback (window)");
@@ -361,7 +375,7 @@ internal sealed class DockGenieFlight : Window
     /// window cannot be read, or when the frame comes back almost black (hardware-accelerated
     /// surfaces the GDI path cannot see), so the caller can fall back to the icon card.
     /// </summary>
-    private static BitmapSource? Capture(nint window, int width, int height)
+    internal static BitmapSource? Capture(nint window, int width, int height)
     {
         nint screenDc = 0;
         nint memoryDc = 0;
@@ -448,6 +462,7 @@ internal sealed class DockGenieFlight : Window
                 side / (double)Math.Max(1, frame.PixelWidth),
                 side / (double)Math.Max(1, frame.PixelHeight)));
         var pixels = new byte[side * side * 4];
+        small.Freeze();
         small.CopyPixels(pixels, side * 4, 0);
 
         long total = 0;

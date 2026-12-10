@@ -1821,8 +1821,9 @@ public partial class IceBlueDockWindow : Window
     }
 
     /// <summary>
-    /// A window minimizing on its own (its title bar button, Win+D) still lands in the dock
-    /// without a flight; the icon just takes it in.
+    /// A window minimizing on its own (its title bar button, Win+D) flies to its dock icon as
+    /// well, from the picture kept while it was in front; when there is no such picture the
+    /// icon simply takes it in.
     /// </summary>
     private void PlayMinimizeReceived(nint handle)
     {
@@ -1836,10 +1837,62 @@ public partial class IceBlueDockWindow : Window
             return;
         }
 
-        if (FindPartsForWindow(handle) is { } parts)
+        if (FindPartsForWindow(handle) is not { } parts)
         {
+            return;
+        }
+
+        if (TryFlyMinimizeToIcon(handle, parts))
+        {
+            return;
+        }
+
+        StartReceive(parts);
+    }
+
+    /// <summary>
+    /// Runs the Genie flight for a window that minimized itself, using the picture cached while
+    /// it was in front. Returns false when there is nothing to fly.
+    /// </summary>
+    private bool TryFlyMinimizeToIcon(nint handle, DockButtonParts parts)
+    {
+        if (!SystemAnimationGate.IsAnimationEnabled()
+            || !Services.WindowFrameCache.TryTake(handle, out var picture, out var source)
+            || picture is null)
+        {
+            return false;
+        }
+
+        var dpi = VisualTreeHelper.GetDpi(this).DpiScaleX * 96d;
+        var center = parts.Button.PointToScreen(
+            new Point(parts.Button.ActualWidth / 2d, parts.Button.ActualHeight / 2d));
+        var half = _effectiveIconSize * (dpi / 96d) / 2d;
+        var target = new PixelRect(
+            (int)Math.Round(center.X - half),
+            (int)Math.Round(center.Y - half),
+            (int)Math.Round(center.X + half),
+            (int)Math.Round(center.Y + half));
+
+        _flightHandle = handle;
+        SystemAnimationGate.Suppress();
+
+        void Landed()
+        {
+            if (_flightHandle == handle)
+            {
+                _flightHandle = 0;
+            }
             StartReceive(parts);
         }
+
+        if (DockGenieFlight.TryFly(handle, source, target, dpi, picture, Landed))
+        {
+            return true;
+        }
+
+        // The flight never started, so nothing will land: let the icon take the window in now.
+        _flightHandle = 0;
+        return false;
     }
 
     private DockButtonParts? FindPartsForWindow(nint handle)
