@@ -2918,10 +2918,13 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
         _state.TopBar.IsEnabled || _topBar.HasConfiguredTargets();
 
     private bool IsTaskbarFullHideBlockingDesktopIconsHide() =>
+        // 用户自己勾的「完全隐藏」维持原来的保护；由清爽桌面联动起的全隐藏，
+        // 在双击桌面临时看图标期间不算数，否则「显示图标时隐藏顶栏」会失效。
         _state.Taskbar.FullHide
-        || _taskbarFullHide.IsActive
-        || _taskbarFullHide.NeedsRestore
-        || (!_interactiveQa && _fullHideRecoveryPending);
+        || (!_temporaryNativeDesktopActive
+            && (_taskbarFullHide.IsActive
+                || _taskbarFullHide.NeedsRestore
+                || (!_interactiveQa && _fullHideRecoveryPending)));
 
     private bool IsTopBarSuppressedOnlyByDesktopIcons() =>
         !_state.Taskbar.FullHide
@@ -3450,6 +3453,8 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
                 _widgetsHiddenByNativeToggle = hidWidgets;
                 _nativeToggleVersion = _desktopToggleVersion;
                 ApplyTaskbarAutoHideForIcons(true);
+                // 临时显示桌面图标时，任务栏要跟着回来（清爽桌面联动的那份完全隐藏先撤掉）。
+                await ApplyTaskbarModeAsync();
                 await SyncTopBarDesktopIconsAsync();
             }
             else
@@ -3462,6 +3467,8 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
                 _temporaryNativeDesktopActive = false;
                 RestoreWidgetsHiddenByNativeToggle();
                 ApplyTaskbarAutoHideForIcons(false);
+                // 图标重新藏回去，任务栏跟着再收掉。
+                await ApplyTaskbarModeAsync();
                 await SyncTopBarDesktopIconsAsync();
             }
         }
