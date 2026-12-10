@@ -202,6 +202,19 @@ internal sealed class TaskbarMinimizeFocusGuard : IDisposable
         _minimizingWindow = window;
         _lastMinimizeTick = receivedAt;
         _inputTickAtMinimize = inputTick;
+
+        // When this minimize empties the desktop, Windows would hand the foreground to the
+        // auto-hide taskbar and slide it out. Give the desktop the foreground now, while the
+        // window is still starting to minimize, so the taskbar never becomes the active window.
+        if (!pointerInTaskbar
+            && (TaskbarAdapter.IsWindowsAutoHideOn() || _isFullHideActive())
+            && !HasVisibleApplicationWindow(DockNativeMethods.GetShellWindow(), window)
+            && ForceForegroundWindow(DockNativeMethods.GetShellWindow()))
+        {
+            CancelPendingMinimize();
+            return;
+        }
+
         _settleTimer.Stop();
         _settleTimer.Start();
     }
@@ -308,12 +321,14 @@ internal sealed class TaskbarMinimizeFocusGuard : IDisposable
         return applied;
     }
 
-    private static bool HasVisibleApplicationWindow(nint shellWindow)
+    private static bool HasVisibleApplicationWindow(nint shellWindow, nint exceptWindow = 0)
     {
         var found = false;
         DockNativeMethods.EnumWindows((window, _) =>
         {
-            found = !DockNativeMethods.IsIconic(window)
+            found = window != exceptWindow
+                && !DockNativeMethods.IsIconic(window)
+                && DockNativeMethods.IsWindowVisible(window)
                 && WindowCatalog.ShouldInclude(window, shellWindow)
                 && !ShellSurfaceWindows.IsShellSurface(ClassNameOf(window));
             return !found;
