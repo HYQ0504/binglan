@@ -1778,26 +1778,22 @@ public partial class IceBlueDockWindow : Window
             (int)Math.Round(center.Y + half));
 
         // Windows' own minimize animation heads for the hidden taskbar button; the dock
-        // switches it off for this one minimize and draws the flight itself.
+        // switches it off for this one minimize and draws the card itself.
         _flightHandle = handle;
         SystemAnimationGate.Suppress();
-
-        void Landed()
-        {
-            if (_flightHandle == handle)
+        DockMinimizeFlight.Fly(
+            parts.Icon.Source,
+            source,
+            target,
+            dpi,
+            () =>
             {
-                _flightHandle = 0;
-            }
-            StartReceive(parts);
-        }
-
-        // The window's own picture, bending into its icon (the genie geometry ported from
-        // crafter-station/Muelle). The icon card remains the fallback for surfaces GDI
-        // cannot read, so a window never loses its flight entirely.
-        if (!DockGenieFlight.TryFly(handle, source, target, dpi, Landed))
-        {
-            DockMinimizeFlight.Fly(parts.Icon.Source, source, target, dpi, Landed);
-        }
+                if (_flightHandle == handle)
+                {
+                    _flightHandle = 0;
+                }
+                StartReceive(parts);
+            });
     }
 
     private static DockButtonParts? FindPartsForItem(IEnumerable<DockButtonParts> buttons, DockItem item)
@@ -1821,9 +1817,8 @@ public partial class IceBlueDockWindow : Window
     }
 
     /// <summary>
-    /// A window minimizing on its own (its title bar button, Win+D) flies to its dock icon as
-    /// well, from the picture kept while it was in front; when there is no such picture the
-    /// icon simply takes it in.
+    /// A window minimizing on its own (its title bar button, Win+D) still lands in the dock
+    /// without a flight; the icon just takes it in.
     /// </summary>
     private void PlayMinimizeReceived(nint handle)
     {
@@ -1837,62 +1832,10 @@ public partial class IceBlueDockWindow : Window
             return;
         }
 
-        if (FindPartsForWindow(handle) is not { } parts)
+        if (FindPartsForWindow(handle) is { } parts)
         {
-            return;
-        }
-
-        if (TryFlyMinimizeToIcon(handle, parts))
-        {
-            return;
-        }
-
-        StartReceive(parts);
-    }
-
-    /// <summary>
-    /// Runs the Genie flight for a window that minimized itself, using the picture cached while
-    /// it was in front. Returns false when there is nothing to fly.
-    /// </summary>
-    private bool TryFlyMinimizeToIcon(nint handle, DockButtonParts parts)
-    {
-        if (!SystemAnimationGate.IsAnimationEnabled()
-            || !Services.WindowFrameCache.TryTake(handle, out var picture, out var source)
-            || picture is null)
-        {
-            return false;
-        }
-
-        var dpi = VisualTreeHelper.GetDpi(this).DpiScaleX * 96d;
-        var center = parts.Button.PointToScreen(
-            new Point(parts.Button.ActualWidth / 2d, parts.Button.ActualHeight / 2d));
-        var half = _effectiveIconSize * (dpi / 96d) / 2d;
-        var target = new PixelRect(
-            (int)Math.Round(center.X - half),
-            (int)Math.Round(center.Y - half),
-            (int)Math.Round(center.X + half),
-            (int)Math.Round(center.Y + half));
-
-        _flightHandle = handle;
-        SystemAnimationGate.Suppress();
-
-        void Landed()
-        {
-            if (_flightHandle == handle)
-            {
-                _flightHandle = 0;
-            }
             StartReceive(parts);
         }
-
-        if (DockGenieFlight.TryFly(handle, source, target, dpi, picture, Landed))
-        {
-            return true;
-        }
-
-        // The flight never started, so nothing will land: let the icon take the window in now.
-        _flightHandle = 0;
-        return false;
     }
 
     private DockButtonParts? FindPartsForWindow(nint handle)
@@ -2514,30 +2457,30 @@ public partial class IceBlueDockWindow : Window
             {
                 return;
             }
-            if (!revealResult.Succeeded && revealResult.OpenTrayRecommended
-                && revealResult.DirectTrayProcessIds is { Count: > 0 } directTrayPids)
+            // QQ and WeChat keep a hidden main window instead of minimizing; showing it again is
+            // the one-click wake, and it touches neither the tray nor the native taskbar.
+            if (!revealResult.Succeeded
+                && revealResult.OpenTrayRecommended
+                && revealResult.DirectTrayProcessIds is { Count: > 0 } hiddenPids
+                && await Services.HiddenWindowWaker.TryWakeAsync(hiddenPids, cancellationToken))
             {
-                var targetExe = System.IO.Path.GetFileName(launchTarget.ExecutablePath) ?? "app";
-                // QQ and friends keep their main window merely hidden while they sit in the tray:
-                // showing it again is the whole wake, and it never touches the taskbar.
-                var shown = await Services.HiddenWindowWaker.TryWakeAsync(directTrayPids, cancellationToken);
                 Services.RuntimeDiagnostics.Record(
                     "Dock.Wake",
-                    $"target={targetExe} path=ShowHiddenWindow pids={directTrayPids.Count} result={(shown ? "ok" : "miss")}");
-                if (shown)
+                    $"target={System.IO.Path.GetFileName(launchTarget.ExecutablePath) ?? "app"} path=ShowHiddenWindow pids={hiddenPids.Count}");
+                return;
+            }
+            if (!revealResult.Succeeded && revealResult.OpenTrayRecommended
+                && revealResult.DirectTrayProcessIds is { Count: > 0 } directTrayPids
+                && !Services.NativeTaskbarProbe.IsCollapsed())
+            {
+                var targetExe = System.IO.Path.GetFileName(launchTarget.ExecutablePath) ?? "app";
+                var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(directTrayPids, cancellationToken);
+                Services.RuntimeDiagnostics.Record(
+                    "Dock.Wake",
+                    $"target={targetExe} path=DirectTray pids={directTrayPids.Count} result={(woke ? "ok" : "fallback")}");
+                if (woke)
                 {
                     return;
-                }
-                if (!Services.NativeTaskbarProbe.IsCollapsed())
-                {
-                    var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(directTrayPids, cancellationToken);
-                    Services.RuntimeDiagnostics.Record(
-                        "Dock.Wake",
-                        $"target={targetExe} path=DirectTray pids={directTrayPids.Count} result={(woke ? "ok" : "fallback")}");
-                    if (woke)
-                    {
-                        return;
-                    }
                 }
             }
             else if (!revealResult.Succeeded)
@@ -2715,12 +2658,12 @@ public partial class IceBlueDockWindow : Window
                 var targetExe = System.IO.Path.GetFileName(targetPin.ExecutablePath) ?? "app";
                 var attentionPids = new HashSet<uint>(instanceProcessIds);
                 if (latest.ProcessId != 0) attentionPids.Add(latest.ProcessId);
-                var shown = await Services.HiddenWindowWaker.TryWakeAsync(attentionPids, cancellationToken);
-                Services.RuntimeDiagnostics.Record(
-                    "Dock.Wake",
-                    $"target={targetExe} path=ShowHiddenWindow pids={attentionPids.Count} result={(shown ? "ok" : "miss")}");
-                if (shown)
+                if (attentionPids.Count > 0
+                    && await Services.HiddenWindowWaker.TryWakeAsync(attentionPids, cancellationToken))
                 {
+                    Services.RuntimeDiagnostics.Record(
+                        "Dock.Wake",
+                        $"target={targetExe} path=ShowHiddenWindow pids={attentionPids.Count}");
                     return;
                 }
                 // Clicking a tray icon or opening the notification area makes Explorer slide the

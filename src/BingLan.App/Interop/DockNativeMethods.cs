@@ -14,11 +14,11 @@ internal static class DockNativeMethods
     internal const uint GaRootOwner = 3;
 
     internal const int SwMinimize = 6;
+    internal const int SwShow = 5;
     // Minimizes without handing the foreground to the next window: SW_MINIMIZE wakes the
     // auto-hidden taskbar (it becomes the next window), which then slides into view.
     internal const int SwShowMinNoActive = 7;
     internal const int SwRestore = 9;
-    internal const int SwShow = 5;
     internal const uint AsfwAny = 0xFFFFFFFF;
 
     internal const uint EventSystemForeground = 0x0003;
@@ -356,13 +356,6 @@ internal static class DockNativeMethods
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool SetForegroundWindow(nint hwnd);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool AttachThreadInput(uint attach, uint attachTo, [MarshalAs(UnmanagedType.Bool)] bool attachFlag);
-
-    [DllImport("kernel32.dll")]
-    internal static extern uint GetCurrentThreadId();
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

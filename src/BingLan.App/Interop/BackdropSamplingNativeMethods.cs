@@ -76,14 +76,4 @@ internal static class BackdropSamplingNativeMethods
     [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool DeleteObject(nint ho);
-
-    /// <summary>
-    /// Renders a window into a memory DC. With <see cref="PwRenderFullContent"/> the whole
-    /// window is painted, including content DWM composites for hardware-accelerated apps.
-    /// </summary>
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool PrintWindow(nint hwnd, nint hdc, uint flags);
-
-    internal const uint PwRenderFullContent = 0x00000002u;
 }

@@ -11,7 +11,6 @@ internal sealed class WindowEventWatcher : IDisposable
     private readonly DispatcherTimer _debounceTimer;
     private readonly DispatcherTimer _reconcileTimer;
     private readonly List<BackgroundWinEventPump.WinEventSubscription> _subscriptions = [];
-    private readonly HashSet<nint> _transitionMutedWindows = [];
     private int _disposed;
     private int _refreshQueued;
     private int _foregroundQueued;
@@ -100,20 +99,6 @@ internal sealed class WindowEventWatcher : IDisposable
         }
         UiDiagnostics.Hit(UiActivity.WindowEvent);
 
-        if (message.EventType == DockNativeMethods.EventObjectCreate
-            || message.EventType == DockNativeMethods.EventObjectShow
-            || message.EventType == DockNativeMethods.EventSystemForeground)
-        {
-            MuteWindowTransitions(message.Window);
-        }
-
-        if (message.EventType == DockNativeMethods.EventSystemForeground)
-        {
-            // A window that comes to the front is fully drawn now, and it is exactly the window
-            // the user may minimize next: keep its picture for the Genie flight.
-            WindowFrameCache.Capture(message.Window);
-        }
-
         if (message.EventType == DockNativeMethods.EventSystemMinimizeStart && message.Window != 0)
         {
             var minimizedWindow = message.Window;
@@ -138,43 +123,6 @@ internal sealed class WindowEventWatcher : IDisposable
             return;
         }
         _dispatcher.BeginInvoke(DispatcherPriority.Background, QueueRefresh);
-    }
-
-    /// <summary>
-    /// Windows aims its own minimize transition at the window's taskbar button, and the dock
-    /// hides the taskbar, so a window minimized by its own title-bar button used to fly toward
-    /// the bottom of the screen and drag the auto-hide bar up with it. Muting the transition per
-    /// window (DWMWA_TRANSITIONS_FORCEDISABLED) means the dock's Genie flight and the icon's
-    /// receive animation are the only motion left. Windows are muted as soon as they appear,
-    /// because the attribute has to be in place before the minimize starts.
-    /// </summary>
-    private void MuteWindowTransitions(nint window)
-    {
-        if (window == 0 || Volatile.Read(ref _disposed) != 0)
-        {
-            return;
-        }
-
-        if (!WindowCatalog.ShouldInclude(window, DockNativeMethods.GetShellWindow()))
-        {
-            return;
-        }
-
-        lock (_transitionMutedWindows)
-        {
-            if (_transitionMutedWindows.Count > 512)
-            {
-                _transitionMutedWindows.Clear();
-            }
-            if (!_transitionMutedWindows.Add(window))
-            {
-                return;
-            }
-        }
-
-        var muted = 1;
-        _ = NativeMethods.DwmSetWindowAttribute(
-            window, NativeMethods.DwmwaTransitionsForcedDisabled, ref muted, sizeof(int));
     }
 
     internal void SetPaused(bool paused)

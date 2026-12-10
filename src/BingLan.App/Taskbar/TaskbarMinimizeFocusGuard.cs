@@ -22,9 +22,6 @@ internal sealed class TaskbarMinimizeFocusGuard : IDisposable
     private const int ObjidWindow = 0;
     private static readonly TimeSpan SettleDelay = TimeSpan.FromMilliseconds(60);
 
-    /// <summary>How soon after a minimize the taskbar's stolen foreground is reclaimed at once.</summary>
-    private const long FastRecoverWindowMs = 300;
-
     private readonly Dispatcher _dispatcher;
     private readonly Func<bool> _hasAttentionFlash;
     private readonly Func<bool> _isFullHideActive;
@@ -156,19 +153,6 @@ internal sealed class TaskbarMinimizeFocusGuard : IDisposable
             {
                 if (TaskbarCornerReveal.IsTaskbarClass(ClassNameOf(message.Window)))
                 {
-                    // The minimize just handed the foreground to the taskbar. Reclaim it in this
-                    // same input turn instead of waiting out the settle delay, so the auto-hide
-                    // bar is stopped before it finishes sliding into view.
-                    if (!_suspended
-                        && Environment.TickCount64 - _lastMinimizeTick <= FastRecoverWindowMs
-                        && !IsPointerInAnyTaskbar()
-                        && (TaskbarAdapter.IsWindowsAutoHideOn() || _isFullHideActive())
-                        && ForceForegroundWindow(DockNativeMethods.GetShellWindow()))
-                    {
-                        CancelPendingMinimize();
-                        return;
-                    }
-
                     if (!_settleTimer.IsEnabled)
                     {
                         _settleTimer.Start();
@@ -202,19 +186,6 @@ internal sealed class TaskbarMinimizeFocusGuard : IDisposable
         _minimizingWindow = window;
         _lastMinimizeTick = receivedAt;
         _inputTickAtMinimize = inputTick;
-
-        // When this minimize empties the desktop, Windows would hand the foreground to the
-        // auto-hide taskbar and slide it out. Give the desktop the foreground now, while the
-        // window is still starting to minimize, so the taskbar never becomes the active window.
-        if (!pointerInTaskbar
-            && (TaskbarAdapter.IsWindowsAutoHideOn() || _isFullHideActive())
-            && !HasVisibleApplicationWindow(DockNativeMethods.GetShellWindow(), window)
-            && ForceForegroundWindow(DockNativeMethods.GetShellWindow()))
-        {
-            CancelPendingMinimize();
-            return;
-        }
-
         _settleTimer.Stop();
         _settleTimer.Start();
     }
@@ -288,47 +259,12 @@ internal sealed class TaskbarMinimizeFocusGuard : IDisposable
         TryReturnFocusToDesktop(foreground, shellWindow, minimizedWindow, recordedInput, deadline);
     }
 
-    /// <summary>
-    /// Sets the foreground window while this process is in the background by briefly attaching to
-    /// the thread that owns the current foreground: Windows only honours SetForegroundWindow for
-    /// a thread that already owns the foreground.
-    /// </summary>
-    private static bool ForceForegroundWindow(nint window)
-    {
-        if (window == 0)
-        {
-            return false;
-        }
-
-        var foreground = DockNativeMethods.GetForegroundWindow();
-        if (foreground == window)
-        {
-            return true;
-        }
-
-        var foregroundThread = foreground != 0
-            ? DockNativeMethods.GetWindowThreadProcessId(foreground, out _)
-            : 0;
-        var ownThread = DockNativeMethods.GetCurrentThreadId();
-        var attached = foregroundThread != 0
-            && foregroundThread != ownThread
-            && DockNativeMethods.AttachThreadInput(ownThread, foregroundThread, true);
-        var applied = DockNativeMethods.SetForegroundWindow(window);
-        if (attached)
-        {
-            DockNativeMethods.AttachThreadInput(ownThread, foregroundThread, false);
-        }
-        return applied;
-    }
-
-    private static bool HasVisibleApplicationWindow(nint shellWindow, nint exceptWindow = 0)
+    private static bool HasVisibleApplicationWindow(nint shellWindow)
     {
         var found = false;
         DockNativeMethods.EnumWindows((window, _) =>
         {
-            found = window != exceptWindow
-                && !DockNativeMethods.IsIconic(window)
-                && DockNativeMethods.IsWindowVisible(window)
+            found = !DockNativeMethods.IsIconic(window)
                 && WindowCatalog.ShouldInclude(window, shellWindow)
                 && !ShellSurfaceWindows.IsShellSurface(ClassNameOf(window));
             return !found;
@@ -346,7 +282,7 @@ internal sealed class TaskbarMinimizeFocusGuard : IDisposable
             && !ShellSurfaceNativeMethods.IsWindowElevated(taskbarWindow)
             && DockNativeMethods.GetForegroundWindow() == taskbarWindow
             && inputTick == ShellSurfaceNativeMethods.GetLastInputTick()
-            && !ForceForegroundWindow(shellWindow)
+            && !DockNativeMethods.SetForegroundWindow(shellWindow)
             && Interlocked.CompareExchange(ref _desktopFocusPending, 1, 0) == 0)
         {
             _ = Task.Run(() => TryFocusDesktopViewAsync(taskbarWindow, shellWindow, minimizedWindow, inputTick, deadline));
