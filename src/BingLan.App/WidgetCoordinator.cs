@@ -1336,6 +1336,8 @@ public sealed partial class WidgetCoordinator : IDisposable
         if (_desktopHidden)
         {
             _desktopHidden = false;
+            // Dock 的“组件已收起”标记要先松开，否则它自己的显示入口仍被挡着。
+            _dock.SetDesktopWidgetsHidden(false);
             foreach (var window in _windowsHiddenFromTray.Where(_windows.Contains)
                          .Where(window => window is not FileBoxWindow { IsUnclaimedDesktop: true }))
             {
@@ -1350,7 +1352,6 @@ public sealed partial class WidgetCoordinator : IDisposable
             }
             _windowsHiddenFromTray.Clear();
             SyncMultiScreenRuntime();
-            _dock.SetDesktopWidgetsHidden(false);
         }
         else
         {
