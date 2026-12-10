@@ -3494,6 +3494,14 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
             ToggleDesktop();
         }
         _widgetsHiddenByNativeToggle = false;
+        if (!_desktopHidden)
+        {
+            // 组件回来了，Dock 也得重新走一遍显示流程：它不在 _windows 里，
+            // 单靠标记解除不会自己现身。
+            _dock.SetDesktopWidgetsHidden(false);
+            _dock.Apply();
+        }
+
         SyncUnclaimedDesktopWindow();
     }
 
