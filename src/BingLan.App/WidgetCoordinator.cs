@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
 using BingLan.App.Dock;
@@ -136,6 +137,19 @@ public sealed partial class WidgetCoordinator : IDisposable
     private bool _isSweepingGoneMappings;
     private bool _sweepGoneAgain;
     private int _fileBoxAutomationRevision;
+    /// <summary>
+    /// 新落到桌面的文件先晾一会儿：人可能马上要打开它、改个名、或者拖去别处。
+    /// 晾够时间、或者人离开电脑之后，才按类型归位；这期间它在「等待收纳」区里
+    /// 看得见、点得开，只是还没被分进某个盒子。
+    /// </summary>
+    private readonly Dictionary<string, long> _pendingAutoCollect = new(StringComparer.OrdinalIgnoreCase);
+    private DispatcherTimer? _pendingAutoCollectTimer;
+    /// <summary>新文件至少要在桌上晾这么久，期间不动它才归位。</summary>
+    private const int AutoCollectMinAgeMs = 180_000;
+    /// <summary>人离开电脑这么久，桌面上的新东西就可以收了（回来时桌面是干净的）。</summary>
+    private const int AutoCollectIdleMs = 120_000;
+    /// <summary>文件最后 60 秒内还在被写，就不算稳定，继续等。</summary>
+    private const int AutoCollectQuietWriteMs = 60_000;
     private static readonly TimeSpan GoneUndoWindow = TimeSpan.FromSeconds(25);
     private IReadOnlyList<(Guid BoxId, IReadOnlyList<FileMappingService.GoneMapping> Gone)>? _goneUndo;
     private DispatcherTimer? _goneUndoTimer;
@@ -5330,6 +5344,7 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
         {
             _mappingWatcher.UpdateImportDirectories([]);
             _mappingWatcher.UpdateWatchedDirectories([]);
+            _pendingAutoCollect.Clear();
         }
     }
 
@@ -5355,6 +5370,10 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
         {
             _mappingWatcher.RequestSweep();
         }
+
+        // 太新的文件不立刻分类：先留在「等待收纳」区，晾够时间或人离开后再归位。
+        EnsurePendingAutoCollectTimer();
+        prepared = DeferFreshEntries(prepared);
         if (prepared.Entries.Count == 0 || !UnclaimedDesktopRules.ShouldAutoCollectIntoOrdinaryBoxes(_state))
         {
             return prepared.TemporarilyHiddenPaths;
@@ -5381,6 +5400,153 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
             }
         }
         return prepared.TemporarilyHiddenPaths;
+    }
+
+    /// <summary>
+    /// 把「刚出现、还在被写、或者人正在用电脑」的条目从这一批里摘出来，记进待归位队列；
+    /// 剩下的照旧按类型归位。摘出来的条目照常出现在「等待收纳」里，看得见也点得开。
+    /// </summary>
+    private PreparedDesktopEntries DeferFreshEntries(PreparedDesktopEntries prepared)
+    {
+        var idle = IdleMilliseconds();
+        var now = Environment.TickCount64;
+        var groups = new Dictionary<DesktopGroupCategory, IReadOnlyList<string>>();
+        var anyDeferred = false;
+        foreach (var (category, paths) in prepared.Entries)
+        {
+            List<string>? kept = null;
+            foreach (var path in paths)
+            {
+                if (ShouldDeferAutoCollect(path, now, idle))
+                {
+                    _pendingAutoCollect.TryAdd(path, now);
+                    anyDeferred = true;
+                    continue;
+                }
+
+                _pendingAutoCollect.Remove(path);
+                (kept ??= []).Add(path);
+            }
+
+            if (kept is { Count: > 0 })
+            {
+                groups[category] = kept;
+            }
+        }
+
+        return anyDeferred ? new PreparedDesktopEntries(groups, prepared.TemporarilyHiddenPaths) : prepared;
+    }
+
+    /// <summary>这一条现在该不该先留在「等待收纳」里。</summary>
+    private bool ShouldDeferAutoCollect(string path, long now, int idleMs)
+    {
+        // 人已经离开电脑了：这时候收是最不容易打断人的，回来看到的是干净桌面。
+        if (idleMs >= AutoCollectIdleMs)
+        {
+            return false;
+        }
+
+        var since = _pendingAutoCollect.TryGetValue(path, out var firstSeen) ? firstSeen : now;
+        if (now - since < AutoCollectMinAgeMs)
+        {
+            return true;
+        }
+
+        // 还在被写（下载中、解压中、Office 存盘中）：接着等。
+        try
+        {
+            var lastWrite = File.Exists(path) ? File.GetLastWriteTime(path) : Directory.GetLastWriteTime(path);
+            return DateTime.Now - lastWrite < TimeSpan.FromMilliseconds(AutoCollectQuietWriteMs);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    private void EnsurePendingAutoCollectTimer()
+    {
+        if (_pendingAutoCollectTimer is not null)
+        {
+            return;
+        }
+
+        _pendingAutoCollectTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        _pendingAutoCollectTimer.Tick += (_, _) => SweepPendingAutoCollect();
+        _pendingAutoCollectTimer.Start();
+    }
+
+    /// <summary>每半分钟看一眼待归位队列：够了就收，文件没了就丢掉这条记录。</summary>
+    private void SweepPendingAutoCollect()
+    {
+        if (_pendingAutoCollect.Count == 0 || _isExiting)
+        {
+            return;
+        }
+
+        var idle = IdleMilliseconds();
+        var now = Environment.TickCount64;
+        var ready = new List<string>();
+        var gone = new List<string>();
+        foreach (var (path, _) in _pendingAutoCollect)
+        {
+            if (!File.Exists(path) && !Directory.Exists(path))
+            {
+                gone.Add(path);
+                continue;
+            }
+
+            if (!ShouldDeferAutoCollect(path, now, idle))
+            {
+                ready.Add(path);
+            }
+        }
+
+        foreach (var path in gone)
+        {
+            _pendingAutoCollect.Remove(path);
+        }
+
+        if (ready.Count > 0)
+        {
+            _ = ImportNewDesktopEntriesGuarded(ready);
+        }
+    }
+
+    private async Task ImportNewDesktopEntriesGuarded(IReadOnlyList<string> paths)
+    {
+        try
+        {
+            await ImportNewDesktopEntries(paths);
+        }
+        catch (Exception)
+        {
+            // 这一轮没收成不算错，下一轮定时器或文件事件还会再来。
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInputInfo
+    {
+        public uint Size;
+
+        public uint Time;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LastInputInfo info);
+
+    /// <summary>距离上一次键盘/鼠标输入过了多少毫秒。</summary>
+    private static int IdleMilliseconds()
+    {
+        var info = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
+        if (!GetLastInputInfo(ref info))
+        {
+            return 0;
+        }
+
+        var elapsed = unchecked((uint)Environment.TickCount64 - info.Time);
+        return elapsed > int.MaxValue ? int.MaxValue : (int)elapsed;
     }
 
     /// <summary>
