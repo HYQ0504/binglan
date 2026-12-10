@@ -483,6 +483,11 @@ public partial class IceBlueDockWindow : Window
         {
             HideFromApp();
         }
+        else if (IsLoaded)
+        {
+            // 恢复时直接走 Dock 自己的显示流程（含动画与把手同步），不能只清标记。
+            ShowDock();
+        }
     }
 
     private void HideFromApp()
