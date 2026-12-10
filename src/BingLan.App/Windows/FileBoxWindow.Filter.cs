@@ -8,12 +8,17 @@ using BingLan.Core.Models;
 namespace BingLan.App.Windows;
 
 /// <summary>
-/// 盒内就地筛选：Ctrl+F 唤出标题栏里的输入框，只过滤当前盒当前页；Esc 清空并退出。
-/// 筛选期间禁止指针拖拽，避免在“只显示一部分”的列表上算重排索引而打乱真实顺序。
+/// 盒内筛选：Ctrl+F 或点放大镜唤出，只管当前盒当前页。
+/// 它默认是“临时看一眼”的东西：输入完一放手（点去别处）就整段结束，列表回到全量，
+/// 不留任何残留状态；确实想筛出一批再操作，按回车“钉住”，列表保持筛选结果，
+/// 标题栏右侧显示“筛选：xxx”，点 ✕ 或收起盒子就清掉。
 /// </summary>
 public partial class FileBoxWindow
 {
     private string _filterText = string.Empty;
+
+    /// <summary>回车钉住的筛选：失焦后仍然生效，直到 ✕、Esc、收起盒子或切页。</summary>
+    private bool _filterLocked;
 
     internal bool HasActiveFilter => _filterText.Length > 0;
 
@@ -37,6 +42,7 @@ public partial class FileBoxWindow
             return;
         }
 
+        _filterLocked = false;
         FilterButton.Visibility = Visibility.Collapsed;
         FilterChip.Visibility = Visibility.Collapsed;
         FilterBox.Text = _filterText;
@@ -47,9 +53,17 @@ public partial class FileBoxWindow
 
     private void FilterButton_Click(object sender, RoutedEventArgs e) => ToggleFilterBox();
 
+    /// <summary>点了“筛选：xxx”这枚胶囊＝回到输入框继续改，不用再去找放大镜。</summary>
+    private void FilterChip_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        ToggleFilterBox();
+        e.Handled = true;
+    }
+
     /// <summary>
-    /// 输入框一失焦就收起来：没输入内容时连放大镜一起还原（原来那条下边框会一直挂在标题栏里），
-    /// 有内容时换成胶囊，筛选继续生效，还能点掉。
+    /// 失焦分两种：没按回车 → 这次筛选到此为止，输入框和筛选一起消失；
+    /// 按过回车 → 收起输入框，换成胶囊，筛选继续。
+    /// 收的时候延到输入之后：点列表里的文件时焦点先走、点击后到，立刻重建列表会让这一下点空。
     /// </summary>
     private void FilterBox_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
@@ -58,14 +72,25 @@ public partial class FileBoxWindow
             return;
         }
 
-        FilterBox.Visibility = Visibility.Collapsed;
-        if (_filterText.Length == 0)
-        {
-            HideFilterBox();
-            return;
-        }
+        Dispatcher.BeginInvoke(
+            new Action(() =>
+            {
+                if (FilterBox.Visibility != Visibility.Visible || FilterBox.IsKeyboardFocusWithin)
+                {
+                    return;
+                }
 
-        ShowFilterChip();
+                FilterBox.Visibility = Visibility.Collapsed;
+                if (_filterLocked && _filterText.Length > 0)
+                {
+                    ShowFilterChip();
+                    return;
+                }
+
+                ResetFilter();
+                ReloadItems();
+            }),
+            System.Windows.Threading.DispatcherPriority.Input);
     }
 
     private void ShowFilterChip()
@@ -81,14 +106,9 @@ public partial class FileBoxWindow
 
     private void FilterChipClose_Click(object sender, RoutedEventArgs e)
     {
+        e.Handled = true;
         FilterChip.Visibility = Visibility.Collapsed;
-        _filterText = string.Empty;
-        FilterBox.Text = string.Empty;
-        if (!IsUnclaimedDesktop && !State.IsCollapsed)
-        {
-            FilterButton.Visibility = Visibility.Visible;
-        }
-
+        ResetFilter();
         ReloadItems();
     }
 
@@ -106,16 +126,16 @@ public partial class FileBoxWindow
             return;
         }
 
-        _filterText = string.Empty;
-        FilterBox.Text = string.Empty;
+        ResetFilter();
         ReloadItems();
     }
 
-    /// <summary>切页、折叠、换盒时把筛选状态收干净，避免筛选跟着跑到别的页。</summary>
+    /// <summary>收起盒子、切页、按 Esc、点 ✕ 都走这里：筛选必须跟着盒子一起结束。</summary>
     internal void ResetFilter()
     {
         FilterBox.Visibility = Visibility.Collapsed;
         FilterChip.Visibility = Visibility.Collapsed;
+        _filterLocked = false;
         if (!IsUnclaimedDesktop && !State.IsCollapsed)
         {
             FilterButton.Visibility = Visibility.Visible;
@@ -133,6 +153,8 @@ public partial class FileBoxWindow
     private void FilterBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         var text = FilterBox.Text.Trim();
+        // 继续改字就回到“还没钉住”的状态：再放开手，这次筛选照样结束。
+        _filterLocked = false;
         if (string.Equals(text, _filterText, StringComparison.Ordinal))
         {
             return;
@@ -147,7 +169,8 @@ public partial class FileBoxWindow
         if (e.Key == Key.Escape)
         {
             e.Handled = true;
-            HideFilterBox();
+            ResetFilter();
+            ReloadItems();
             Keyboard.ClearFocus();
             return;
         }
@@ -155,6 +178,7 @@ public partial class FileBoxWindow
         if (e.Key == Key.Enter)
         {
             e.Handled = true;
+            _filterLocked = _filterText.Length > 0;
             Keyboard.ClearFocus();
         }
     }

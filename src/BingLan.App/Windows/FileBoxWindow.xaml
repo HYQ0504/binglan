@@ -670,6 +670,9 @@
                                 Visibility="Collapsed"
                                 CornerRadius="9"
                                 Background="Transparent"
+                                Cursor="Hand"
+                                ToolTip="点这里继续改筛选"
+                                MouseLeftButtonUp="FilterChip_MouseLeftButtonUp"
                                 BorderThickness="1"
                                 BorderBrush="{Binding WidgetDividerBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}">
                             <StackPanel Orientation="Horizontal">
