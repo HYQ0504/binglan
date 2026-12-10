@@ -18,6 +18,7 @@ internal static class DockNativeMethods
     // auto-hidden taskbar (it becomes the next window), which then slides into view.
     internal const int SwShowMinNoActive = 7;
     internal const int SwRestore = 9;
+    internal const int SwShow = 5;
     internal const uint AsfwAny = 0xFFFFFFFF;
 
     internal const uint EventSystemForeground = 0x0003;

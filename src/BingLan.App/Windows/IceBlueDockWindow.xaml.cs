@@ -2462,17 +2462,29 @@ public partial class IceBlueDockWindow : Window
                 return;
             }
             if (!revealResult.Succeeded && revealResult.OpenTrayRecommended
-                && revealResult.DirectTrayProcessIds is { Count: > 0 } directTrayPids
-                && !Services.NativeTaskbarProbe.IsCollapsed())
+                && revealResult.DirectTrayProcessIds is { Count: > 0 } directTrayPids)
             {
                 var targetExe = System.IO.Path.GetFileName(launchTarget.ExecutablePath) ?? "app";
-                var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(directTrayPids, cancellationToken);
+                // QQ and friends keep their main window merely hidden while they sit in the tray:
+                // showing it again is the whole wake, and it never touches the taskbar.
+                var shown = await Services.HiddenWindowWaker.TryWakeAsync(directTrayPids, cancellationToken);
                 Services.RuntimeDiagnostics.Record(
                     "Dock.Wake",
-                    $"target={targetExe} path=DirectTray pids={directTrayPids.Count} result={(woke ? "ok" : "fallback")}");
-                if (woke)
+                    $"target={targetExe} path=ShowHiddenWindow pids={directTrayPids.Count} result={(shown ? "ok" : "miss")}");
+                if (shown)
                 {
                     return;
+                }
+                if (!Services.NativeTaskbarProbe.IsCollapsed())
+                {
+                    var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(directTrayPids, cancellationToken);
+                    Services.RuntimeDiagnostics.Record(
+                        "Dock.Wake",
+                        $"target={targetExe} path=DirectTray pids={directTrayPids.Count} result={(woke ? "ok" : "fallback")}");
+                    if (woke)
+                    {
+                        return;
+                    }
                 }
             }
             else if (!revealResult.Succeeded)
@@ -2650,6 +2662,14 @@ public partial class IceBlueDockWindow : Window
                 var targetExe = System.IO.Path.GetFileName(targetPin.ExecutablePath) ?? "app";
                 var attentionPids = new HashSet<uint>(instanceProcessIds);
                 if (latest.ProcessId != 0) attentionPids.Add(latest.ProcessId);
+                var shown = await Services.HiddenWindowWaker.TryWakeAsync(attentionPids, cancellationToken);
+                Services.RuntimeDiagnostics.Record(
+                    "Dock.Wake",
+                    $"target={targetExe} path=ShowHiddenWindow pids={attentionPids.Count} result={(shown ? "ok" : "miss")}");
+                if (shown)
+                {
+                    return;
+                }
                 // Clicking a tray icon or opening the notification area makes Explorer slide the
                 // auto-hide taskbar into view, so a dock click leaves the native taskbar alone
                 // whenever it is fully hidden and offers the tray as an explicit next step.
