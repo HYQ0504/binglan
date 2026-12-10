@@ -23,13 +23,15 @@ internal sealed class DockGenieFlight : Window
 {
     /// <summary>DWMWA_TRANSITIONS_FORCEDISABLED: DWM begins/ends transitions are not played.</summary>
     private const int DwmwaTransitionsForcedDisabled = 3;
-    private const double TravelMilliseconds = 300d;
+    private const double TravelMilliseconds = 340d;
     private const int OuterMarginPixels = 24;
-    private const double StripHeightPixels = 9d;
-    private const int MinStripCount = 20;
-    private const int MaxStripCount = 96;
-    private const double BendEnd = 0.5d;
-    private const double SlideStart = 0.15d;
+    private const double StripHeightPixels = 4d;
+    private const int MinStripCount = 32;
+    private const int MaxStripCount = 192;
+    private const double BendEnd = 0.55d;
+    private const double SlideStart = 0.12d;
+    /// <summary>The picture keeps its full strength this far into the flight, then fades.</summary>
+    private const double FadeStart = 0.72d;
 
     private readonly Canvas _canvas = new();
     private readonly List<StripView> _strips = new();
@@ -123,6 +125,7 @@ internal sealed class DockGenieFlight : Window
         var picture = Capture(handle, width, height);
         if (picture is null)
         {
+            Trace($"genie fallback {width}x{height} (capture)");
             return false;
         }
 
@@ -145,6 +148,7 @@ internal sealed class DockGenieFlight : Window
         var flight = new DockGenieFlight(handle, picture, from, to, scale, arrived);
         if (!flight.Start(from, to))
         {
+            Trace("genie fallback (window)");
             return false;
         }
 
@@ -202,6 +206,7 @@ internal sealed class DockGenieFlight : Window
             (int)Math.Round(pixelHeight / StripHeightPixels),
             MinStripCount,
             MaxStripCount);
+        Trace($"genie {pixelWidth}x{pixelHeight} strips={count} scale={_scale:0.##}");
 
         for (var index = 0; index < count; index++)
         {
@@ -220,11 +225,12 @@ internal sealed class DockGenieFlight : Window
                 Source = piece,
                 Stretch = Stretch.Fill,
                 Width = sourceWidth,
-                Height = rows / _scale,
+                // A hair taller than its rows so neighbouring strips never show a seam.
+                Height = rows / _scale + 0.8d,
                 RenderTransformOrigin = new Point(0d, 0d),
                 RenderTransform = new TransformGroup { Children = { scale, offset } }
             };
-            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.Linear);
+            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
 
             _strips.Add(new StripView
             {
@@ -292,7 +298,28 @@ internal sealed class DockGenieFlight : Window
             strip.Offset.Y = (top - originTop) / _scale;
         }
 
-        _canvas.Opacity = 1d - Math.Pow(t, 4d);
+        // Hold the picture at full strength until it is mostly inside the slot, then fade it
+        // out quickly: fading from the very first frame makes the flight look washed out.
+        _canvas.Opacity = t < FadeStart
+            ? 1d
+            : Math.Max(0d, 1d - (t - FadeStart) / (1d - FadeStart) * 0.9d);
+    }
+
+    private static void Trace(string message)
+    {
+        try
+        {
+            var directory = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "BingLanWidgets");
+            System.IO.Directory.CreateDirectory(directory);
+            System.IO.File.AppendAllText(
+                System.IO.Path.Combine(directory, "trace-genie.log"),
+                $"{DateTime.Now:HH:mm:ss.fff} {message}{Environment.NewLine}");
+        }
+        catch (Exception exception) when (exception is System.IO.IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     private static double SmoothStep(double value)
