@@ -1778,22 +1778,26 @@ public partial class IceBlueDockWindow : Window
             (int)Math.Round(center.Y + half));
 
         // Windows' own minimize animation heads for the hidden taskbar button; the dock
-        // switches it off for this one minimize and draws the card itself.
+        // switches it off for this one minimize and draws the flight itself.
         _flightHandle = handle;
         SystemAnimationGate.Suppress();
-        DockMinimizeFlight.Fly(
-            parts.Icon.Source,
-            source,
-            target,
-            dpi,
-            () =>
+
+        void Landed()
+        {
+            if (_flightHandle == handle)
             {
-                if (_flightHandle == handle)
-                {
-                    _flightHandle = 0;
-                }
-                StartReceive(parts);
-            });
+                _flightHandle = 0;
+            }
+            StartReceive(parts);
+        }
+
+        // The window's own picture, bending into its icon (the genie geometry ported from
+        // crafter-station/Muelle). The icon card remains the fallback for surfaces GDI
+        // cannot read, so a window never loses its flight entirely.
+        if (!DockGenieFlight.TryFly(handle, source, target, dpi, Landed))
+        {
+            DockMinimizeFlight.Fly(parts.Icon.Source, source, target, dpi, Landed);
+        }
     }
 
     private static DockButtonParts? FindPartsForItem(IEnumerable<DockButtonParts> buttons, DockItem item)
