@@ -3471,6 +3471,9 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
                 }
                 _temporaryNativeDesktopActive = false;
                 RestoreWidgetsHiddenByNativeToggle();
+                // Dock 不归 _windows 管，组件恢复后再让它显式走一遍自己的显示流程。
+                _dock.SetDesktopWidgetsHidden(false);
+                _dock.Apply();
                 ApplyTaskbarAutoHideForIcons(false);
                 // 顶栏/组件先恢复，再重算任务栏；上一次联动失败留下的标记先清掉再试。
                 await SyncTopBarDesktopIconsAsync();
