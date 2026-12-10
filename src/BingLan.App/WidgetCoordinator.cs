@@ -3468,11 +3468,11 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
                 _temporaryNativeDesktopActive = false;
                 RestoreWidgetsHiddenByNativeToggle();
                 ApplyTaskbarAutoHideForIcons(false);
-                // 图标重新藏回去，任务栏跟着再收掉；上一次联动失败留下的标记先清掉再试。
+                // 顶栏/组件先恢复，再重算任务栏；上一次联动失败留下的标记先清掉再试。
+                await SyncTopBarDesktopIconsAsync();
                 _fullHideFailed = false;
                 _fullHideProblem = null;
                 await ApplyTaskbarModeAsync();
-                await SyncTopBarDesktopIconsAsync();
             }
         }
         finally
@@ -3983,7 +3983,9 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
                 else
                 {
                     var request = _fullHideRequest;
-                    bool MayStart() => request == _fullHideRequest && WantsTaskbarFullHide() && _topBar.HasWindow;
+                    // 顶栏窗口在“双击临时看桌面”切换期间可能刚被重建，这里不再把“窗口已存在”
+                    // 当成硬条件；顶栏是否可用来取回任务栏由下面的 TaskbarFullHideUnavailable 把关。
+                    bool MayStart() => request == _fullHideRequest && WantsTaskbarFullHide();
                     UpdateTaskbarHelpers(suspend: true);
                     await _taskbar.ApplyAsync(TaskbarMode.SystemDefault);
                     if (MayStart() && _taskbar.Problem.Length == 0
@@ -3995,8 +3997,15 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
                         _cleanDesktopFullHideRetry = 0;
                         return;
                     }
-                    if (MayStart())
+                    if (!MayStart())
+                    {
+                        StartupLog.Write("任务栏全隐藏未启动：条件已不成立（可能刚切换桌面）");
+                    }
+                    else
+                    {
+                        StartupLog.Write($"任务栏全隐藏启动失败：taskbarProblem={_taskbar.Problem}");
                         OnTaskbarFullHideFailed("未能启用完全隐藏，请检查 Windows 任务栏和恢复守护程序。", retryable: true, request: request);
+                    }
                 }
             }
             if (!_taskbarFullHide.NeedsRestore && !_isExiting && !_exitRequested && !_sessionEndedHandled)
@@ -4032,7 +4041,8 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
         : Core.Taskbar.TaskbarFullHideRules.UnavailableReason(
             _state.TopBar.IsEnabled, TopBarRules.IsModuleOn(_state.TopBar.Modules, TopBarModuleKind.TrayOverflow),
             TopBarWindow.CanShowTrayPanel && TaskbarNativeMethods.GetSystemMetrics(TaskbarNativeMethods.SmRemoteSession) == 0,
-            _topBar.HasWindow || _gameModeActive || IsTopBarSuppressedOnlyByDesktopIcons());
+            // 顶栏配置开着就算可用：窗口可能正在“临时看桌面”切换中被重建的那一瞬不存在。
+            _state.TopBar.IsEnabled || _topBar.HasWindow || _gameModeActive || IsTopBarSuppressedOnlyByDesktopIcons());
 
     private bool CanRunTaskbarFullHide() => !_gameModeActive && TaskbarFullHideUnavailable() is null;
 
