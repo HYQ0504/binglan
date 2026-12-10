@@ -25,9 +25,9 @@ internal sealed class DockGenieFlight : Window
     private const int DwmwaTransitionsForcedDisabled = 3;
     private const double TravelMilliseconds = 340d;
     private const int OuterMarginPixels = 24;
-    private const double StripHeightPixels = 4d;
-    private const int MinStripCount = 32;
-    private const int MaxStripCount = 192;
+    private const double StripHeightPixels = 8d;
+    private const int MinStripCount = 24;
+    private const int MaxStripCount = 72;
     private const double BendEnd = 0.55d;
     private const double SlideStart = 0.12d;
     /// <summary>The picture keeps its full strength this far into the flight, then fades.</summary>
@@ -39,9 +39,14 @@ internal sealed class DockGenieFlight : Window
     private readonly nint _targetWindow;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly double _scale;
+    // The window's own size in physical pixels: the strips must cover it even when the picture
+    // they show was cached at a smaller size.
+    private readonly double _windowWidth;
+    private readonly double _windowHeight;
     private readonly Edges _from;
     private readonly Edges _to;
     private bool _finished;
+    private int _frames;
 
     private struct Edges
     {
@@ -66,6 +71,8 @@ internal sealed class DockGenieFlight : Window
         Edges from,
         Edges to,
         double scale,
+        double windowWidth,
+        double windowHeight,
         Action? arrived)
     {
         _targetWindow = targetWindow;
@@ -73,6 +80,8 @@ internal sealed class DockGenieFlight : Window
         _to = to;
         _scale = scale;
         _arrived = arrived;
+        _windowWidth = windowWidth;
+        _windowHeight = windowHeight;
 
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -159,13 +168,16 @@ internal sealed class DockGenieFlight : Window
             Bottom = slot.Bottom
         };
 
-        var flight = new DockGenieFlight(handle, frame, from, to, scale, arrived);
+        var clock = Stopwatch.StartNew();
+        var flight = new DockGenieFlight(handle, frame, from, to, scale, width, height, arrived);
+        Trace($"genie build {clock.ElapsedMilliseconds}ms strips={flight._strips.Count}");
         if (!flight.Start(from, to))
         {
             Trace("genie fallback (window)");
             return false;
         }
 
+        Trace($"genie started +{clock.ElapsedMilliseconds}ms");
         return true;
     }
 
@@ -215,12 +227,15 @@ internal sealed class DockGenieFlight : Window
     {
         var pixelWidth = picture.PixelWidth;
         var pixelHeight = picture.PixelHeight;
-        var sourceWidth = pixelWidth / _scale;
+        // Laid out over the window's real size, not the picture's: a cached picture may be a
+        // downscaled copy, and the strips must still cover the window's own rectangle.
+        var stripWidth = _windowWidth / _scale;
+        var stripHeight = _windowHeight / _scale;
         var count = Math.Clamp(
-            (int)Math.Round(pixelHeight / StripHeightPixels),
+            (int)Math.Round(_windowHeight / StripHeightPixels),
             MinStripCount,
             MaxStripCount);
-        Trace($"genie {pixelWidth}x{pixelHeight} strips={count} scale={_scale:0.##}");
+        Trace($"genie {pixelWidth}x{pixelHeight} window={_windowWidth}x{_windowHeight} strips={count} scale={_scale:0.##}");
 
         for (var index = 0; index < count; index++)
         {
@@ -238,13 +253,15 @@ internal sealed class DockGenieFlight : Window
             {
                 Source = piece,
                 Stretch = Stretch.Fill,
-                Width = sourceWidth,
+                Width = stripWidth,
                 // A hair taller than its rows so neighbouring strips never show a seam.
-                Height = rows / _scale + 0.8d,
+                Height = (stripHeight / count) + 0.8d,
                 RenderTransformOrigin = new Point(0d, 0d),
                 RenderTransform = new TransformGroup { Children = { scale, offset } }
             };
-            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+            // Linear is far cheaper than HighQuality for this many strips and looks the same
+            // once they are squeezed into the icon.
+            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.Linear);
 
             _strips.Add(new StripView
             {
@@ -266,6 +283,7 @@ internal sealed class DockGenieFlight : Window
         }
 
         var progress = Math.Clamp(_clock.Elapsed.TotalMilliseconds / TravelMilliseconds, 0d, 1d);
+        _frames++;
         ApplyFrame(progress);
         if (progress >= 1d)
         {
@@ -351,6 +369,7 @@ internal sealed class DockGenieFlight : Window
 
         _finished = true;
         CompositionTarget.Rendering -= OnRendering;
+        Trace($"genie done frames={_frames} at {_clock.ElapsedMilliseconds}ms");
 
         var restored = 0;
         _ = NativeMethods.DwmSetWindowAttribute(
