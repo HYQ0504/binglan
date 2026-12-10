@@ -64,6 +64,7 @@ public sealed partial class WidgetCoordinator : IDisposable
     private bool _fullHideAvailable;
     private bool _fullHideFailed;
     private int _fullHideTransientFailures;
+    private int _cleanDesktopFullHideRetry;
     private bool _fullHideRecoveryPending = true;
     private int _fullHideRequest;
     private string? _fullHideProblem;
@@ -3467,7 +3468,9 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
                 _temporaryNativeDesktopActive = false;
                 RestoreWidgetsHiddenByNativeToggle();
                 ApplyTaskbarAutoHideForIcons(false);
-                // 图标重新藏回去，任务栏跟着再收掉。
+                // 图标重新藏回去，任务栏跟着再收掉；上一次联动失败留下的标记先清掉再试。
+                _fullHideFailed = false;
+                _fullHideProblem = null;
                 await ApplyTaskbarModeAsync();
                 await SyncTopBarDesktopIconsAsync();
             }
@@ -3989,6 +3992,7 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
                         _fullHideTransientFailures = 0;
                         _fullHideFailed = false;
                         _fullHideProblem = null;
+                        _cleanDesktopFullHideRetry = 0;
                         return;
                     }
                     if (MayStart())
@@ -4146,6 +4150,33 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
         _fullHideFailed = true;
         _settingsWindow?.RefreshTaskbarSettings();
         if (!_isApplyingTaskbar && !_taskbarFullHide.NeedsRestore) _ = ApplyTaskbarModeAsync();
+        ScheduleCleanDesktopFullHideRetry();
+    }
+
+    /// <summary>
+    /// 由“清爽桌面”联动起的全隐藏，在桌面窗口刚切换的那几秒容易读不到稳定的任务栏状态而失败。
+    /// 失败后隔几秒再试，最多 4 次；用户自己勾的「完全隐藏」不走这条兜底。
+    /// </summary>
+    private void ScheduleCleanDesktopFullHideRetry()
+    {
+        if (_state.Taskbar.FullHide || !_state.CleanDesktopEnabled || _temporaryNativeDesktopActive) return;
+        if (_cleanDesktopFullHideRetry >= 4) return;
+        _cleanDesktopFullHideRetry++;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(4));
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher is null || dispatcher.HasShutdownStarted) return;
+            dispatcher.BeginInvoke(() =>
+            {
+                if (_isExiting || _exitRequested || _sessionEndedHandled) return;
+                if (_state.Taskbar.FullHide || !_state.CleanDesktopEnabled || _temporaryNativeDesktopActive) return;
+                if (_taskbarFullHide.IsActive || _isApplyingTaskbar) return;
+                _fullHideFailed = false;
+                _fullHideProblem = null;
+                _ = ApplyTaskbarModeAsync();
+            });
+        });
     }
 
     private async Task RetryFullHideStartAsync(int request)
