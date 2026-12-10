@@ -47,7 +47,8 @@ internal static class WindowCommandService
         nint preferredMinimizedHandle = 0,
         CancellationToken cancellationToken = default,
         ElevatedWindowHelperClient? elevatedHelper = null,
-        bool allowElevatedWindowControl = false)
+        bool allowElevatedWindowControl = false,
+        Action<nint>? onMinimizing = null)
     {
         var name = string.IsNullOrWhiteSpace(displayName) ? group.DisplayName : displayName;
         if (group.Windows.Count == 0)
@@ -85,6 +86,12 @@ internal static class WindowCommandService
         {
             var handle = foregroundInGroup!.Handle;
             var elevation = ShellSurfaceNativeMethods.GetWindowElevationStatus(handle);
+            // The dock draws its own flight to the icon; a window the helper cannot reach
+            // never minimizes, so it gets no animation at all.
+            if (elevation == WindowElevationStatus.Normal || allowElevatedWindowControl)
+            {
+                onMinimizing?.Invoke(handle);
+            }
             var minimizeAccepted = DockNativeMethods.ShowWindowAsync(handle, DockNativeMethods.SwMinimize);
             if (!minimizeAccepted)
             {

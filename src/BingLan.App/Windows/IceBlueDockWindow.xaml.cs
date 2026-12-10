@@ -98,6 +98,8 @@ public partial class IceBlueDockWindow : Window
     private bool _trueFullScreenForeground;
     private nint _lastApplicationForeground;
     private readonly Dictionary<uint, nint> _lastMinimizedByPid = [];
+    // The window whose minimize the dock is currently turning into a flight to its icon.
+    private nint _flightHandle;
     private int _invokeGeneration;
     private CancellationTokenSource? _invokeCts;
     private NonActivatingPopupMenu? _openMenu;
@@ -260,6 +262,7 @@ public partial class IceBlueDockWindow : Window
             if (!_closing && handle != 0)
             {
                 RecordMinimizedWindow(handle);
+                PlayMinimizeReceived(handle);
             }
         };
         // The poll cannot catch the maximize click itself; the accessibility event
@@ -1736,6 +1739,169 @@ public partial class IceBlueDockWindow : Window
         translate.BeginAnimation(property, hop);
     }
 
+    /// <summary>
+    /// Turns a dock-initiated minimize into a visible flight from the window to its icon.
+    /// Runs just before the window minimizes, while it still reports its normal rectangle.
+    /// </summary>
+    private void BeginMinimizeFlight(nint handle, DockButtonParts? parts)
+    {
+        if (handle == 0 || parts is null || _closing)
+        {
+            return;
+        }
+
+        if (Motion == MotionLevel.Off
+            || !SystemParameters.ClientAreaAnimation
+            || !SystemAnimationGate.IsAnimationEnabled()
+            || !DockNativeMethods.GetWindowRect(handle, out var rect)
+            || rect.Right <= rect.Left)
+        {
+            return;
+        }
+
+        // The flight is drawn in the dock monitor's scale; a window on another monitor
+        // only gets the icon's receive nudge.
+        if (!IsOnDockMonitor(handle))
+        {
+            return;
+        }
+
+        var source = new PixelRect(rect.Left, rect.Top, rect.Right, rect.Bottom);
+        var dpi = VisualTreeHelper.GetDpi(this).DpiScaleX * 96d;
+        var center = parts.Button.PointToScreen(
+            new Point(parts.Button.ActualWidth / 2d, parts.Button.ActualHeight / 2d));
+        var half = _effectiveIconSize * (dpi / 96d) / 2d;
+        var target = new PixelRect(
+            (int)Math.Round(center.X - half),
+            (int)Math.Round(center.Y - half),
+            (int)Math.Round(center.X + half),
+            (int)Math.Round(center.Y + half));
+
+        // Windows' own minimize animation heads for the hidden taskbar button; the dock
+        // switches it off for this one minimize and draws the card itself.
+        _flightHandle = handle;
+        SystemAnimationGate.Suppress();
+        DockMinimizeFlight.Fly(
+            parts.Icon.Source,
+            source,
+            target,
+            dpi,
+            () =>
+            {
+                if (_flightHandle == handle)
+                {
+                    _flightHandle = 0;
+                }
+                StartReceive(parts);
+            });
+    }
+
+    private static DockButtonParts? FindPartsForItem(IEnumerable<DockButtonParts> buttons, DockItem item)
+    {
+        foreach (var parts in buttons)
+        {
+            if (parts.Button.Item is { } current && current.Key == item.Key)
+            {
+                return parts;
+            }
+        }
+        return null;
+    }
+
+    private bool IsOnDockMonitor(nint window)
+    {
+        var dockHandle = new WindowInteropHelper(this).Handle;
+        return dockHandle == 0
+            || DockNativeMethods.MonitorFromWindow(window, DockNativeMethods.MonitorDefaultToNearest)
+                == DockNativeMethods.MonitorFromWindow(dockHandle, DockNativeMethods.MonitorDefaultToNearest);
+    }
+
+    /// <summary>
+    /// A window minimizing on its own (its title bar button, Win+D) still lands in the dock
+    /// without a flight; the icon just takes it in.
+    /// </summary>
+    private void PlayMinimizeReceived(nint handle)
+    {
+        if (handle == 0 || handle == _flightHandle || _closing)
+        {
+            return;
+        }
+
+        if (Motion == MotionLevel.Off || !SystemParameters.ClientAreaAnimation)
+        {
+            return;
+        }
+
+        if (FindPartsForWindow(handle) is { } parts)
+        {
+            StartReceive(parts);
+        }
+    }
+
+    private DockButtonParts? FindPartsForWindow(nint handle)
+    {
+        foreach (var parts in _itemButtons)
+        {
+            if (parts.Button.Item is { Group: { } group }
+                && group.Windows.Any(window => window.Handle == handle))
+            {
+                return parts;
+            }
+        }
+
+        // A helper process's hidden window still belongs to the app on the dock.
+        DockNativeMethods.GetWindowThreadProcessId(handle, out var processId);
+        if (processId != 0)
+        {
+            foreach (var parts in _itemButtons)
+            {
+                if (parts.Button.Item is { Group: { } group }
+                    && group.Windows.Any(window => window.ProcessId == processId))
+                {
+                    return parts;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The icon absorbs the window: a short push toward the dock's screen edge and a spring
+    /// back, so the movement ends where the app lives instead of at the hidden taskbar.
+    /// </summary>
+    private void StartReceive(DockButtonParts parts)
+    {
+        if (parts.IconHost.RenderTransform is not TranslateTransform translate)
+        {
+            return;
+        }
+
+        var amplitude = Math.Max(4d, DockBounceRules.AmplitudeDip(_effectiveIconSize, Motion) * 0.45d);
+        var (property, peak) = CurrentEdge switch
+        {
+            DockEdge.Left => (TranslateTransform.XProperty, -amplitude),
+            DockEdge.Right => (TranslateTransform.XProperty, amplitude),
+            DockEdge.Top => (TranslateTransform.YProperty, -amplitude),
+            _ => (TranslateTransform.YProperty, amplitude)
+        };
+
+        var absorb = new DoubleAnimationUsingKeyFrames();
+        absorb.KeyFrames.Add(new EasingDoubleKeyFrame(
+            peak, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(70)))
+        {
+            EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+        });
+        absorb.KeyFrames.Add(new EasingDoubleKeyFrame(
+            0d, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(230)))
+        {
+            EasingFunction = new BounceEase { Bounces = 1, Bounciness = 4, EasingMode = EasingMode.EaseOut }
+        });
+        absorb.Duration = new Duration(TimeSpan.FromMilliseconds(230));
+        absorb.FillBehavior = FillBehavior.Stop;
+        translate.BeginAnimation(property, absorb);
+    }
+
     private void UpdateItemButton(DockButtonParts parts, DockItem item)
     {
         var previous = parts.Button.Item;
@@ -2205,7 +2371,8 @@ public partial class IceBlueDockWindow : Window
                 preferredMinimizedHandle: ResolvePreferredMinimizedHandle(item.Group),
                 cancellationToken: cancellationToken,
                 elevatedHelper: ElevatedHelper,
-                allowElevatedWindowControl: _state.AllowElevatedWindowControl);
+                allowElevatedWindowControl: _state.AllowElevatedWindowControl,
+                onMinimizing: handle => BeginMinimizeFlight(handle, FindPartsForItem(_itemButtons, item)));
             if (!IsInvocationCurrent(generation))
             {
                 return;
@@ -2234,7 +2401,8 @@ public partial class IceBlueDockWindow : Window
                     preferredMinimizedHandle: ResolvePreferredMinimizedHandle(refreshedGroup),
                     cancellationToken: cancellationToken,
                     elevatedHelper: ElevatedHelper,
-                    allowElevatedWindowControl: _state.AllowElevatedWindowControl);
+                    allowElevatedWindowControl: _state.AllowElevatedWindowControl,
+                    onMinimizing: handle => BeginMinimizeFlight(handle, FindPartsForItem(_itemButtons, item)));
                 RefreshWindows();
                 if (!IsInvocationCurrent(generation))
                 {

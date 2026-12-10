@@ -573,4 +573,20 @@ internal static class DockNativeMethods
         int dpiType,
         out uint dpiX,
         out uint dpiY);
+
+    internal const uint SpiGetAnimation = 0x0048;
+    internal const uint SpiSetAnimation = 0x0049;
+
+    /// <summary>
+    /// "<c>SystemParametersInfoW</c>" for the minimize/maximize animation switch. The value is an
+    /// <c>int</c> pointed at by <c>value</c>; the setting stays in this session when
+    /// <c>winIni</c> is zero.
+    /// </summary>
+    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SystemParametersInfoAnimation(
+        uint action,
+        uint param,
+        nint value,
+        uint winIni);
 }
