@@ -783,6 +783,7 @@ internal sealed class TaskbarFullHideController : IDisposable
     /// </summary>
     internal async Task<Reveal?> PrepareNativeTrayOverflowAsync()
     {
+        Services.RevealTrace.Write("PrepareNativeTrayOverflow");
         if (!IsActive) return NeedsRestore ? new(null, ready: false) : null;
         var run = _journal!.RunId;
         _nativeTrayCount++;
@@ -823,6 +824,7 @@ internal sealed class TaskbarFullHideController : IDisposable
     /// </summary>
     internal async Task<Reveal?> PrepareHiddenInputAsync()
     {
+        Services.RevealTrace.Write("PrepareHiddenInput");
         if (!IsActive) return NeedsRestore ? new(null, ready: false) : null;
         var run = _journal!.RunId;
         _hiddenInputCount++;
@@ -858,6 +860,7 @@ internal sealed class TaskbarFullHideController : IDisposable
 
     internal async Task<Reveal?> RevealAsync()
     {
+        Services.RevealTrace.Write("Reveal");
         if (!IsActive) return NeedsRestore ? new(null, ready: false) : null;
         var run = _journal!.RunId;
         _revealCount++;
@@ -884,6 +887,7 @@ internal sealed class TaskbarFullHideController : IDisposable
 
     internal async Task<bool> RevealTemporarilyForSwitchAsync(nint monitorHandle = 0, int maxHoldMs = 7500)
     {
+        Services.RevealTrace.Write("RevealTemporarilyForSwitch");
         if (!IsActive || _disposed)
         {
             return false;

@@ -2458,7 +2458,8 @@ public partial class IceBlueDockWindow : Window
                 return;
             }
             if (!revealResult.Succeeded && revealResult.OpenTrayRecommended
-                && revealResult.DirectTrayProcessIds is { Count: > 0 } directTrayPids)
+                && revealResult.DirectTrayProcessIds is { Count: > 0 } directTrayPids
+                && CanRevealHiddenTaskbar?.Invoke() != true)
             {
                 var targetExe = System.IO.Path.GetFileName(launchTarget.ExecutablePath) ?? "app";
                 var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(directTrayPids, cancellationToken);
@@ -2645,7 +2646,11 @@ public partial class IceBlueDockWindow : Window
                 var targetExe = System.IO.Path.GetFileName(targetPin.ExecutablePath) ?? "app";
                 var attentionPids = new HashSet<uint>(instanceProcessIds);
                 if (latest.ProcessId != 0) attentionPids.Add(latest.ProcessId);
-                if (attentionPids.Count > 0)
+                // Clicking a tray icon or opening the notification area makes Explorer slide the
+                // auto-hide taskbar into view, so a dock click leaves the native taskbar alone
+                // whenever it is fully hidden and offers the tray as an explicit next step.
+                var taskbarHidden = CanRevealHiddenTaskbar?.Invoke() == true;
+                if (!taskbarHidden && attentionPids.Count > 0)
                 {
                     var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(attentionPids, cancellationToken);
                     Services.RuntimeDiagnostics.Record(
@@ -2661,7 +2666,8 @@ public partial class IceBlueDockWindow : Window
                     return;
                 }
                 var monitorHandle = _appBar?.Monitor?.MonitorHandle ?? 0;
-                if ((TryOpenTrayWithAttention?.Invoke(monitorHandle, attentionPids)
+                if (!taskbarHidden
+                    && (TryOpenTrayWithAttention?.Invoke(monitorHandle, attentionPids)
                         ?? TryOpenTrayForApplication?.Invoke(monitorHandle)) == true)
                 {
                     Services.RuntimeDiagnostics.Record(
