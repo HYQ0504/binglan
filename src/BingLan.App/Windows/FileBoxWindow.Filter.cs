@@ -38,6 +38,8 @@ public partial class FileBoxWindow
         }
 
         FilterButton.Visibility = Visibility.Collapsed;
+        FilterChip.Visibility = Visibility.Collapsed;
+        FilterBox.Text = _filterText;
         FilterBox.Visibility = Visibility.Visible;
         FilterBox.Focus();
         FilterBox.SelectAll();
@@ -45,9 +47,55 @@ public partial class FileBoxWindow
 
     private void FilterButton_Click(object sender, RoutedEventArgs e) => ToggleFilterBox();
 
+    /// <summary>
+    /// 输入框一失焦就收起来：没输入内容时连放大镜一起还原（原来那条下边框会一直挂在标题栏里），
+    /// 有内容时换成胶囊，筛选继续生效，还能点掉。
+    /// </summary>
+    private void FilterBox_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (FilterBox.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        FilterBox.Visibility = Visibility.Collapsed;
+        if (_filterText.Length == 0)
+        {
+            HideFilterBox();
+            return;
+        }
+
+        ShowFilterChip();
+    }
+
+    private void ShowFilterChip()
+    {
+        if (IsUnclaimedDesktop)
+        {
+            return;
+        }
+
+        FilterChipText.Text = $"筛选：{_filterText}";
+        FilterChip.Visibility = Visibility.Visible;
+    }
+
+    private void FilterChipClose_Click(object sender, RoutedEventArgs e)
+    {
+        FilterChip.Visibility = Visibility.Collapsed;
+        _filterText = string.Empty;
+        FilterBox.Text = string.Empty;
+        if (!IsUnclaimedDesktop && !State.IsCollapsed)
+        {
+            FilterButton.Visibility = Visibility.Visible;
+        }
+
+        ReloadItems();
+    }
+
     private void HideFilterBox()
     {
         FilterBox.Visibility = Visibility.Collapsed;
+        FilterChip.Visibility = Visibility.Collapsed;
         if (!IsUnclaimedDesktop)
         {
             FilterButton.Visibility = Visibility.Visible;
@@ -67,6 +115,7 @@ public partial class FileBoxWindow
     internal void ResetFilter()
     {
         FilterBox.Visibility = Visibility.Collapsed;
+        FilterChip.Visibility = Visibility.Collapsed;
         if (!IsUnclaimedDesktop && !State.IsCollapsed)
         {
             FilterButton.Visibility = Visibility.Visible;

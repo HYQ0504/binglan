@@ -155,6 +155,10 @@ public partial class FileBoxWindow
         AddButton.Visibility = collapsed || IsUnclaimedDesktop ? Visibility.Collapsed : Visibility.Visible;
         SortButton.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         FilterButton.Visibility = collapsed || IsUnclaimedDesktop ? Visibility.Collapsed : Visibility.Visible;
+        if (collapsed || IsUnclaimedDesktop)
+        {
+            FilterChip.Visibility = Visibility.Collapsed;
+        }
         CollapsedSummaryText.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
         RefreshPinOpenButton();
         RefreshCollapsedSummary();
