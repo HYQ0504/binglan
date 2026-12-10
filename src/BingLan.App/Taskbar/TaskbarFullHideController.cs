@@ -581,6 +581,9 @@ internal sealed class TaskbarFullHideController : IDisposable
             }
 
             var settled = Apply(primary, pid, bars, decision.Show);
+            Services.RevealTrace.Write(
+                $"Reconcile show={decision.Show} settled={settled} kind={kind} "
+                + $"vis={DockNativeMethods.IsWindowVisible(primary)} en={DockNativeMethods.IsWindowEnabled(primary)} hiddenSess={_hiddenInputSession}");
             _readyToUse = decision.Show && settled;
             if (settled && _lastSettledShow != decision.Show)
             {

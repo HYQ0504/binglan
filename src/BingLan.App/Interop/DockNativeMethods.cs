@@ -14,6 +14,9 @@ internal static class DockNativeMethods
     internal const uint GaRootOwner = 3;
 
     internal const int SwMinimize = 6;
+    // Minimizes without handing the foreground to the next window: SW_MINIMIZE wakes the
+    // auto-hidden taskbar (it becomes the next window), which then slides into view.
+    internal const int SwShowMinNoActive = 7;
     internal const int SwRestore = 9;
     internal const uint AsfwAny = 0xFFFFFFFF;
 

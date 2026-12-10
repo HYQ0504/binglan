@@ -92,7 +92,7 @@ internal static class WindowCommandService
             {
                 onMinimizing?.Invoke(handle);
             }
-            var minimizeAccepted = DockNativeMethods.ShowWindowAsync(handle, DockNativeMethods.SwMinimize);
+            var minimizeAccepted = DockNativeMethods.ShowWindowAsync(handle, DockNativeMethods.SwShowMinNoActive);
             if (!minimizeAccepted)
             {
                 return await HandleMinimizeBlockedAsync(
