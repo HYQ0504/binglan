@@ -3369,6 +3369,20 @@ public partial class IceBlueDockWindow : Window
                 primaryAction = () => _ = RevealHiddenTaskbarFromHintAsync();
             }
 
+            if (result.OpenTrayRecommended && TryOpenTrayForApplication is not null)
+            {
+                if (primaryLabel is null)
+                {
+                    primaryLabel = "打开托盘";
+                    primaryAction = () => OpenTrayForWake(anchor);
+                }
+                else if (secondaryLabel is null)
+                {
+                    secondaryLabel = "打开托盘";
+                    secondaryAction = () => OpenTrayForWake(anchor);
+                }
+            }
+
             LastCommandFailureShownInline = ShowActionHint(
                 result.Message,
                 anchor,
@@ -3391,12 +3405,25 @@ public partial class IceBlueDockWindow : Window
 
     private void ReportCommandResultWithAnchor(WindowCommandResult result, UIElement? anchor)
     {
+        // Reading the notification area brings the native taskbar into view when it is
+        // hidden, so a dock click must not open the tray panel on its own. The failure
+        // hint offers it instead, and only that click may reveal the taskbar.
         if (!result.Succeeded && result.OpenTrayRecommended
+            && CanRevealHiddenTaskbar?.Invoke() != true
             && TryOpenTrayForApplication?.Invoke(_appBar?.Monitor?.MonitorHandle ?? 0) == true)
         {
             return;
         }
         ReportWithAnchor(result, anchor);
+    }
+
+    private void OpenTrayForWake(UIElement? anchor)
+    {
+        if (TryOpenTrayForApplication?.Invoke(_appBar?.Monitor?.MonitorHandle ?? 0) == true)
+        {
+            return;
+        }
+        ReportWithAnchor(new WindowCommandResult(false, "未能打开托盘面板。"), anchor);
     }
 
     private async Task RevealHiddenTaskbarFromHintAsync()
