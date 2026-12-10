@@ -85,6 +85,7 @@ public partial class IceBlueDockWindow : Window
     private string? _revealPendingItemKey;
     private string? _revealPendingKey;
     private bool _suppressedBySystemMenu;
+    private bool _desktopWidgetsHidden;
     private bool _hiddenBySmartHide;
     private bool _refreshPending;
     private bool _reservationFailureReported;
@@ -468,6 +469,20 @@ public partial class IceBlueDockWindow : Window
             _appBar?.EnsureLayer();
         }
         _handleWindow?.EnsureAboveDesktop();
+    }
+
+    /// <summary>桌面组件整体被收起（用户收组件或双击临时看图标）时，Dock 不能自己再冒出来。</summary>
+    internal void SetDesktopWidgetsHidden(bool hidden)
+    {
+        if (_desktopWidgetsHidden == hidden)
+        {
+            return;
+        }
+        _desktopWidgetsHidden = hidden;
+        if (hidden)
+        {
+            HideFromApp();
+        }
     }
 
     private void HideFromApp()
@@ -4703,7 +4718,7 @@ public partial class IceBlueDockWindow : Window
 
     private void ShowDock()
     {
-        if (_closing || _suppressedBySystemMenu)
+        if (_closing || _suppressedBySystemMenu || _desktopWidgetsHidden)
         {
             return;
         }

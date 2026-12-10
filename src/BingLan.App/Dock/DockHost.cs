@@ -104,6 +104,9 @@ internal sealed class DockHost : IDisposable
 
     internal bool IsSuppressed => _suppressed;
 
+    /// <summary>桌面组件整体收藏起时为 true：Dock 跟着不显示，等组件恢复再出来。</summary>
+    internal Func<bool>? IsDesktopWidgetsHidden { get; set; }
+
     internal bool HasAttention => _windows.Values.Any(window => window.HasAttention);
 
     internal HashSet<uint> CollectAttentionProcessIds()
@@ -131,6 +134,15 @@ internal sealed class DockHost : IDisposable
         }
         _suppressed = suppressed;
         Apply();
+    }
+
+    /// <summary>桌面组件被收起/恢复时，让每个 Dock 窗口跟着藏起来或允许再出现。</summary>
+    internal void SetDesktopWidgetsHidden(bool hidden)
+    {
+        foreach (var window in _windows.Values.ToArray())
+        {
+            window.SetDesktopWidgetsHidden(hidden);
+        }
     }
 
     internal void Apply()
@@ -167,6 +179,7 @@ internal sealed class DockHost : IDisposable
                         window.LauncherEnabled = IsLauncherEnabled();
                         window.ApplyState();
                         window.RefreshWindows();
+                        window.SetDesktopWidgetsHidden(IsDesktopWidgetsHidden?.Invoke() == true);
                     }
                 }
                 catch (Exception exception)
@@ -301,6 +314,7 @@ internal sealed class DockHost : IDisposable
         };
         _windows.Add(target.Key, window);
         window.Show();
+        window.SetDesktopWidgetsHidden(IsDesktopWidgetsHidden?.Invoke() == true);
         if (_sessionLocked)
         {
             window.SetSessionLocked(true);

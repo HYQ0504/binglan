@@ -219,6 +219,7 @@ public sealed partial class WidgetCoordinator : IDisposable
                 message,
                 TrayTipKind.Info));
         _dock.IsInteractiveQa = interactiveQa;
+        _dock.IsDesktopWidgetsHidden = () => _desktopHidden;
         _dock.AppSettingsRequested += OpenSettings;
         _dock.LauncherRequested += ToggleLauncherPanel;
         _dock.IsLauncherEnabled = () => _state.LauncherEnabled;
@@ -1349,6 +1350,7 @@ public sealed partial class WidgetCoordinator : IDisposable
             }
             _windowsHiddenFromTray.Clear();
             SyncMultiScreenRuntime();
+            _dock.SetDesktopWidgetsHidden(false);
         }
         else
         {
@@ -1359,6 +1361,7 @@ public sealed partial class WidgetCoordinator : IDisposable
                 window.HideFromApp();
             }
             _desktopHidden = true;
+            _dock.SetDesktopWidgetsHidden(true);
         }
 
         if (_toggleDesktopMenuItem is not null)
