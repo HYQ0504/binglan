@@ -2459,7 +2459,7 @@ public partial class IceBlueDockWindow : Window
             }
             if (!revealResult.Succeeded && revealResult.OpenTrayRecommended
                 && revealResult.DirectTrayProcessIds is { Count: > 0 } directTrayPids
-                && CanRevealHiddenTaskbar?.Invoke() != true)
+                && !Services.NativeTaskbarProbe.IsCollapsed())
             {
                 var targetExe = System.IO.Path.GetFileName(launchTarget.ExecutablePath) ?? "app";
                 var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(directTrayPids, cancellationToken);
@@ -2649,7 +2649,7 @@ public partial class IceBlueDockWindow : Window
                 // Clicking a tray icon or opening the notification area makes Explorer slide the
                 // auto-hide taskbar into view, so a dock click leaves the native taskbar alone
                 // whenever it is fully hidden and offers the tray as an explicit next step.
-                var taskbarHidden = CanRevealHiddenTaskbar?.Invoke() == true;
+                var taskbarHidden = Services.NativeTaskbarProbe.IsCollapsed();
                 if (!taskbarHidden && attentionPids.Count > 0)
                 {
                     var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(attentionPids, cancellationToken);
@@ -3415,7 +3415,7 @@ public partial class IceBlueDockWindow : Window
         // hidden, so a dock click must not open the tray panel on its own. The failure
         // hint offers it instead, and only that click may reveal the taskbar.
         if (!result.Succeeded && result.OpenTrayRecommended
-            && CanRevealHiddenTaskbar?.Invoke() != true
+            && !Services.NativeTaskbarProbe.IsCollapsed()
             && TryOpenTrayForApplication?.Invoke(_appBar?.Monitor?.MonitorHandle ?? 0) == true)
         {
             return;
