@@ -3631,6 +3631,7 @@ public partial class SettingsWindow : Window
         }
 
         var (activeMode, problem) = _taskbarStatus();
+        var fullHideHoldingOrRestoring = _maintenance.IsTaskbarFullHideActiveOrRestoring?.Invoke() == true;
         var activeName = activeMode switch
         {
             TaskbarMode.Transparent => "透明",
@@ -3639,9 +3640,11 @@ public partial class SettingsWindow : Window
             _ => "系统默认"
         };
         TaskbarStatusText.Text = problem.Length == 0
-            ? !_taskbarState.FullHide && _taskbarState.Mode == TaskbarMode.SmartHide && activeMode == TaskbarMode.SmartHide
-                ? "当前：自动隐藏（如需任务栏始终显示，请在上方改选“系统默认”或“透明”）"
-                : $"当前：{activeName}"
+            ? fullHideHoldingOrRestoring && !_taskbarState.FullHide
+                ? "当前：任务栏已随「清爽桌面」隐藏（顶栏托盘或右上角可唤出）"
+                : !_taskbarState.FullHide && _taskbarState.Mode == TaskbarMode.SmartHide && activeMode == TaskbarMode.SmartHide
+                    ? "当前：自动隐藏（如需任务栏始终显示，请在上方改选“系统默认”或“透明”）"
+                    : $"当前：{activeName}"
             : activeMode == TaskbarMode.SystemDefault
                 ? $"当前保持系统默认：{problem}"
                 : $"当前：{activeName}（{problem}）";
@@ -3669,7 +3672,6 @@ public partial class SettingsWindow : Window
 
         // The app owns auto-hide only in the auto-hide mode; anywhere else it is Windows' own.
         // Skip while SmartHide/FullHide is still restoring asynchronously to avoid a transient flash.
-        var fullHideHoldingOrRestoring = _maintenance.IsTaskbarFullHideActiveOrRestoring?.Invoke() == true;
         var showResidualWindowsAutoHide = !_taskbarState.FullHide
             && !fullHideHoldingOrRestoring
             && _taskbarState.Mode != TaskbarMode.SmartHide

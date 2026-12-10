@@ -3721,6 +3721,8 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
                 if (iconsRestored)
                 {
                     ApplyTaskbarAutoHideForIcons(true);
+                    // 清爽桌面关掉了，任务栏要跟着回到用户自己选的那个模式。
+                    _ = ApplyTaskbarModeAsync();
                 }
 
                 await SyncTopBarDesktopIconsAsync();
@@ -3750,6 +3752,8 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
             if (problem.Length == 0)
             {
                 ApplyTaskbarAutoHideForIcons(false);
+                // 图标藏起来了，任务栏一并收掉（与「完全隐藏」同一套接管）。
+                _ = ApplyTaskbarModeAsync();
             }
 
             _ = SyncDesktopDoubleClickWatcher();
@@ -4021,9 +4025,15 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
 
     private bool CanRunTaskbarFullHide() => !_gameModeActive && TaskbarFullHideUnavailable() is null;
 
+    /// <summary>
+    /// 清爽桌面（桌面图标已隐藏）时任务栏也要一起收掉，这是「不显示桌面图标」的完整语义。
+    /// 配置里的 FullHide 保持用户自己的选择不动，这里只在运行时叠加，关掉清爽桌面即恢复。
+    /// 双击桌面临时看图标时图标是可见的，不能收掉任务栏。
+    /// </summary>
     private bool WantsTaskbarFullHide() =>
         !_isExiting && !_exitRequested && !_sessionEndedHandled
-        && _state.Taskbar.FullHide && !_fullHideFailed && CanRunTaskbarFullHide();
+        && (_state.Taskbar.FullHide || (_state.CleanDesktopEnabled && !_temporaryNativeDesktopActive))
+        && !_fullHideFailed && CanRunTaskbarFullHide();
 
     private (bool CanChange, string Status) ReadTaskbarFullHideStatus()
     {
@@ -4038,7 +4048,9 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
         if (TaskbarFullHideUnavailable() is { } reason) return (!_interactiveQa && _state.Taskbar.FullHide, reason);
         if (_gameModeActive) return (_state.Taskbar.FullHide, "免打扰模式期间暂停完全隐藏。");
         if (_taskbarFullHide.IsActive)
-            return (true, $"已开启。关闭后恢复「{DesktopModeRules.GetTaskbarName(_state.Taskbar.Mode)}」。");
+            return (true, _state.Taskbar.FullHide
+                ? $"已开启。关闭后恢复「{DesktopModeRules.GetTaskbarName(_state.Taskbar.Mode)}」。"
+                : "任务栏已随「清爽桌面」一起隐藏；关掉清爽桌面即恢复。");
         if (_state.Taskbar.FullHide) return (true, _fullHideProblem ?? "正在启用完全隐藏。");
         return (true, _fullHideProblem ?? string.Empty);
     }
