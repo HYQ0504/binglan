@@ -86,6 +86,8 @@ internal static class NativeMethods
     internal const uint SwpHideWindow = 0x0080;
 
     internal const int DwmwaNcRenderingPolicy = 2;
+    /// <summary>DWMWA_TRANSITIONS_FORCEDISABLED: DWM plays no begin/end transition for this window.</summary>
+    internal const int DwmwaTransitionsForcedDisabled = 3;
     internal const int DwmwaCloaked = 14;
     internal const int DwmwaWindowCornerPreference = 33;
     internal const int DwmwaBorderColor = 34;
