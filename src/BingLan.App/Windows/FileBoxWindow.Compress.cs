@@ -58,13 +58,36 @@ public sealed partial class FileBoxWindow
         string? created = null;
         try
         {
-            await Task.Run(() => CreateArchive(paths, target));
+            // Handing a count to the status line every so often: a big folder looks frozen
+            // otherwise, and "how far along is it" is the only thing the user can ask.
+            var lastReported = 0L;
+            void Report(int processed)
+            {
+                var now = Environment.TickCount64;
+                if (processed > 0 && now - lastReported < 100)
+                {
+                    return;
+                }
+
+                lastReported = now;
+                Dispatcher.BeginInvoke(new Action(() =>
+                    StatusText.Text = $"正在压缩… 已处理 {processed} 个文件"));
+            }
+
+            await Task.Run(() => CreateArchive(paths, target, Report));
             created = target;
         }
         catch (Exception exception) when (exception is IOException
             or UnauthorizedAccessException or NotSupportedException
             or ArgumentException or InvalidDataException)
         {
+            StatusText.Text = $"压缩失败：{exception.Message}";
+        }
+        catch (Exception exception)
+        {
+            // Compressing is the one place a stray exception still leaves the window usable;
+            // escaping a void handler would take the whole app down instead.
+            Services.RuntimeDiagnostics.Record("FileBox.Compress", exception.ToString());
             StatusText.Text = $"压缩失败：{exception.Message}";
         }
         finally
@@ -151,7 +174,7 @@ public sealed partial class FileBoxWindow
         return candidate;
     }
 
-    private static void CreateArchive(IReadOnlyList<string> paths, string archivePath)
+    private static void CreateArchive(IReadOnlyList<string> paths, string archivePath, Action<int>? progress)
     {
         // 先写临时文件再改名，压到一半失败不会留下半个 zip。
         var temp = archivePath + ".tmp";
@@ -160,6 +183,8 @@ public sealed partial class FileBoxWindow
             File.Delete(temp);
         }
 
+        var processed = 0;
+        progress?.Invoke(processed);
         using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
         using (var archive = new ZipArchive(stream, ZipArchiveMode.Create))
         {
@@ -167,11 +192,23 @@ public sealed partial class FileBoxWindow
             {
                 if (Directory.Exists(path))
                 {
-                    AddDirectory(archive, path);
+                    var root = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    var rootName = Path.GetFileName(root);
+                    var rootParent = Path.GetDirectoryName(root) ?? root;
+                    foreach (var file in Directory.EnumerateFiles(root, "*", SubdirectoryOptions))
+                    {
+                        var relative = Path.GetRelativePath(rootParent, file).Replace('\\', '/');
+                        var entryName = string.IsNullOrEmpty(rootName) ? Path.GetFileName(file) : relative;
+                        archive.CreateEntryFromFile(file, entryName, CompressionLevel.Optimal);
+                        processed++;
+                        progress?.Invoke(processed);
+                    }
                 }
                 else if (File.Exists(path))
                 {
                     archive.CreateEntryFromFile(path, Path.GetFileName(path), CompressionLevel.Optimal);
+                    processed++;
+                    progress?.Invoke(processed);
                 }
             }
         }
@@ -179,19 +216,15 @@ public sealed partial class FileBoxWindow
         File.Move(temp, archivePath, overwrite: true);
     }
 
-    private static void AddDirectory(ZipArchive archive, string directory)
-    {
-        var root = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var rootName = Path.GetFileName(root);
-        var rootParent = Path.GetDirectoryName(root) ?? root;
-        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
-        {
-            var relative = Path.GetRelativePath(rootParent, file).Replace('\\', '/');
-            var entryName = string.IsNullOrEmpty(rootName) ? Path.GetFileName(file) : relative;
-            archive.CreateEntryFromFile(file, entryName, CompressionLevel.Optimal);
-        }
-    }
-
     private bool IsCompressMenuItemEnabled(FileTile? tile) =>
         !_compressing && tile is { IsShellEntry: false, IsMissing: false };
+
+    /// <summary>跳过隐藏、系统文件和链接点：链接点会把同一个目录算两次，甚至绕成圈。</summary>
+    private static readonly EnumerationOptions SubdirectoryOptions = new()
+    {
+        RecurseSubdirectories = true,
+        IgnoreInaccessible = true,
+        AttributesToSkip = FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint
+    };
 }
+

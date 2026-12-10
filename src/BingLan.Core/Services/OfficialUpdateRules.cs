@@ -90,6 +90,8 @@ public static class OfficialUpdateRules
             return false;
         }
 
-        return ParseTag(notifiedTag) != latest;
+        // Version 是引用类型，没重载 ==：直接写 != 比的是引用，而每次 ParseTag 都会新建对象，
+        // 于是"同一个版本"永远比不上，提醒过一次还会再提醒。按值比较才对。
+        return ParseTag(notifiedTag) is not { } notified || !notified.Equals(latest);
     }
 }

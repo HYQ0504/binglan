@@ -3088,6 +3088,15 @@ public partial class FileBoxWindow : WidgetWindowBase
     /// 只有用户点了其中一条才会把映射接过去，不做自动重连。
     /// </summary>
     private void PopulateMissingCandidates(System.Windows.Controls.MenuItem relinkParent, FileTile tile)
+        => _ = PopulateMissingCandidatesAsync(relinkParent, tile);
+
+    /// <summary>
+    /// 列目录是同步 IO：桌面文件几千个时会把右键菜单卡住。先在菜单里放一条“正在查找…”，
+    /// 扫完再回填；菜单中途被关掉也不要紧，下次打开会重新构建。
+    /// </summary>
+    private async Task PopulateMissingCandidatesAsync(
+        System.Windows.Controls.MenuItem relinkParent,
+        FileTile tile)
     {
         var find = relinkParent.Items.OfType<System.Windows.Controls.MenuItem>()
             .FirstOrDefault(menuItem => Equals(menuItem.Tag, "MissingFind"));
@@ -3103,14 +3112,29 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
 
+        var placeholder = new System.Windows.Controls.MenuItem
+        {
+            Header = "正在查找附近文件…",
+            IsEnabled = false
+        };
+        find.Items.Add(placeholder);
+        find.Visibility = Visibility.Visible;
+
+        var mapping = tile.Mapping;
+        var desktopRoot = DesktopFolderPath();
         IReadOnlyList<MissingCandidate> candidates;
         try
         {
-            candidates = MissingFileFinder.Find(tile.Mapping, DesktopFolderPath());
+            candidates = await Task.Run(() => MissingFileFinder.Find(mapping, desktopRoot));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             candidates = [];
+        }
+
+        if (find.Items.Count == 1 && find.Items[0] == placeholder)
+        {
+            find.Items.Clear();
         }
 
         foreach (var candidate in candidates)
@@ -4480,10 +4504,12 @@ public partial class FileBoxWindow : WidgetWindowBase
         }
 
         _contextMenuHandle = handle;
+        // 250ms 一格：菜单只要提到最上层就保持住了，抬升是“补一刀”而不是动画，没必要
+        // 每 80ms 去看一次（菜单开着的整段时间都在跑这条计时器）。
         _contextMenuTopmostTimer ??= new System.Windows.Threading.DispatcherTimer(
             System.Windows.Threading.DispatcherPriority.Input)
         {
-            Interval = TimeSpan.FromMilliseconds(80)
+            Interval = TimeSpan.FromMilliseconds(250)
         };
         _contextMenuTopmostTimer.Tick -= OnContextMenuTopmostTick;
         _contextMenuTopmostTimer.Tick += OnContextMenuTopmostTick;
