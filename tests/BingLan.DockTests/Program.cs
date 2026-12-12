@@ -8,6 +8,7 @@ using BingLan.Core.TopBar;
 var failures = new List<string>();
 Run("Dock 与顶栏显示器目标：旧配置跟随主屏、固定设备、断开恢复", TestSurfaceMonitorTargets);
 Run("Dock 四边几何与负坐标", TestDockGeometry);
+Run("Dock 最近窗口按激活顺序筛选，预留模式在现有留白内分配间距", TestRecentDockWindowsAndGap);
 Run("原生任务栏四边占用与顶栏保留预留冲突", TestNativeTaskbarGeometry);
 Run("Dock 非法厚度", TestInvalidThickness);
 Run("断开的显示器位置恢复", TestPlacementRecovery);
@@ -17,6 +18,7 @@ Run("拖动卡片在预留边停住、中心离屏时按最近的显示器约束
 Run("组件拖动吸附与参考线", TestSnapRules);
 Run("窗口身份优先级", TestIdentityPriority);
 Run("同应用多窗口稳定分组", TestStableGrouping);
+Run("每屏 Dock 按窗口归属分组并共享固定项", TestMonitorWindowGrouping);
 Run("空标题窗口显示名回退", TestUntitledWindowDisplayName);
 Run("运行应用按首次出现顺序保持稳定", TestFirstSeenOrder);
 Run("Dock 点击动作决策", TestWindowActionPolicy);
@@ -99,9 +101,9 @@ Run("免激活右键菜单防闪退与外部点击收起状态机", TestMenuDism
 Run("智能隐藏瞬态右键菜单/弹窗宿主重叠与最大化合并规则", TestTransientPopupSmartHideRules);
 Run("Dock 按任务栏和托盘的实际遮挡让位", TestSystemSurfaceYieldAndEdgeInference);
 Run("最小化后被动聚焦自动隐藏任务栏的恢复守卫规则", TestTaskbarPassiveFocusRules);
-Run("微信双开提醒：跨实例托盘闪烁、辅助进程归属、最近闪烁优先与共享热键识别", TestDualWeChatAttentionAndReveal);
+Run("微信双开提醒：跨实例托盘闪烁、辅助进程归属和最近闪烁优先", TestDualWeChatAttentionAndReveal);
 Run("微信辅助进程按父进程创建时间和最近的主程序归属", TestWeChatHelperProcessIdentity);
-Run("微信共享热键区分已退出进程与未能读取身份的运行进程", TestRunningHotkeyCandidateSnapshot);
+Run("微信托盘唤回区分已退出进程与未能读取身份的运行进程", TestRunningTrayCandidateSnapshot);
 Run("Dock 结束应用：同目录托盘宿主/子进程/启动器联动清理与系统/多应用安全边界", TestDockQuitProcessTreeAndSafety);
 Run("Dock 管理员窗口按需辅助规则：决策状态机、管道校验、Schema v75 迁移与主题隔离", TestElevatedWindowControlRulesAndPersistence);
 Run("Dock 悬停窗口预览规则：双段延迟、放大避让、四边夹紧、紧凑列表降级、动态桥接与 Schema v76 迁移", TestDockHoverWindowPreviewRulesAndPersistence);
@@ -110,6 +112,9 @@ Run("Dock 托盘闭环唤醒防连点自取消：覆盖双开微信、启动器�
 Run("Steam 跨模块归属一致性：SameApp、先隐藏后固定、隐藏过滤与后台运行小点", TestSteamCrossModuleConsistency);
 Run("Dock 悬停预览高 DPI 最小化标题栏存根阈值过滤", TestDockPreviewHighDpiMinimizedStubThreshold);
 Run("Dock 后台进程扫描退避规则：无变化递增至 10 秒，有活动立即回落 2 秒", TestDockBackgroundScanBackoffRules);
+Run("Dock 控制中心磁贴：默认 8 项、增删排序与上限、未知项丢弃", TestDockControlCenterTiles);
+Run("Dock 小组件：占格、音乐收起延迟、歌名与时间文字", TestDockWidgets);
+Run("游戏防误触：工作区覆盖需核验游戏身份，Dock 刚弹出时不接点击", TestGameGuards);
 
 if (failures.Count > 0)
 {
@@ -1001,6 +1006,39 @@ static void TestStableGrouping()
     AssertEqual("工具窗口", groups[3].DisplayName, "PID 分组显示名应优先使用标题");
 }
 
+static void TestMonitorWindowGrouping()
+{
+    var first = Window(10, 100, "主屏网页", null, @"C:\Apps\Browser.exe", true) with { MonitorHandle = 1 };
+    var second = first with { Handle = 11, Title = "副屏网页", MonitorHandle = 2, IsForeground = false, IsMinimized = true };
+    var editor = Window(20, 200, "文档", null, @"C:\Apps\Editor.exe") with { MonitorHandle = 2 };
+    TrackedWindow[] snapshot = [first, second, editor];
+    var global = WindowGrouping.Group(snapshot);
+    Assert(global.Count == 2 && global[0].Windows.Count == 2, "默认应合并所有屏幕的同应用窗口");
+    var browser = DockPinRules.CreateFromExecutable(first.ExecutablePath!)!;
+    var folder = DockPinRules.CreateFromPath(@"C:\Work")!;
+    var file = DockPinRules.CreateFromPath(@"C:\Work\报告.docx")!;
+    DockPinnedApp[] pinned = [browser, folder, file];
+    var main = DockItemComposer.Compose(pinned, WindowGrouping.Group(snapshot, 1));
+    var other = DockItemComposer.Compose(pinned, WindowGrouping.Group(snapshot, 2));
+    Assert(main.Count == 3 && main[0].IsActive && main[0].Group!.Windows.Single() == first,
+        "主屏只应关联本屏浏览器，副屏编辑器不应出现");
+    Assert(other.Count == 4 && !other[0].IsActive && other[0].Group!.Windows.Single() == second
+        && other[3].Group!.Windows.Single() == editor, "副屏应保留最小化窗口且不继承主屏的活动状态");
+    Assert(main.Take(3).Select(item => item.Pinned).SequenceEqual(pinned)
+        && other.Take(3).Select(item => item.Pinned).SequenceEqual(pinned), "固定应用、文件夹和文件应在每屏共享");
+
+    Assert(AttentionFlashRules.HasLocalMessageTarget(other, editor.ProcessId)
+        && !AttentionFlashRules.HasLocalMessageTarget(main, editor.ProcessId),
+        "隐藏消息窗口应按同进程的实际窗口归属屏幕");
+    snapshot[0] = first with { MonitorHandle = 2 };
+    var moved = DockItemComposer.Compose(pinned, WindowGrouping.Group(snapshot, 1), showRunningPinsSeparately: true);
+    Assert(!AttentionFlashRules.HasLocalMessageTarget(moved, first.ProcessId),
+        "共享固定入口不能让其他屏幕的消息在本屏闪烁");
+    Assert(moved.Count == 3 && moved.All(item => item.IsPinned && !item.IsRunning && !item.IsInRunningSection),
+        "移走最后一个窗口后，原屏应只留固定入口");
+    Assert(WindowGrouping.Group(snapshot, 2)[0].Windows.Count == 2, "移入屏应合并同一应用的两个窗口");
+}
+
 static void TestWindowActionPolicy()
 {
     AssertEqual(
@@ -1077,6 +1115,9 @@ static void TestTrayAppRevealRules()
     Assert(TrayAppRevealRules.PreventsRelaunchWhenRunning(@"D:\App\QQNT\QQNT.exe"), "QQNT 驻留托盘时左键不应重复拉起新登录窗");
     Assert(TrayAppRevealRules.PreventsRelaunchWhenRunning(@"D:\App\TIM\Bin\TIM.exe"), "TIM 驻留托盘时左键不应重复拉起新登录窗");
     Assert(TrayAppRevealRules.PreventsRelaunchWhenRunning(@"D:\App\Weixin\Weixin.exe"), "微信驻留托盘时左键不应重复拉起新登录窗");
+    Assert(TrayAppRevealRules.PreventsRelaunchWhenRunning(@"D:\App\YY\yy.exe"), "YY 驻留后台时先查窗口和托盘，不重复启动");
+    Assert(!TrayAppRevealRules.PreventsRelaunchWhenRunning(@"D:\App\YY\yy.exe.lnk"), "快捷方式名称不作为进程防重启依据");
+    Assert(!TrayAppRevealRules.PreventsRelaunchWhenRunning(@"D:\App\YY\YYLauncher.exe"), "未确认的 YY 启动器沿用现有启动行为");
     AssertEqual(@"D:\App\TIM\Bin\TIM.exe",
         TrayAppRevealRules.ResolveRevealExecutable(@"D:\App\TIM\Bin\QQScLauncher.exe", @"D:\App\TIM\Bin\TIM.exe"),
         "TIM 提醒激活时应优先使用真实 TIM.exe 判定防重复启动");
@@ -1113,35 +1154,45 @@ static void TestTrayAppRevealRules()
     var unknownPid = TrayAppRevealRules.InstanceProcessIdsFor(dualWeixin, 99999);
     Assert(unknownPid.SetEquals([99999u]), "不在层次表中的 PID 应回退为自身");
 
-    // 托盘隐藏态决策：0 实例启动新进程，1 实例发热键或提示（不误开登录窗），多实例提示从托盘选号。
-    AssertEqual(TrayRevealAction.LaunchNewProcess, TrayAppRevealRules.DecideWhenHidden(0, hotkeyRegistered: false), "未运行时应启动新进程");
+    // 托盘隐藏态决策：未运行时启动，单实例直接调用托盘，多实例由用户选择。
+    AssertEqual(TrayRevealAction.LaunchNewProcess, TrayAppRevealRules.DecideWhenHidden(0), "未运行时应启动新进程");
     AssertEqual(TrayRevealAction.NotifyTargetUnavailable,
-        TrayAppRevealRules.DecideWhenHidden(0, hotkeyRegistered: false, hasPreferredInstance: true),
+        TrayAppRevealRules.DecideWhenHidden(0, hasPreferredInstance: true),
         "消息对应的实例已退出时不应另开登录窗口");
     AssertEqual(TrayRevealAction.NotifyTargetUnavailable,
-        TrayAppRevealRules.DecideWhenHidden(2, hotkeyRegistered: true, hasPreferredInstance: true,
-            preferredInstanceExited: true, ambiguousHotkeyOwner: true),
+        TrayAppRevealRules.DecideWhenHidden(2, hasPreferredInstance: true,
+            preferredInstanceExited: true, ambiguousOwner: true),
         "原实例确认退出后应提示提醒已关闭，其他两个账号不应改变结果");
     AssertEqual(TrayRevealAction.NotifyTrayInstanceChoiceRequired,
-        TrayAppRevealRules.DecideWhenHidden(1, hotkeyRegistered: true, hasPreferredInstance: true,
-            ambiguousHotkeyOwner: true),
+        TrayAppRevealRules.DecideWhenHidden(1, hasPreferredInstance: true,
+            ambiguousOwner: true),
         "目标身份不明且有其他进程存活时仍需由用户选择");
-    AssertEqual(TrayRevealAction.SendGlobalHotkey, TrayAppRevealRules.DecideWhenHidden(1, hotkeyRegistered: true), "单实例且热键已注册应发送热键");
-    AssertEqual(TrayRevealAction.NotifyHotkeyUnavailable, TrayAppRevealRules.DecideWhenHidden(1, hotkeyRegistered: false), "单实例但热键失效不应回退弹新登录窗");
-    AssertEqual(TrayRevealAction.NotifyMultiInstanceInTray, TrayAppRevealRules.DecideWhenHidden(2, hotkeyRegistered: true), "多实例驻留托盘不得盲发全局热键");
+    AssertEqual(TrayRevealAction.TryInvokeUniqueTrayIcon, TrayAppRevealRules.DecideWhenHidden(1), "单实例应直接点击已校验进程的托盘图标");
+    AssertEqual(TrayRevealAction.NotifyMultiInstanceInTray,
+        TrayAppRevealRules.DecideWhenHidden(2, hasPreferredInstance: true), "未核验的多开目标需选择账号");
+    AssertEqual(TrayRevealAction.TryInvokeUniqueTrayIcon,
+        TrayAppRevealRules.DecideWhenHidden(2, hasPreferredInstance: true, preferredInstanceVerified: true),
+        "明确提醒可按已核验账号唤回");
+    AssertEqual(TrayRevealAction.NotifyTrayInstanceChoiceRequired,
+        TrayAppRevealRules.DecideWhenHidden(2, hasPreferredInstance: true, ambiguousOwner: true, preferredInstanceVerified: true),
+        "托盘归属不明时即使曾验证过账号也不能直接唤回");
+    AssertEqual(TrayRevealAction.NotifyTargetUnavailable,
+        TrayAppRevealRules.DecideWhenHidden(0, hasPreferredInstance: true, preferredInstanceVerified: true),
+        "账号已退出时不得用旧提醒启动新进程");
+    AssertEqual(TrayRevealAction.NotifyMultiInstanceInTray, TrayAppRevealRules.DecideWhenHidden(2), "多实例驻留托盘不得盲发全局热键");
 
     // 单实例且身份明确时允许直接点击对应托盘图标（避免每次点 QQ 都弹出托盘面板）；多实例或身份不明禁止自动点击。
-    Assert(TrayAppRevealRules.AllowsDirectTrayInvoke(TrayRevealAction.NotifyHotkeyUnavailable, verifiedProcessCount: 4, ambiguousOwner: false),
+    Assert(TrayAppRevealRules.AllowsDirectTrayInvoke(TrayRevealAction.TryInvokeUniqueTrayIcon, verifiedProcessCount: 4, ambiguousOwner: false),
         "单实例 QQ 等无默认全局热键的驻留应用应允许先按 PID 直接唤起托盘图标");
-    Assert(TrayAppRevealRules.AllowsDirectTrayInvoke(TrayRevealAction.SendGlobalHotkey, verifiedProcessCount: 2, ambiguousOwner: false),
-        "单实例热键超时或失败时应允许回退按 PID 直接唤起托盘图标");
+    Assert(TrayAppRevealRules.AllowsDirectTrayInvoke(TrayRevealAction.TryInvokeUniqueTrayIcon, verifiedProcessCount: 2, ambiguousOwner: false),
+        "单实例微信直接按 PID 唤起托盘图标，不自动发送热键");
     Assert(!TrayAppRevealRules.AllowsDirectTrayInvoke(TrayRevealAction.NotifyMultiInstanceInTray, verifiedProcessCount: 4, ambiguousOwner: false),
         "多实例双开不得自动点击托盘图标，必须由用户选择");
     Assert(!TrayAppRevealRules.AllowsDirectTrayInvoke(TrayRevealAction.NotifyTrayInstanceChoiceRequired, verifiedProcessCount: 2, ambiguousOwner: true),
         "身份不明时不得自动点击托盘图标");
-    Assert(!TrayAppRevealRules.AllowsDirectTrayInvoke(TrayRevealAction.NotifyHotkeyUnavailable, verifiedProcessCount: 0, ambiguousOwner: false),
+    Assert(!TrayAppRevealRules.AllowsDirectTrayInvoke(TrayRevealAction.TryInvokeUniqueTrayIcon, verifiedProcessCount: 0, ambiguousOwner: false),
         "没有已校验 PID 时不得自动点击托盘图标");
-    Assert(!TrayAppRevealRules.AllowsDirectTrayInvoke(TrayRevealAction.NotifyHotkeyUnavailable, verifiedProcessCount: 2, ambiguousOwner: true),
+    Assert(!TrayAppRevealRules.AllowsDirectTrayInvoke(TrayRevealAction.TryInvokeUniqueTrayIcon, verifiedProcessCount: 2, ambiguousOwner: true),
         "归属存在歧义时不得自动点击托盘图标");
     Assert(!TrayAppRevealRules.AllowsDirectTrayInvoke(TrayRevealAction.LaunchNewProcess, verifiedProcessCount: 1, ambiguousOwner: false),
         "启动新进程分支不应走直接托盘点击");
@@ -1762,6 +1813,20 @@ static void TestAppBarReservation()
     Assert(
         AppBarReservationState.HasMonitorTargetChanged(@"\\.\DISPLAY1", externalBounds, 144, @"\\.\DISPLAY1", externalBounds, 168),
         "单屏切换复用同一设备名但有效 DPI 变化时应触发重注册");
+    var laptopOnly = new[] { (@"\\.\DISPLAY1", builtInBounds, 144u) };
+    var externalNow = new[] { (@"\\.\DISPLAY1", externalBounds, 168u) };
+    Assert(
+        !AppBarReservationState.IsSnapshotStale(@"\\.\display1", builtInBounds, 144, laptopOnly),
+        "显示器设备名、范围和 DPI 均与当前一致时快照不算过时");
+    Assert(
+        AppBarReservationState.IsSnapshotStale(@"\\.\DISPLAY1", builtInBounds, 144, externalNow),
+        "笔记本屏换成外接大屏后沿用同一设备名时，按笔记本屏记下的快照应判定过时，Dock 需按当前显示器重排");
+    Assert(
+        AppBarReservationState.IsSnapshotStale(@"\\.\DISPLAY1", externalBounds, 144, externalNow),
+        "范围相同但缩放已变时快照应判定过时");
+    Assert(
+        AppBarReservationState.IsSnapshotStale(@"\\.\DISPLAY2", builtInBounds, 144, laptopOnly),
+        "记下的显示器已不存在时快照应判定过时");
 
     Assert(
         AppBarPositionGuard.ShouldNotifyWindowPosChanged(isRegistered: true, isPositioning: false, isUpdatingLayer: false),
@@ -2894,7 +2959,12 @@ static void TestStartMenuMigration()
         Assert(state.Dock.ShowLauncherButton, "旧版本数据中没有的启动面板入口默认开启");
         Assert(state.Dock.ShowDesktopButton, "旧版本数据中没有的“显示桌面”按钮默认开启");
         Assert(!state.Dock.ShowTaskViewButton, "旧配置的任务视图按钮应默认关闭");
+        Assert(!state.Dock.ShowRecentWindowsButton, "升级不应自动开启最近窗口");
         Assert(!state.Dock.ShowQuickSettingsButton, "旧配置的快速设置按钮应默认关闭");
+        Assert(!state.Dock.ShowControlCenterButton && state.Dock.ControlCenterLargeTiles is null, "旧配置升级后不出现控制中心按钮，磁贴用默认布局");
+        Assert(!state.Dock.ControlCenterOnLeft, "旧配置控制中心保留右端位置");
+        Assert(!state.Dock.ShowMusicWidget && !state.Dock.ShowTrayClockWidget && DockWidgetRules.InfoWidgetCount(state.Dock) == 0,
+            "旧配置升级后不出现 Dock 小组件");
         Assert(state.Dock.ReleaseForBackgroundMaximizedWindow, "没有后台最大化设置的配置应使用默认开启");
         Assert(!state.Dock.ShowRunningPinsSeparately, "旧配置应保留固定应用在原位亮点的布局");
         AssertEqual(DockRevealMode.EdgeAndHandle, state.Dock.RevealMode, "旧版本迁移后唤出方式应为底边和把手");
@@ -2920,7 +2990,15 @@ static void TestDockStateRoundTrip()
         state.Dock.ShowLauncherButton = false;
         state.Dock.ShowDesktopButton = false;
         state.Dock.ShowTaskViewButton = true;
+        state.Dock.ShowRecentWindowsButton = true;
         state.Dock.ShowQuickSettingsButton = true;
+        state.Dock.ShowControlCenterButton = true;
+        state.Dock.ControlCenterOnLeft = true;
+        state.Dock.ShowMusicWidget = true;
+        state.Dock.ShowTrayClockWidget = true;
+        state.Dock.ShowWeatherWidget = true;
+        state.Dock.ShowNetSpeedWidget = true;
+        DockControlCenterRules.Remove(state.Dock, DockControlCenterRules.Bluetooth);
         state.Dock.ShowRunningPinsSeparately = true;
         state.Dock.MonitorDeviceName = @"\\.\DISPLAY1";
         state.Dock.VisibilityMode = DockVisibilityMode.SmartHide;
@@ -2953,14 +3031,27 @@ static void TestDockStateRoundTrip()
         Assert(!loaded.Dock.ShowLauncherButton, "关闭启动面板入口的个人设置应保留");
         Assert(!loaded.Dock.ShowDesktopButton, "关闭“显示桌面”按钮的个人设置应保留");
         Assert(loaded.Dock.ShowTaskViewButton, "开启任务视图按钮的个人设置应保留");
+        Assert(loaded.Dock.ShowRecentWindowsButton, "最近窗口按钮应保留本机设置");
         Assert(loaded.Dock.ShowQuickSettingsButton, "开启快速设置按钮的个人设置应保留");
+        Assert(loaded.Dock.ShowControlCenterButton, "开启控制中心按钮的个人设置应保留");
+        Assert(loaded.Dock.ControlCenterOnLeft, "控制中心左端位置应保存并恢复");
+        Assert(loaded.Dock.ShowMusicWidget && loaded.Dock.ShowTrayClockWidget && loaded.Dock.ShowWeatherWidget
+            && loaded.Dock.ShowNetSpeedWidget && !loaded.Dock.ShowDateWidget && !loaded.Dock.ShowCpuWidget, "开启的 Dock 小组件应保留");
+        AssertEqual("wifi,volume,shutdown-timer", string.Join(",", loaded.Dock.ControlCenterLargeTiles!), "控制中心磁贴布局应保留");
         Assert(loaded.Dock.ShowRunningPinsSeparately, "运行中的固定应用分组应保留");
         var theme = ThemeRules.Export(loaded, "测试", new ThemeArea(0, 0, 1920, 1040), new Version(0, 1, 0));
         var themeJson = System.Text.Json.JsonSerializer.Serialize(theme);
         Assert(!themeJson.Contains(nameof(DockState.ShowRunningPinsSeparately), StringComparison.Ordinal),
             "运行中的固定应用分组是本机设置，不进入主题包");
         Assert(!themeJson.Contains(nameof(DockState.ShowQuickSettingsButton), StringComparison.Ordinal)
-            && !themeJson.Contains(nameof(DockState.ReleaseForBackgroundMaximizedWindow), StringComparison.Ordinal),
+            && !themeJson.Contains(nameof(DockState.ReleaseForBackgroundMaximizedWindow), StringComparison.Ordinal)
+            && !themeJson.Contains(nameof(DockState.ShowControlCenterButton), StringComparison.Ordinal)
+            && !themeJson.Contains(nameof(DockState.ControlCenterOnLeft), StringComparison.Ordinal)
+            && !themeJson.Contains(nameof(DockState.ControlCenterLargeTiles), StringComparison.Ordinal)
+            && !themeJson.Contains(nameof(DockState.ShowMusicWidget), StringComparison.Ordinal)
+            && !themeJson.Contains(nameof(DockState.ShowTrayClockWidget), StringComparison.Ordinal)
+            && !themeJson.Contains(nameof(DockState.ShowWeatherWidget), StringComparison.Ordinal)
+            && !themeJson.Contains(nameof(DockState.ShowNetSpeedWidget), StringComparison.Ordinal),
             "快速设置按钮和后台最大化让出是本机设置，不进入主题包");
 
         Assert(loaded.Dock.IsEnabled, "Dock 启用状态未保留");
@@ -4177,7 +4268,7 @@ static void TestDockEdgeWording()
     Assert(DockEdgeWording.EnabledDescription(DockEdge.Bottom) == "屏幕底部居中显示固定的应用和正在运行的应用", "底部启用说明应保持原文");
     Assert(DockEdgeWording.ReserveLabel(DockEdge.Bottom) == "始终显示，保留底部空间", "底部预留选项应保持原文");
     Assert(DockEdgeWording.ReserveAutomationName(DockEdge.Bottom) == "始终显示，并保留屏幕底部空间", "底部预留选项朗读名应保持原文");
-    Assert(DockEdgeWording.GapHeader(DockEdge.Bottom) == "距底部高度", "底部距离标题应保持原文");
+    Assert(DockEdgeWording.GapHeader(DockEdge.Bottom) == "底部留白", "底部间距为预留条内的总留白");
     Assert(DockEdgeWording.MaximizeReleaseHeader(DockEdge.Bottom) == "最大化窗口时临时隐藏并释放底部空间", "底部最大化释放标题应保持原文");
     Assert(DockEdgeWording.MaximizeReleaseDescription(DockEdge.Bottom).Contains("鼠标移到屏幕底边或把手"), "底部最大化释放说明应保持原文");
 
@@ -4690,15 +4781,7 @@ static void TestDualWeChatAttentionAndReveal()
     AssertEqual(0, unrelatedHelper.EntriesFor(unpinnedWithFirstOpen).Count,
         "不同安装目录里同名的进程不应点亮此微信项");
 
-    // 场景 4：跨版本/跨目录共享全局热键（WeChat 3.x + Weixin 4.x 均占用 Ctrl+Alt+W）。
-    Assert(TrayAppRevealRules.SharesHotkey(wechat3Exe, weixinExe), "微信 3.x 与 4.x 共享全局唤回热键");
-    Assert(!TrayAppRevealRules.SharesHotkey(weixinExe, @"D:\App\QQ\QQ.exe"), "不同热键应用不应视为共享");
-    var sharedNames = TrayAppRevealRules.HotkeySharingProcessNames(weixinExe);
-    Assert(sharedNames.Contains("Weixin", StringComparer.OrdinalIgnoreCase)
-        && sharedNames.Contains("WeChat", StringComparer.OrdinalIgnoreCase),
-        "微信热键冲突计数应同时覆盖 Weixin 与 WeChat");
-
-    // 场景 5：浏览器 PWA 隔离不变量——普通 Edge 闪烁不得误点亮 PWA 固定项。
+    // 场景 4：浏览器 PWA 隔离不变量——普通 Edge 闪烁不得误点亮 PWA 固定项。
     var pwaPin = new DockPinnedApp
     {
         DisplayName = "Notion PWA",
@@ -4730,15 +4813,17 @@ static void TestWeChatHelperProcessIdentity()
     var secondAccount = TrayAppRevealRules.ResolveAppInstance(602, parents, ReadIdentity);
     AssertEqual(main, secondAccount.RootExecutablePath, "微信辅助进程应追溯至最近的微信主程序");
     Assert(secondAccount.ProcessIds.SetEquals([600u, 601u, 602u]), "最近主程序由另一个主程序拉起时应只选择第二个实例");
-    Assert(TrayAppRevealRules.IsSharedHotkeyOwnerAmbiguous([new(500, 0), new(600, 500)], secondAccount.ProcessIds),
-        "最近主程序与其祖先共享同一唤回热键时必须由用户选择");
+    Assert(TrayAppRevealRules.IsVerifiedTargetInstance([new(500, 0), new(600, 500)], secondAccount.ProcessIds, 602),
+        "辅助进程提醒可以确定第二个账号的唯一主进程");
 
     var firstAccount = TrayAppRevealRules.ResolveAppInstance(502, parents, ReadIdentity);
     Assert(firstAccount.ProcessIds.SetEquals([500u, 501u, 502u]), "首个实例的辅助提醒保留普通同名子进程，排除自己的辅助链足以标识的独立账号");
-    Assert(!TrayAppRevealRules.IsSharedHotkeyOwnerAmbiguous([new(500, 0), new(501, 500)], firstAccount.ProcessIds),
+    Assert(TrayAppRevealRules.IsVerifiedTargetInstance([new(500, 0), new(501, 500)], firstAccount.ProcessIds, 502),
         "单实例下存在同名子进程不会阻止已确认的主程序唤回");
-    Assert(TrayAppRevealRules.IsSharedHotkeyOwnerAmbiguous([new(500, 0), new(501, 500), new(600, 500)], firstAccount.ProcessIds),
-        "首个实例也不能用全局热键唤回另一个可能注册了热键的账号");
+    Assert(!TrayAppRevealRules.IsVerifiedTargetInstance([new(500, 0), new(600, 500)], firstAccount.ProcessIds, 602),
+        "第二个账号的提醒不能唤回首个账号");
+    Assert(!TrayAppRevealRules.IsVerifiedTargetInstance([new(500, 0), new(501, 0)], firstAccount.ProcessIds, 502),
+        "同一集合中存在两个独立主进程时不得猜测账号");
     var singleAccount = TrayAppRevealRules.ResolveAppInstance(501,
         new Dictionary<uint, uint> { [500] = 4, [501] = 500, [502] = 500 }, ReadIdentity);
     Assert(singleAccount.ProcessIds.SetEquals([500u, 501u, 502u]), "同名子进程仍可按已验证的父子链归并");
@@ -4780,7 +4865,7 @@ static void TestWeChatHelperProcessIdentity()
     AssertEqual(2, entry.Unread, "更新应用路径后应保留未读数");
 }
 
-static void TestRunningHotkeyCandidateSnapshot()
+static void TestRunningTrayCandidateSnapshot()
 {
     const string main = @"C:\Apps\Weixin\Weixin.exe";
     var readIdentities = new Dictionary<uint, TrayProcessIdentity?>
@@ -4792,21 +4877,28 @@ static void TestRunningHotkeyCandidateSnapshot()
     var stillRunning = new Dictionary<uint, uint> { [51] = 0, [52] = 51 };
     var afterExit = TrayAppRevealRules.ConfirmRunningHierarchy(stillRunning, readIdentities);
     AssertEqual(1, TrayAppRevealRules.CountRootInstances(afterExit), "已从完整快照消失的进程不应被当成第二个实例");
-    Assert(!TrayAppRevealRules.IsSharedHotkeyOwnerAmbiguous(afterExit, new HashSet<uint> { 51, 52 }),
-        "同账号子进程退出时应保留对单账号的热键唤回");
+    Assert(TrayAppRevealRules.IsVerifiedTargetInstance(afterExit, new HashSet<uint> { 51, 52 }, 51),
+        "子进程退出不影响当前已核验账号");
 
     stillRunning[53] = 51;
     var unreadableStillRunning = TrayAppRevealRules.ConfirmRunningHierarchy(stillRunning, readIdentities);
     Assert(unreadableStillRunning.Any(entry => entry.ProcessId == 53 && !entry.IsIdentityVerified),
         "仍在完整快照中但无法读取的进程应保留为未核验候选");
-    Assert(TrayAppRevealRules.IsSharedHotkeyOwnerAmbiguous(unreadableStillRunning, new HashSet<uint> { 51, 52, 53 }),
-        "无法读取进程身份时应保守拒绝共享热键");
-    Assert(TrayAppRevealRules.IsSharedHotkeyOwnerAmbiguous(unreadableStillRunning, new HashSet<uint>()),
-        "普通固定项点击也不能向未核验的进程发送共享热键");
+    Assert(!TrayAppRevealRules.IsVerifiedTargetInstance(unreadableStillRunning, new HashSet<uint> { 51, 52, 53 }, 51),
+        "目标集合包含无法核验的进程时不得自动唤回");
+    Assert(!TrayAppRevealRules.IsVerifiedTargetInstance(unreadableStillRunning, new HashSet<uint>(), 51),
+        "目标集合为空时不得猜测唤回对象");
 
     var incompleteSnapshot = TrayAppRevealRules.ConfirmRunningHierarchy(null, readIdentities);
     Assert(incompleteSnapshot.Any(entry => entry.ProcessId == 53 && !entry.IsIdentityVerified),
         "快照失败时不能把无法读取的进程当作已退出");
+    foreach (var hierarchy in new[] { unreadableStillRunning, incompleteSnapshot })
+    {
+        AssertEqual(TrayRevealAction.NotifyTrayInstanceChoiceRequired,
+            TrayAppRevealRules.DecideWhenHidden(TrayAppRevealRules.CountRootInstances(hierarchy),
+                ambiguousOwner: hierarchy.Any(entry => !entry.IsIdentityVerified)),
+            "进程归属未知时应打开托盘选择，不能重启或猜测唤回对象");
+    }
 }
 
 static void TestDockQuitProcessTreeAndSafety()
@@ -5384,4 +5476,170 @@ static void AssertThrows<TException>(Action action, string message)
     }
 
     throw new InvalidOperationException(message);
+}
+
+static void TestRecentDockWindowsAndGap()
+{
+    var recent = new RecentDockWindows();
+    var windows = Enumerable.Range(1, 9).Select(i => Window(i, (uint)i, $"窗口 {i}", null, null)
+        with { MonitorHandle = 10, IsMinimized = i == 7 }).ToArray();
+    DockItem Item(params TrackedWindow[] list) => new("app", "应用", null, new WindowGroup("app", "应用", list));
+    foreach (var index in new[] { 3, 5, 3, 6 })
+        recent.Observe([Item(windows.Select((w, i) => w with { IsForeground = i == index }).ToArray())]);
+    for (var temp = 10; temp < 19; temp++)
+    {
+        recent.Observe([Item(windows), Item(Window(temp, (uint)temp, "临时窗口", null, null, true))]);
+        recent.Observe([Item(windows)]);
+    }
+    var selected = recent.Select([Item(windows), Item(windows[6])]);
+    AssertEqual(6, selected.Length, "最多六个窗口");
+    Assert(selected.Take(3).Select(window => window.Handle).SequenceEqual(new nint[] { 7, 4, 6 })
+        && selected[0].IsMinimized, "连续打开并关闭临时窗口后，保留现有窗口的激活顺序及最小化窗口");
+    AssertEqual(6, selected.DistinctBy(window => window.Handle).Count(), "重复映射合并");
+    var remaining = recent.Select([Item(windows)], window => window.Handle != 7);
+    Assert(remaining.Length == 6 && remaining[0].Handle == 4 && remaining.All(window => window.Handle != 7),
+        "快照刷新前关闭的窗口不占用六个预览名额");
+    var reused = windows[6] with { ProcessId = 80 };
+    var current = recent.Select([Item(reused, windows[3])]);
+    Assert(current.Length == 2 && current[0].Handle == 4, "移除已关闭窗口，复用句柄的不同进程不继承最近顺序");
+    AssertEqual(0, recent.Select([]).Length, "隐藏应用不会留在面板里");
+    recent.Observe([Item(windows[3])]);
+    AssertEqual((nint)4, recent.Select([Item(windows[6], windows[3])])[0].Handle,
+        "隐藏或移出本屏后，重新出现的窗口不继承旧顺序");
+    foreach (var dpi in new uint[] { 96, 120, 144, 192 })
+    {
+        var gap = (int)Math.Round(28d * dpi / 96);
+        var thickness = (int)Math.Round(68d * dpi / 96);
+        var strip = new PixelRect(-1920, -thickness - gap, 0, 0);
+        var outer = FloatingDockGeometry.OuterGapPixels(DockEdge.Bottom, true, gap, dpi);
+        var dock = FloatingDockGeometry.Calculate(strip, DockEdge.Bottom, 400, thickness, outer);
+        AssertEqual((int)Math.Round(6d * dpi / 96), dock.Top - strip.Top, "窗口和 Dock 间距跟随 DPI");
+        AssertEqual(gap, dock.Top - strip.Top + strip.Bottom - dock.Bottom, "总预留高度不变");
+        AssertEqual(gap, FloatingDockGeometry.OuterGapPixels(DockEdge.Left, true, gap, dpi), "侧边保留原间距");
+        AssertEqual(gap, FloatingDockGeometry.OuterGapPixels(DockEdge.Bottom, false, gap, dpi), "智能隐藏不分配间距");
+        AssertEqual(0, FloatingDockGeometry.OuterGapPixels(DockEdge.Bottom, true, 0, dpi), "零间距保持贴边");
+    }
+}
+
+static void TestGameGuards()
+{
+    const string game = @"D:\Riot Games\League of Legends\Game\League of Legends.exe";
+    Assert(DockVacateRules.IsKnownGameExecutable(game), "准确匹配英雄联盟游戏主程序");
+    Assert(DockVacateRules.IsKnownGameExecutable(@"E:\Games\League of Legends\Game\LEAGUE OF LEGENDS.EXE"),
+        "用户安装目录和大小写不影响游戏身份");
+    foreach (var path in new[] { @"D:\Games\LeagueClient.exe", @"D:\Games\LeagueClientUx.exe",
+        @"D:\Games\RiotClientServices.exe", @"D:\Apps\Editor.exe", game + ".lnk", null })
+    {
+        Assert(!DockVacateRules.IsKnownGameExecutable(path), "客户端、启动器和普通软件不能获得游戏专用工作区保护");
+        Assert(!DockVacateRules.IsGameCoveringWorkArea(true, DockVacateRules.IsKnownGameExecutable(path), false),
+            "普通无边框窗口铺满工作区不能导致 Dock 持续吞点击");
+    }
+    Assert(DockVacateRules.IsGameCoveringWorkArea(true, DockVacateRules.IsKnownGameExecutable(game), false),
+        "已核验游戏覆盖工作区时保护不依赖标题栏、细边框或最大化标记");
+    Assert(!DockVacateRules.IsGameCoveringWorkArea(true, true, isToolOrOverlayWindow: true),
+        "工具窗口或穿透覆盖层不能启用游戏工作区保护");
+    Assert(!DockVacateRules.IsGameCoveringWorkArea(false, true, false), "游戏普通小窗口不启用工作区保护");
+    Assert(DockVacateRules.IsTrueFullScreen(true, false, false, false),
+        "未识别程序仍保留真正全屏保护");
+    Assert(DockVacateRules.IgnoresPressAfterReveal(revealedAtTicks: 10_000, nowTicks: 10_150), "Dock 刚弹出时的按键不生效");
+    Assert(!DockVacateRules.IgnoresPressAfterReveal(10_000, 10_000 + (long)DockVacateRules.RevealClickGuard.TotalMilliseconds),
+        "过了防误触时间后按键照常");
+    Assert(!DockVacateRules.IgnoresPressAfterReveal(0, 150), "从未弹出过时不拦截");
+}
+
+static void TestDockWidgets()
+{
+    AssertEqual(6, DockWidgetRules.TrailingCells(vertical: false, music: true, trayClock: true, controlCenter: true),
+        "横向 Dock：音乐 3 格、托盘和时间 2 格、控制中心 1 格");
+    AssertEqual(3, DockWidgetRules.TrailingCells(vertical: true, music: true, trayClock: true, controlCenter: true),
+        "竖向 Dock 每个小组件只占 1 格");
+    AssertEqual(0, DockWidgetRules.TrailingCells(false, false, false, false), "都关闭时不占位");
+    AssertEqual(4, DockWidgetRules.TrailingCells(false, false, false, false, infoWidgets: 4), "天气、日期、CPU、网速各占 1 格");
+    var widgets = new DockState { ShowWeatherWidget = true, ShowCpuWidget = true };
+    AssertEqual(2, DockWidgetRules.InfoWidgetCount(widgets), "只数开启的信息小组件");
+    Assert(DockWidgetRules.NeedsPerformance(widgets), "CPU 小组件需要共享性能采样");
+    Assert(!DockWidgetRules.NeedsPerformance(new DockState { ShowWeatherWidget = true, ShowDateWidget = true }),
+        "只有天气和日期时不启动性能采样");
+    AssertEqual("12°", DockWidgetRules.Temperature(12.4), "温度取整");
+    AssertEqual("-3°", DockWidgetRules.Temperature(-2.5), "负温四舍五入远离零");
+    AssertEqual("--", DockWidgetRules.Temperature(null), "没有温度时显示 --");
+    AssertEqual("0K", DockWidgetRules.CompactRate(100), "很小的网速显示 0K");
+    AssertEqual("190K", DockWidgetRules.CompactRate(190 * 1024), "KB 级网速");
+    AssertEqual("2.1M", DockWidgetRules.CompactRate(2.1 * 1024 * 1024), "10 MB 以下保留一位小数");
+    AssertEqual("102M", DockWidgetRules.CompactRate(102.4 * 1024 * 1024), "10 MB 以上取整");
+    AssertEqual("0K", DockWidgetRules.CompactRate(double.NaN), "异常读数按 0 显示");
+    AssertEqual("12月", DockWidgetRules.DateMonth(new DateTime(2026, 12, 11)), "日期小组件的月份");
+    var now = new DateTimeOffset(2026, 12, 11, 20, 0, 0, TimeSpan.Zero);
+    Assert(DockWidgetRules.ShowMusic(true, true, null, now), "有播放会话时显示音乐小组件");
+    Assert(!DockWidgetRules.ShowMusic(false, true, null, now), "关闭开关时不显示");
+    Assert(DockWidgetRules.ShowMusic(true, false, now.AddSeconds(-3), now), "刚停止播放的几秒内仍显示，切歌不会让 Dock 跳动");
+    Assert(!DockWidgetRules.ShowMusic(true, false, now.AddSeconds(-30), now), "停止播放较久后收起");
+    Assert(!DockWidgetRules.ShowMusic(true, false, null, now), "从未播放时不显示");
+    AssertEqual("富士山下 · 陈奕迅", DockWidgetRules.MusicLine(" 富士山下 ", "陈奕迅"), "歌名与歌手");
+    AssertEqual("富士山下", DockWidgetRules.MusicLine("富士山下", ""), "没有歌手时只显示歌名");
+    AssertEqual("陈奕迅", DockWidgetRules.MusicLine(null, "陈奕迅"), "没有歌名时显示歌手");
+    AssertEqual("正在播放", DockWidgetRules.MusicLine(null, null), "都没有时显示正在播放");
+    AssertEqual("12/11 周五", DockWidgetRules.ClockDate(new DateTime(2026, 12, 11)), "日期带星期");
+    // The built-in zh-CN short time pattern differs between Windows versions (H:mm or
+    // HH:mm), so the test sets the pattern and checks that it is followed.
+    var shortTime = (System.Globalization.CultureInfo)new System.Globalization.CultureInfo("zh-CN").Clone();
+    shortTime.DateTimeFormat.ShortTimePattern = "H:mm";
+    AssertEqual("9:05", DockWidgetRules.ClockTime(new DateTime(2026, 12, 11, 9, 5, 0), shortTime),
+        "时间按系统短时间格式");
+    shortTime.DateTimeFormat.ShortTimePattern = "HH:mm";
+    AssertEqual("09:05", DockWidgetRules.ClockTime(new DateTime(2026, 12, 11, 9, 5, 0), shortTime),
+        "系统设为两位小时时跟随");
+}
+
+static void TestDockControlCenterTiles()
+{
+    var dock = new DockState();
+    AssertEqual("wifi,bluetooth,volume,shutdown-timer", string.Join(",", DockControlCenterRules.EffectiveLarge(dock)), "默认大磁贴");
+    AssertEqual("screenshot,projection,show-desktop", string.Join(",", DockControlCenterRules.EffectiveSmall(dock)), "默认小按钮");
+    AssertEqual("microphone,dnd,lock,touch-keyboard", string.Join(",", DockControlCenterRules.Available(dock)), "候选只剩未加入的 4 项");
+    DockControlCenterRules.Normalize(dock);
+    Assert(dock.ControlCenterLargeTiles is null && dock.ControlCenterSmallTiles is null, "没改过的布局保持默认，不写入配置");
+
+    Assert(DockControlCenterRules.Add(dock, DockControlCenterRules.Lock), "可加入候选项");
+    AssertEqual("screenshot,projection,show-desktop,lock", string.Join(",", dock.ControlCenterSmallTiles!), "大磁贴满 4 个时加入小按钮");
+    Assert(!DockControlCenterRules.Add(dock, DockControlCenterRules.Lock), "已加入的不能重复加入");
+    Assert(DockControlCenterRules.Remove(dock, DockControlCenterRules.Bluetooth), "可移除");
+    Assert(DockControlCenterRules.Add(dock, DockControlCenterRules.TouchKeyboard), "可再加入");
+    AssertEqual("wifi,volume,shutdown-timer,touch-keyboard", string.Join(",", dock.ControlCenterLargeTiles!), "大磁贴有空位时先放大磁贴");
+    Assert(DockControlCenterRules.Move(dock, DockControlCenterRules.TouchKeyboard, 0), "可在本行内移动");
+    AssertEqual("touch-keyboard,wifi,volume,shutdown-timer", string.Join(",", dock.ControlCenterLargeTiles!), "移动后的顺序");
+    Assert(!DockControlCenterRules.Move(dock, "unknown", 0), "不在布局里的不能移动");
+
+    var saved = new DockState
+    {
+        ControlCenterLargeTiles = ["wifi", "future-tile", "wifi", "dnd", "lock", "hotspot", "screenshot", "projection"],
+        ControlCenterSmallTiles = ["dnd", "projection"]
+    };
+    DockControlCenterRules.Normalize(saved);
+    AssertEqual("wifi,dnd,lock,screenshot", string.Join(",", saved.ControlCenterLargeTiles!), "未知项、已删除的热点和重复项丢弃，大磁贴最多 4 个");
+    AssertEqual("projection", string.Join(",", saved.ControlCenterSmallTiles!), "已在大磁贴里的不再出现在小按钮");
+
+    var half = new DockState { ControlCenterLargeTiles = ["screenshot"] };
+    DockControlCenterRules.Normalize(half);
+    AssertEqual("projection,show-desktop", string.Join(",", half.ControlCenterSmallTiles!), "只存了一行时另一行用默认并去重");
+
+    DockControlCenterRules.Reset(saved);
+    Assert(saved.ControlCenterLargeTiles is null && saved.ControlCenterSmallTiles is null, "恢复默认布局");
+
+    var now = new DateTimeOffset(2026, 12, 11, 20, 0, 0, TimeSpan.FromHours(8));
+    var off = new DockControlCenterSnapshot(false, null, false, null, null);
+    AssertEqual("未连接", DockControlCenterRules.StatusText(DockControlCenterRules.Wifi, off, now), "未连 WLAN");
+    AssertEqual("没有麦克风", DockControlCenterRules.StatusText(DockControlCenterRules.Microphone, off, now), "没有麦克风");
+    AssertEqual("未设置", DockControlCenterRules.StatusText(DockControlCenterRules.ShutdownTimer, off, now), "未定时");
+    Assert(DockControlCenterRules.StatusText(DockControlCenterRules.Screenshot, off, now) is null, "一次性操作没有状态行");
+    var on = new DockControlCenterSnapshot(true, "Home-5G", true, true, now.AddHours(1).ToUniversalTime());
+    AssertEqual("Home-5G", DockControlCenterRules.StatusText(DockControlCenterRules.Wifi, on, now), "显示网络名");
+    AssertEqual("提醒暂不弹出", DockControlCenterRules.StatusText(DockControlCenterRules.DoNotDisturb, on, now), "免打扰开");
+    AssertEqual("已静音", DockControlCenterRules.StatusText(DockControlCenterRules.Microphone, on, now), "麦克风静音");
+    AssertEqual("没有输出设备", DockControlCenterRules.StatusText(DockControlCenterRules.Volume, off, now), "没有扬声器");
+    AssertEqual("45%", DockControlCenterRules.StatusText(DockControlCenterRules.Volume, on with { VolumePercent = 45, SpeakerMuted = false }, now), "音量百分比");
+    AssertEqual("已静音", DockControlCenterRules.StatusText(DockControlCenterRules.Volume, on with { VolumePercent = 45, SpeakerMuted = true }, now), "扬声器静音");
+    AssertEqual("预计 21:00 关机", DockControlCenterRules.StatusText(DockControlCenterRules.ShutdownTimer, on, now), "按本地时间显示关机时刻");
+    Assert(DockControlCenterRules.IsOn(DockControlCenterRules.Wifi, on) && DockControlCenterRules.IsOn(DockControlCenterRules.ShutdownTimer, on)
+        && !DockControlCenterRules.IsOn(DockControlCenterRules.Wifi, off), "磁贴亮起状态");
 }

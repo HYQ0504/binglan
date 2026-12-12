@@ -11,7 +11,7 @@ namespace BingLan.App.Interop;
 /// Master volume, output-device enumeration/switching and per-app audio session controls
 /// through Windows WASAPI COM interfaces. No elevated privileges or external packages required.
 /// </summary>
-internal static class AudioEndpointVolumeInterop
+internal static partial class AudioEndpointVolumeInterop
 {
     private const string EnumeratorClsid = "BCDE0395-E52F-467C-8E3D-C4579291692E";
     private const string EnumeratorInterfaceId = "A95664D2-9614-4F35-A746-DE8DB63617E6";
@@ -74,6 +74,23 @@ internal static class AudioEndpointVolumeInterop
     internal static bool SetMasterMute(bool muted)
     {
         return WithDefaultEndpoint(endpoint => TrySetMuteOnEndpoint(endpoint, muted));
+    }
+
+    /// <summary>Whether the default microphone is muted, or null when there is none.</summary>
+    internal static bool? ReadMicrophoneMuted() =>
+        WithDefaultEndpoint(endpoint => endpoint.GetMute(out var muted) == 0 ? muted : (bool?)null, Capture);
+
+    /// <summary>
+    /// Mutes or unmutes the default microphone and, when it is a different device, the default
+    /// communications microphone that call apps use. This is the same mute as in the Windows
+    /// sound settings: apps keep the device but receive silence. No media-key fallback: that key
+    /// mutes the speakers.
+    /// </summary>
+    internal static bool SetMicrophoneMuted(bool muted)
+    {
+        var main = WithDefaultEndpoint(endpoint => endpoint.SetMute(muted, 0) == 0, Capture);
+        var calls = WithDefaultEndpoint(endpoint => endpoint.SetMute(muted, 0) == 0, Capture, CommunicationsRole);
+        return main || calls;
     }
 
     private static bool TrySetMuteOnEndpoint(IAudioEndpointVolume endpoint, bool muted)
@@ -596,7 +613,7 @@ internal static class AudioEndpointVolumeInterop
         }
     }
 
-    private static T WithDefaultEndpoint<T>(Func<IAudioEndpointVolume, T> action)
+    private static T WithDefaultEndpoint<T>(Func<IAudioEndpointVolume, T> action, int dataFlow = Render, int role = MultimediaRole)
     {
         try
         {
@@ -607,7 +624,7 @@ internal static class AudioEndpointVolumeInterop
             }
             try
             {
-                if (enumerator.GetDefaultAudioEndpoint(Render, MultimediaRole, out var device) != 0
+                if (enumerator.GetDefaultAudioEndpoint(dataFlow, role, out var device) != 0
                     || device is null)
                 {
                     return default!;
@@ -706,10 +723,10 @@ internal static class AudioEndpointVolumeInterop
         int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice? device);
 
         [PreserveSig]
-        int RegisterEndpointNotificationCallback(nint callback);
+        int RegisterEndpointNotificationCallback(IMMNotificationClient callback);
 
         [PreserveSig]
-        int UnregisterEndpointNotificationCallback(nint callback);
+        int UnregisterEndpointNotificationCallback(IMMNotificationClient callback);
     }
 
     [ComImport, Guid(DeviceCollectionInterfaceId)]
@@ -769,10 +786,10 @@ internal static class AudioEndpointVolumeInterop
     private interface IAudioEndpointVolume
     {
         [PreserveSig]
-        int RegisterControlChangeNotify(nint callback);
+        int RegisterControlChangeNotify(IAudioEndpointVolumeCallback callback);
 
         [PreserveSig]
-        int UnregisterControlChangeNotify(nint callback);
+        int UnregisterControlChangeNotify(IAudioEndpointVolumeCallback callback);
 
         [PreserveSig]
         int GetChannelCount(out int channelCount);

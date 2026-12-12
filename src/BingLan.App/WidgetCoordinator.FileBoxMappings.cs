@@ -1,3 +1,4 @@
+using System.IO;
 using BingLan.App.Windows;
 using BingLan.Core.Models;
 using BingLan.Core.Services;
@@ -31,6 +32,98 @@ public sealed partial class WidgetCoordinator
             return;
         }
         RefreshFileBoxes(duplicates.SelectMany(duplicate => duplicate.Others).Distinct());
+    }
+
+    private Task _externalRenames = Task.CompletedTask;
+
+    /// <summary>
+    /// Carries mappings over to originals renamed outside the app. The gone-mapping sweep and
+    /// the desktop import both await this first, so a renamed file keeps its box instead of
+    /// being cleared as gone or collected again as a new desktop item. Calls queue behind
+    /// each other on the UI thread.
+    /// </summary>
+    private Task FollowExternalRenamesAsync()
+    {
+        _externalRenames = FollowAfterAsync(_externalRenames);
+        return _externalRenames;
+
+        async Task FollowAfterAsync(Task previous)
+        {
+            await previous;
+            try
+            {
+                await FollowPendingRenamesAsync();
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Debug.WriteLine($"收纳盒跟随原文件改名失败：{exception}");
+            }
+        }
+    }
+
+    // Mapped paths whose rename chain had not reached an existing name yet, with the name it
+    // had reached (the next batch continues from there; the paths are kept from being cleared
+    // as gone meanwhile), and how many batches each has waited.
+    private IReadOnlyDictionary<string, string> _renameEnds = new Dictionary<string, string>();
+    private HashSet<string> _renamesInFlight = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyDictionary<string, int> _renameCarryRounds = new Dictionary<string, int>();
+
+    private bool IsRenameInFlight(string path) =>
+        _renamesInFlight.Count > 0 && _renamesInFlight.Contains(Path.TrimEndingDirectorySeparator(path));
+
+    private async Task FollowPendingRenamesAsync()
+    {
+        var renames = _mappingWatcher.TakeRenames();
+        var inFlight = _renameEnds;
+        if ((renames.Count == 0 && inFlight.Count == 0) || _isExiting)
+        {
+            return;
+        }
+        var mapped = _state.FileBoxes
+            .SelectMany(box => box.Items.Select(item => item.Path).Concat(box.AutoCollectExcludedPaths))
+            .ToArray();
+        var (rewrites, unfinished) = await Task.Run(() =>
+        {
+            var resolved = OriginalFileRenameRules.ResolveExternalRenames(
+                renames, mapped, inFlight, path => File.Exists(path) || Directory.Exists(path), out var pending);
+            return (resolved, pending);
+        });
+        if (_isExiting)
+        {
+            return;
+        }
+
+        if (rewrites.Count > 0)
+        {
+            CaptureAll();
+            OriginalFileRenameRules.ApplyExternalRenames(_state.FileBoxes, rewrites);
+        }
+
+        // A second rename can land between taking a batch and checking the disk: a→b is
+        // seen while b is already c. Remember that the mapping reached b, so the next batch,
+        // with b→c, continues from b and ends at c. Keys inside a folder renamed in this
+        // batch move with it.
+        var ends = OriginalFileRenameRules.MoveKeys(unfinished, rewrites);
+        _renameCarryRounds = OriginalFileRenameRules.NextCarryRounds(
+            OriginalFileRenameRules.MoveKeys(_renameCarryRounds, rewrites), ends.Keys);
+        _renamesInFlight = new HashSet<string>(_renameCarryRounds.Keys, StringComparer.OrdinalIgnoreCase);
+        _renameEnds = ends
+            .Where(pair => _renamesInFlight.Contains(pair.Key))
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+        if (_renamesInFlight.Count > 0)
+        {
+            _mappingWatcher.RequestSweep();
+        }
+        if (rewrites.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var window in _windows.OfType<FileBoxWindow>())
+        {
+            window.ReloadAfterOriginalRename();
+        }
+        ScheduleSave();
     }
 
     private void RefreshFileBoxes(IEnumerable<FileBoxState> boxes)

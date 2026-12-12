@@ -388,6 +388,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
             : VerticalAlignment.Top;
         ApplyWeatherFit();
         ApplyWeatherTypography(weather);
+        ApplyTileLayout(showTimeDate || showPerformance || showWeather);
         UpdateClock();
         RefreshMinimumSizeFloor();
     }
@@ -406,6 +407,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         _spectrumView.SpectrumBrush = GetComponentTextBrush(component);
         _spectrumView.BarWidth = component.SpectrumBarWidth;
         _spectrumView.SpectrumStyle = component.SpectrumStyle;
+        _spectrumView.Rainbow = component.SpectrumRainbow;
         _spectrumView.ShowBaseline = component.ShowSpectrumBaseline;
         _spectrumView.BaselineThickness = component.SpectrumBaselineThickness;
         Title = DesktopExperienceRules.GetComponentName(component.Kind);
@@ -626,8 +628,10 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         bool lowChrome)
     {
         var isIsolatedTimeDate = _componentKind == DesktopComponentKind.TimeDate;
+        var tiled = ActiveTile is not null;
         var bigClock = _experience.ActivePreset == DesktopLayoutPreset.CenterClock
-            && isIsolatedTimeDate;
+            && isIsolatedTimeDate
+            && !tiled;
         var preset = ClockLayoutRules.CoercePreset(State.ClockLayout);
         var effectiveBackgroundOpacity = isIsolatedTimeDate
             ? DesktopStyleRules.ResolveRenderedCard(timeDate, CurrentStyle).BackgroundOpacity
@@ -637,7 +641,8 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         var spec = ClockLayoutRules.ResolveTypography(
             preset,
             timeDate.FontFamily,
-            timeDate.FontScale,
+            // A tile has a fixed size, so its text follows the card scale instead.
+            tiled ? 1d : timeDate.FontScale,
             timeDate.Appearance.TextColor,
             bigClock,
             lowChrome,
@@ -756,7 +761,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
             ClockPanel.VerticalAlignment = System.Windows.VerticalAlignment.Center;
             ClockPanel.Margin = new Thickness(17d, 8d, 17d, 0d);
         }
-        else if (isIsolatedTimeDate && (preset != ClockLayoutPreset.Classic || hasVisibleCardBacking))
+        else if (isIsolatedTimeDate && (preset != ClockLayoutPreset.Classic || hasVisibleCardBacking || tiled))
         {
             Grid.SetRowSpan(ClockPanel, 3);
             ClockPanel.VerticalAlignment = System.Windows.VerticalAlignment.Center;
@@ -1168,6 +1173,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
             : Visibility.Collapsed;
 
         GreetingText.Text = GreetingService.BuildGreeting(now, State.GreetingName, State.ShowTimeOfDayGreeting);
+        _timeTile?.Update(now);
     }
 
     // 数值直接更新，不使用任何动画，天然遵守系统“减少动画”偏好；
@@ -1180,6 +1186,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         RamBarScale.ScaleX = PerformanceSamplingRules.ClampPercent(snapshot.MemoryPercent) / 100d;
         UploadValueText.Text = PerformanceSamplingRules.FormatRate(snapshot.UploadBytesPerSecond);
         DownloadValueText.Text = PerformanceSamplingRules.FormatRate(snapshot.DownloadBytesPerSecond);
+        OnTilePerformance(snapshot);
     }
 
     public void RefreshConfiguredValues(bool refreshWeather)
@@ -1414,6 +1421,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
             WeatherStatus.Failed => $"刷新失败：{snapshot.ErrorMessage}",
             _ => ""
         });
+        OnTileWeather(snapshot);
     }
 
     /// <summary>

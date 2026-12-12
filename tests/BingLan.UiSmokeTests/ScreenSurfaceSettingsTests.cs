@@ -81,8 +81,8 @@ internal static class ScreenSurfaceSettingsTests
             settings.ShowSettingsPage("Displays");
             Check(DisplaySections(settings).Children.OfType<SettingsGroup>().Single().Items.OfType<SettingsRow>()
                 .Select(row => row.Content).OfType<CheckBox>()
-                .Select(toggle => toggle.IsChecked).SequenceEqual(new bool?[] { true, false }),
-                "显示器页应显示两条栏的独立开关");
+                .Select(toggle => toggle.IsChecked).SequenceEqual(new bool?[] { true, false, false }),
+                "显示器页应显示两条栏的独立开关，本屏窗口过滤默认关闭");
 
             Choose(settings, "Dock", "开启");
             Check(writes.Last() == rootMonitor && preferences[rootMonitor].DockEnabled == true,
@@ -106,6 +106,11 @@ internal static class ScreenSurfaceSettingsTests
             dockSwitch.IsChecked = true;
             Check(preferences[otherMonitor].DockEnableMode == ScreenSurfaceEnableMode.Enabled,
                 "快速开关只为当前屏写入显式状态");
+            var filter = (CheckBox)DisplaySections(settings).Children.OfType<SettingsGroup>().Single().Items.OfType<SettingsRow>()
+                .Single(row => row.Header == "Dock 只显示此屏窗口").Content;
+            filter.IsChecked = true;
+            Check(preferences[otherMonitor].DockOnlyThisScreen && !preferences[rootMonitor].DockOnlyThisScreen,
+                "只应为选中的屏幕启用窗口过滤");
             Choose(settings, "Dock", "关闭");
             Choose(settings, "Dock 位置", "左侧");
             Choose(settings, "Dock 显示方式", "智能隐藏");
@@ -113,7 +118,7 @@ internal static class ScreenSurfaceSettingsTests
             Choose(settings, "顶栏显示方式", "智能隐藏");
             Choose(settings, "顶栏高度", "40 DIP");
             var saved = preferences[otherMonitor];
-            Check(saved.DockEnabled == false && saved.DockEdge == DockEdge.Left
+            Check(saved.DockEnabled == false && saved.DockOnlyThisScreen && saved.DockEdge == DockEdge.Left
                 && saved.DockVisibilityMode == DockVisibilityMode.SmartHide && saved.TopBarEnabled == true
                 && saved.TopBarVisibilityMode == TopBarVisibilityMode.SmartHide && saved.TopBarHeight == 40,
                 "各个本屏控件应只改变对应字段并保留之前的单独设置");
@@ -162,6 +167,11 @@ internal static class ScreenSurfaceSettingsTests
                 { (null, NewWidgetKind.Todo), (null, NewWidgetKind.Note), (null, NewWidgetKind.FileBox) })
                 && fallbackCreations.Count == 0,
                 "切换 Windows 主屏后，根屏新增仍须传入空别名，不能调用跟随 Windows 主屏的新增入口");
+            settings.ShowSettingsPage("Modules");
+            var cardTiles = (System.Windows.Controls.Primitives.UniformGrid)settings.FindName("ModulesCardTilesGrid");
+            Check(cardTiles.Children.OfType<Border>().LastOrDefault() is { Name: "NewCardTile" },
+                "桌面模块页的卡片网格末尾应有“新建卡片”入口");
+            settings.ShowSettingsPage("Components");
             settings.SelectActiveScreen(otherMonitor);
             ((Button)settings.FindName("AddNoteButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(createdOn.Last() == (otherMonitor, NewWidgetKind.Note), "独立屏新增应传入选中的屏幕身份");

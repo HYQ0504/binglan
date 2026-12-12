@@ -16,8 +16,9 @@ namespace BingLan.App;
 public sealed partial class WidgetCoordinator
 {
     private static readonly TimeSpan LauncherToggleDismissDelay = TimeSpan.FromMilliseconds(300);
-    private static readonly TimeSpan LauncherAppCacheLifetime = TimeSpan.FromMinutes(10);
-    private static readonly TimeSpan LauncherIdleReleaseThreshold = TimeSpan.FromMinutes(2);
+    // 开始菜单应用列表只有几百条路径文字，进程内一直保留；超过这个时长的下次打开先用旧列表，
+    // 同时在后台重扫替换，新装的应用最晚在其后再打开一次时出现。图标另由 LauncherIconCache 按闲置清理。
+    private static readonly TimeSpan LauncherAppCacheLifetime = TimeSpan.FromMinutes(2);
     private LauncherPanelWindow? _launcherPanel;
     private long? _launcherLostFocusAt;
     private Task<(DockPinnedApp Pin, string? Folder, string? Shortcut)[]>? _launcherApps;
@@ -36,6 +37,8 @@ public sealed partial class WidgetCoordinator
         if (FullScreenWatcher.IsFullScreen(foreground, excludeMaximized: true)
             || FullScreenWatcher.IsTrueFullScreenContext(foreground))
         {
+            // 开机后第一次点击没反应（#74）时，用这行判断是不是被当成了全屏前台。
+            StartupLog.Write($"总览卡未打开：前台窗口被判定为全屏（{ShellSurfaceNativeMethods.ClassNameOf(foreground)} · {ShellSurfaceNativeMethods.ProcessNameOf(foreground)}）");
             return;
         }
         if (_launcherPanel is { } open)
@@ -57,6 +60,7 @@ public sealed partial class WidgetCoordinator
             && Environment.TickCount64 - dismissedAt < LauncherToggleDismissDelay.TotalMilliseconds)
         {
             _launcherLostFocusAt = null;
+            StartupLog.Write("总览卡未打开：刚因失去焦点收起，这次点击视为关闭");
             return;
         }
 
@@ -96,6 +100,8 @@ public sealed partial class WidgetCoordinator
             }
             LauncherDesktopBackdropService.ScheduleReleaseWallpaperCache();
             ScheduleIdleMemoryTrim(WindowClosedMemoryTrimDelay);
+            // Groups, hidden apps and categories may have been edited in the pop-up card.
+            _ = RefreshResidentLaunchersAsync();
         };
         panel.Show();
     }
@@ -115,26 +121,35 @@ public sealed partial class WidgetCoordinator
         }
         _dock.Apply();
         _topBar.Apply();
+        ApplyResidentLauncherPreferences();
         SyncGlobalHotkeys();
         ScheduleSave();
     }
 
-    internal void TrimIdleLauncherCache()
+    private static readonly TimeSpan LauncherWarmUpDelay = TimeSpan.FromSeconds(6);
+
+    /// <summary>
+    /// Scans the Start menu once the desktop has settled after startup, off the UI thread, so
+    /// the first open of the overview card shows its apps at once instead of waiting about half
+    /// a second for the scan. Later opens reuse the cached list as before.
+    /// </summary>
+    private void ScheduleLauncherWarmUp()
     {
-        if (_launcherPanel is not null || _launcherAppsRefresh is not null || _launcherApps is not { IsCompleted: true })
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null)
         {
             return;
         }
-
-        var elapsed = DateTimeOffset.Now - _launcherAppsAt;
-        if (elapsed >= LauncherIdleReleaseThreshold)
+        var timer = new DispatcherTimer(DispatcherPriority.ApplicationIdle, dispatcher) { Interval = LauncherWarmUpDelay };
+        timer.Tick += (_, _) =>
         {
-            _launcherApps = null;
-            _launcherAppsAt = default;
-            return;
-        }
-
-        ScheduleIdleMemoryTrim(LauncherIdleReleaseThreshold - elapsed + TimeSpan.FromSeconds(1));
+            timer.Stop();
+            if (!_isExiting && !_exitRequested && _state.LauncherEnabled)
+            {
+                _ = ReadLauncherAppsAsync();
+            }
+        };
+        timer.Start();
     }
 
     private Task<(DockPinnedApp Pin, string? Folder, string? Shortcut)[]> ReadLauncherAppsAsync()
@@ -196,7 +211,8 @@ public sealed partial class WidgetCoordinator
 
     private IReadOnlyList<(Guid Id, string Title)> ReadLauncherFileBoxes()
     {
-        var boxes = _state.FileBoxes.Where(box => !box.IsUnclaimedDesktop).ToList();
+        // A folder box shows its folder and cannot receive sent items.
+        var boxes = _state.FileBoxes.Where(box => !box.IsUnclaimedDesktop && box.SourceFolder is null).ToList();
         var sameNames = boxes.GroupBy(box => box.Title, StringComparer.CurrentCultureIgnoreCase)
             .Where(group => group.Count() > 1)
             .Select(group => group.Key)
@@ -320,9 +336,12 @@ public sealed partial class WidgetCoordinator
         var useEverything = _state.LauncherPreferences.UseEverything;
         var showRecentFiles = _state.LauncherPreferences.ShowRecentFiles;
         var pinnedFolders = _state.LauncherPreferences.PinnedFolders.ToArray();
+        var appsStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         var apps = await ReadLauncherAppsAsync();
+        UiDiagnostics.RecordSpan("总览卡 应用列表", System.Diagnostics.Stopwatch.GetElapsedTime(appsStarted).TotalMilliseconds);
         return await Task.Run(() =>
         {
+            var stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             var entries = new List<LauncherPanelEntry>();
             var favorites = new List<LauncherPanelEntry>();
             foreach (var pin in pins)
@@ -357,8 +376,11 @@ public sealed partial class WidgetCoordinator
                 else if (saved.FallbackPath is { } path && (Path.IsPathFullyQualified(path) || FileMappingService.IsShellEntry(path)))
                     Add(path, saved.FallbackName, "已保存入口", ClassifyLauncherPath(path), isSavedFallback: true);
             }
+            stepStarted = RecordLauncherStep("总览卡 收纳盒与桌面入口", stepStarted);
             var places = LauncherFileCatalog.BuildPlaces(fileBoxSummaries, pinnedFolders);
+            stepStarted = RecordLauncherStep("总览卡 常用位置", stepStarted);
             var recent = showRecentFiles ? LauncherFileCatalog.ReadRecentFiles() : [];
+            RecordLauncherStep("总览卡 最近使用", stepStarted);
             return new LauncherPanelSnapshot(entries, favorites, useEverything, places, recent);
 
             void AddPath(string path, string? name, string source)
@@ -406,6 +428,13 @@ public sealed partial class WidgetCoordinator
                 favoriteList?.Add(entry);
             }
         });
+    }
+
+    // 总览卡载入各段超过阈值时写入 stall.log，用来判断打开慢在哪一步。
+    private static long RecordLauncherStep(string name, long startedAt)
+    {
+        UiDiagnostics.RecordSpan(name, System.Diagnostics.Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
+        return System.Diagnostics.Stopwatch.GetTimestamp();
     }
 
     private static TopBarSearchItemKind ClassifyLauncherPath(string path) =>

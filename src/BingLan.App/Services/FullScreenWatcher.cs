@@ -48,7 +48,7 @@ internal sealed class FullScreenWatcher : IDisposable
     /// <summary>
     /// Whether the foreground window is a full-screen game or video surface (covers its
     /// monitor, not maximized, not a tool/click-through overlay, and without standard
-    /// resizable chrome unless explicitly topmost).
+    /// resizable chrome unless explicitly topmost), or a verified game filling the work area.
     /// </summary>
     internal bool IsGameLikeFullScreenInFront { get; private set; }
 
@@ -372,6 +372,7 @@ internal sealed class FullScreenWatcher : IDisposable
             var isZoomed = DockNativeMethods.IsZoomed(hwnd);
             var isForeground = hwnd == foreground;
             bool? gameLikeChrome = null;
+            bool? knownGame = null;
             bool? isTransient = null;
 
             for (var i = undecided.Count - 1; i >= 0; i--)
@@ -386,6 +387,18 @@ internal sealed class FullScreenWatcher : IDisposable
                 {
                     gameLikeChrome ??= IsGameLikeFullScreenChrome(hwnd);
                     if (gameLikeChrome.Value)
+                    {
+                        result.Add(monitor.MonitorHandle);
+                        undecided.RemoveAt(i);
+                        continue;
+                    }
+                }
+
+                if (DockVacateRules.CoversMonitor(windowBounds, monitor.WorkingArea))
+                {
+                    knownGame ??= DockVacateRules.IsKnownGameExecutable(WindowCatalog.ExecutablePathOf(pid));
+                    if (DockVacateRules.IsGameCoveringWorkArea(
+                        coversWorkArea: true, isKnownGame: knownGame.Value, isToolOrOverlayWindow: false))
                     {
                         result.Add(monitor.MonitorHandle);
                         undecided.RemoveAt(i);
@@ -412,8 +425,61 @@ internal sealed class FullScreenWatcher : IDisposable
     }
 
     internal static bool IsGameLikeFullScreen(nint window, nint targetMonitor = 0) =>
-        IsFullScreen(window, targetMonitor, excludeMaximized: true)
-        && IsGameLikeFullScreenChrome(window);
+        (IsFullScreen(window, targetMonitor, excludeMaximized: true) && IsGameLikeFullScreenChrome(window))
+        || IsKnownGameCoveringWorkArea(window, targetMonitor);
+
+    /// <summary>A known game filling its monitor's work area, including maximized or thin-border modes.</summary>
+    private static bool IsKnownGameCoveringWorkArea(nint window, nint targetMonitor)
+    {
+        if (window == 0 || DockNativeMethods.IsIconic(window) || !DockNativeMethods.IsWindowVisible(window)
+            || NativeMethods.IsWindowCloaked(window))
+        {
+            return false;
+        }
+        var exStyle = NativeMethods.GetExStyleOf(window);
+        var isToolOrOverlay = (exStyle & (NativeMethods.WsExToolWindow | NativeMethods.WsExTransparent)) != 0;
+        if (isToolOrOverlay)
+        {
+            return false;
+        }
+        DockNativeMethods.GetWindowThreadProcessId(window, out var processId);
+        if (processId == 0 || processId == (uint)Environment.ProcessId)
+        {
+            return false;
+        }
+        var className = new StringBuilder(64);
+        DockNativeMethods.GetClassNameW(window, className, className.Capacity);
+        var surfaceClass = className.ToString();
+        if (ShellSurfaceWindows.IsShellSurface(surfaceClass) || DesktopSurfaceWatcher.IsDesktopViewWindow(window, surfaceClass))
+        {
+            return false;
+        }
+        if (DockNativeMethods.DwmGetWindowAttribute(
+                window,
+                DockNativeMethods.DwmwaExtendedFrameBounds,
+                out DockNativeMethods.NativeRect bounds,
+                Marshal.SizeOf<DockNativeMethods.NativeRect>()) != 0
+            && !DockNativeMethods.GetWindowRect(window, out bounds))
+        {
+            return false;
+        }
+        var monitor = DockNativeMethods.MonitorFromWindow(window, DockNativeMethods.MonitorDefaultToNearest);
+        var info = new DockNativeMethods.MonitorInfo
+        {
+            Size = (uint)Marshal.SizeOf<DockNativeMethods.MonitorInfo>(),
+            DeviceName = string.Empty
+        };
+        return monitor != 0
+            && (targetMonitor == 0 || targetMonitor == monitor)
+            && DockNativeMethods.GetMonitorInfoW(monitor, ref info)
+            && DockVacateRules.CoversMonitor(
+                new PixelRect(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom),
+                new PixelRect(info.WorkArea.Left, info.WorkArea.Top, info.WorkArea.Right, info.WorkArea.Bottom))
+            && DockVacateRules.IsGameCoveringWorkArea(
+                coversWorkArea: true,
+                isKnownGame: DockVacateRules.IsKnownGameExecutable(WindowCatalog.ExecutablePathOf(processId)),
+                isToolOrOverlayWindow: isToolOrOverlay);
+    }
 
     /// <summary>
     /// Returns true when <paramref name="foregroundWindow"/> itself is a true full-screen

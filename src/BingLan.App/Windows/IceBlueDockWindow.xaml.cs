@@ -69,7 +69,16 @@ public partial class IceBlueDockWindow : Window
     private bool _bounceRequested;
     private string _lastSignature = string.Empty;
     private string _lastStructureKey = string.Empty;
-    private (bool Start, bool Launcher, bool Desktop, bool TaskView, bool QuickSettings) _renderedCommandButtons;
+    private (bool Start, bool Launcher, bool Desktop, bool TaskView, bool Recent, bool QuickSettings, bool ControlCenter, bool Music, bool TrayClock) _renderedCommandButtons;
+    private RecentDockWindows? _recentWindows;
+    private Button? _recentButton;
+    private bool _renderedControlCenterOnLeft;
+    private string _renderedInfoWidgets = string.Empty;
+
+    /// <summary>Which one-cell information widgets the row shows; a change rebuilds the row.</summary>
+    private string InfoWidgetKey => ControlCenterServices is null
+        ? string.Empty
+        : $"{_state.ShowWeatherWidget}{_state.ShowDateWidget}{_state.ShowCpuWidget}{_state.ShowNetSpeedWidget}";
     private nint _handle;
     private bool _closing;
     private CancellationTokenSource? _quickLinkWatchCts;
@@ -186,7 +195,7 @@ public partial class IceBlueDockWindow : Window
 
     private readonly List<MagnificationSlot> _magSlots = [];
     private readonly RenderFrameTicker _magTimer;
-    private readonly DockFrameDiagnostics? _hoverFrames;
+    private readonly DockFrameDiagnostics _hoverFrames;
     private readonly System.Diagnostics.Stopwatch _magClock = new();
     private long _magLastTicks;
     private (double CursorAxis, double MaxScale)? _magPendingTarget;
@@ -215,9 +224,12 @@ public partial class IceBlueDockWindow : Window
         _launchCooldown = _runtime.LaunchCooldown;
         _style = style ?? new DesktopStyleState();
         InitializeComponent();
+        PreviewMouseDown += OnRevealGuardPreviewMouseDown;
+        PreviewMouseUp += OnRevealGuardPreviewMouseUp;
         _windowPreview = new DockWindowPreviewController(
             this,
-            () => _state.HoverWindowPreview && !_closing && !_trueFullScreenForeground
+            anchor => (anchor == _recentButton ? _state.ShowRecentWindowsButton : _state.HoverWindowPreview)
+                && !_closing && !_sessionLocked && !_trueFullScreenForeground
                 && !_suppressedBySystemMenu && !_dragging && !_externalDragActive && !_menuOpen,
             ResolvePreviewItem,
             DisplayNameOf,
@@ -317,10 +329,7 @@ public partial class IceBlueDockWindow : Window
         };
         AccessibilityThemeManager.HighContrastChanged += OnHighContrastChanged;
         _magTimer = new RenderFrameTicker(StepMagnification);
-        if (DockFrameDiagnostics.CanStart)
-        {
-            _hoverFrames = new DockFrameDiagnostics(ReadHoverScale);
-        }
+        _hoverFrames = new DockFrameDiagnostics(ReadHoverScale);
         SystemParameters.StaticPropertyChanged += OnSystemParametersChanged;
         SourceInitialized += OnSourceInitialized;
         SizeChanged += (_, _) => SyncMagnificationHitRegion();
@@ -356,6 +365,14 @@ public partial class IceBlueDockWindow : Window
 
     private DockEdge CurrentEdge => DockEdgeRules.Normalize(ScreenSelection?.Preferences?.DockEdge ?? _state.Edge);
     private DockVisibilityMode CurrentVisibilityMode => ScreenSelection?.Preferences?.DockVisibilityMode ?? _state.VisibilityMode;
+    private nint WindowMonitor => ScreenSelection is { Preferences.DockOnlyThisScreen: true } screen
+        ? screen.Monitor.MonitorHandle : 0;
+
+    private bool IsOnDockMonitor(nint window) => WindowMonitor == 0
+        || DockNativeMethods.MonitorFromWindow(window, DockNativeMethods.MonitorDefaultToNearest) == WindowMonitor;
+
+    internal string? DescribeLayout(nint monitor) =>
+        _appBar?.Monitor?.MonitorHandle == monitor ? _appBar.DescribeLayout() : null;
 
     internal int? GetBottomDockTopForMonitor(MonitorSnapshot monitor) =>
         !_closing && CurrentEdge == DockEdge.Bottom && _appBar is { Bounds.HasArea: true } bar
@@ -527,8 +544,10 @@ public partial class IceBlueDockWindow : Window
             return;
         }
 
+        _watcher.WatchWindowMoves(WindowMonitor != 0);
         var edge = CurrentEdge;
-        if (!_state.HoverWindowPreview)
+        if (!_state.ShowRecentWindowsButton) _recentWindows = null;
+        if (!_state.HoverWindowPreview || !_state.ShowRecentWindowsButton && _recentButton is not null)
         {
             _windowPreview.Close();
         }
@@ -785,9 +804,17 @@ public partial class IceBlueDockWindow : Window
         RefreshWindows();
     }
 
+    private bool IsAttentionOnDockMonitor(nint window, IReadOnlyList<DockItem> items)
+    {
+        if (WindowMonitor == 0) return true;
+        if (DockNativeMethods.IsWindowVisible(window)) return IsOnDockMonitor(window);
+        DockNativeMethods.GetWindowThreadProcessId(window, out var processId);
+        return AttentionFlashRules.HasLocalMessageTarget(items, processId);
+    }
+
     private bool MarkFlashed(nint window)
     {
-        if (window == 0 || !DockNativeMethods.IsWindow(window))
+        if (window == 0 || !DockNativeMethods.IsWindow(window) || !IsAttentionOnDockMonitor(window, _items))
         {
             return false;
         }
@@ -921,6 +948,9 @@ public partial class IceBlueDockWindow : Window
     {
         _closing = true;
         CancelQuickLinkWatch();
+        ResetWidgets();
+        _musicLingerTimer?.Stop();
+        PerformanceSampler = null;
         InvalidatePendingInvocations();
         if (_openMenu is { } menu)
         {
@@ -964,21 +994,26 @@ public partial class IceBlueDockWindow : Window
                 UiDiagnostics.Hit(UiActivity.DockRefresh);
                 _refreshQueued = false;
                 var sharedItemsVersion = _sharedItemsVersion;
+                var monitor = WindowMonitor;
                 var pinList = _state.PinnedApps;
                 var pinned = pinList.ToArray();
                 var hidden = _state.HiddenApps.ToArray();
                 var snapshot = await _runtime.CaptureAsync();
                 if (_closing) return;
-                if (sharedItemsVersion != _sharedItemsVersion || !ReferenceEquals(pinList, _state.PinnedApps))
+                if (sharedItemsVersion != _sharedItemsVersion || monitor != WindowMonitor
+                    || !ReferenceEquals(pinList, _state.PinnedApps))
                 {
                     _refreshQueued = true;
                     continue;
                 }
                 IReadOnlyList<DockItem> items;
+                IReadOnlyList<DockItem> allItems;
                 var showRunningPinsSeparately = _state.ShowRunningPinsSeparately;
                 using (UiDiagnostics.Measure("Dock 窗口分组"))
                 {
-                    items = DockItemComposer.Compose(
+                    // Shared icons and uninstall checks need every running app, including windows
+                    // on other displays. Only windows with a screen belong in the filtered row.
+                    allItems = DockItemComposer.Compose(
                         pinned,
                         WindowGrouping.Group(snapshot),
                         hidden,
@@ -986,15 +1021,18 @@ public partial class IceBlueDockWindow : Window
                         _runtime.RunningTrayExecutables,
                         _runningOrder,
                         showRunningPinsSeparately);
+                    items = monitor == 0 ? allItems : DockItemComposer.Compose(
+                        pinned, WindowGrouping.Group(snapshot, monitor), hidden,
+                        previousRunningOrder: _runningOrder, showRunningPinsSeparately: showRunningPinsSeparately);
                     _attention.RemoveRange(_attention.MarkedWindows
-                        .Where(handle => !DockNativeMethods.IsWindow(handle))
+                        .Where(handle => !DockNativeMethods.IsWindow(handle) || !IsAttentionOnDockMonitor(handle, items))
                         .ToArray());
                 }
                 foreach (var stale in _visuals.Keys.Except(items.Select(item => item.Key)).ToArray())
                 {
                     _visuals.Remove(stale);
                 }
-                _runtime.RetainVisuals(items.Select(item => item.Key));
+                _runtime.RetainVisuals(allItems.Select(item => item.Key));
                 var missing = items.Select(item => (Item: item, Source: DockVisualPinState.Of(item)))
                     .Where(entry => !_visuals.TryGetValue(entry.Item.Key, out var cached) || cached.Source != entry.Source)
                     .ToArray();
@@ -1003,6 +1041,7 @@ public partial class IceBlueDockWindow : Window
                     var resolved = await Task.WhenAll(missing.Select(async entry =>
                         (entry.Item.Key, entry.Source, Visual: await _runtime.ResolveVisualAsync(entry.Item))));
                     if (sharedItemsVersion != _sharedItemsVersion
+                        || monitor != WindowMonitor
                         || !ReferenceEquals(pinList, _state.PinnedApps)
                         || showRunningPinsSeparately != _state.ShowRunningPinsSeparately)
                     {
@@ -1023,6 +1062,7 @@ public partial class IceBlueDockWindow : Window
                 _runningOrder = items.Where(item => item.IsInRunningSection).Select(item => item.RunningOrderKey).ToArray();
                 ApplyItems(items);
                 BounceFlashedItems();
+                ScheduleUninstalledPinCheck(allItems);
             }
             while (_refreshQueued);
         }
@@ -1039,6 +1079,8 @@ public partial class IceBlueDockWindow : Window
     private void ApplyItems(IReadOnlyList<DockItem> items)
     {
         using var _ = UiDiagnostics.Measure("Dock 应用行");
+        if (_state.ShowRecentWindowsButton)
+            (_recentWindows ??= new RecentDockWindows()).Observe(items);
         if (_appBar?.Monitor is { } monitor)
         {
             // The row is built from the fitted size; the reserved length follows it.
@@ -1046,7 +1088,8 @@ public partial class IceBlueDockWindow : Window
         }
         var commands = VisibleCommands;
         var edge = CurrentEdge;
-        var rowSettings = $"{_effectiveIconSize}|{commands}|{_dockOverflowing}|{edge}";
+        var infoWidgets = InfoWidgetKey;
+        var rowSettings = $"{_effectiveIconSize}|{commands}|{_state.ControlCenterOnLeft}|{infoWidgets}|{_dockOverflowing}|{edge}";
         var signature = $"{rowSettings}|{BuildSignature(items)}|{string.Join(",", items.Select(item => $"{(_attention.Wants(item) ? '!' : '-')}{_attention.UnreadCount(item)}"))}";
         if (string.Equals(signature, _lastSignature, StringComparison.Ordinal) && _itemButtons.Count == items.Count)
         {
@@ -1062,8 +1105,12 @@ public partial class IceBlueDockWindow : Window
 
         var countChanged = items.Count != _items.Count
             || HasRunningDivider(items) != HasRunningDivider(_items)
-            || _renderedCommandButtons != commands;
+            || _renderedCommandButtons != commands
+            || _renderedControlCenterOnLeft != _state.ControlCenterOnLeft
+            || !string.Equals(_renderedInfoWidgets, infoWidgets, StringComparison.Ordinal);
         _renderedCommandButtons = commands;
+        _renderedControlCenterOnLeft = _state.ControlCenterOnLeft;
+        _renderedInfoWidgets = infoWidgets;
         _renderedEdge = edge;
         _lastSignature = signature;
         _items = items;
@@ -1091,6 +1138,7 @@ public partial class IceBlueDockWindow : Window
         _lastStructureKey = structureKey;
         _itemButtons.Clear();
         _magSlots.Clear();
+        ResetWidgets();
         ItemPanel.Children.Clear();
         if (commands.Start)
         {
@@ -1108,9 +1156,18 @@ public partial class IceBlueDockWindow : Window
         {
             ItemPanel.Children.Add(BuildTaskViewButton());
         }
+        _recentButton = commands.Recent ? BuildRecentWindowsButton() : null;
+        if (_recentButton is not null)
+        {
+            ItemPanel.Children.Add(_recentButton);
+        }
         if (commands.QuickSettings)
         {
             ItemPanel.Children.Add(BuildQuickSettingsButton());
+        }
+        if (commands.ControlCenter && _state.ControlCenterOnLeft)
+        {
+            ItemPanel.Children.Add(BuildControlCenterButton());
         }
         if (LeadingButtonCount > 0 && items.Count > 0)
         {
@@ -1125,6 +1182,23 @@ public partial class IceBlueDockWindow : Window
             var parts = BuildItem(items[index]);
             _itemButtons.Add(parts);
             ItemPanel.Children.Add(parts.Button);
+        }
+        if (TrailingButtonCount > 0 && items.Count > 0)
+        {
+            ItemPanel.Children.Add(BuildDivider());
+        }
+        if (commands.Music)
+        {
+            ItemPanel.Children.Add(BuildMusicWidget());
+        }
+        AddInfoWidgets();
+        if (commands.TrayClock)
+        {
+            ItemPanel.Children.Add(BuildTrayClockWidget());
+        }
+        if (commands.ControlCenter && !_state.ControlCenterOnLeft)
+        {
+            ItemPanel.Children.Add(BuildControlCenterButton());
         }
 
         if (_dockOverflowing)
@@ -1157,7 +1231,7 @@ public partial class IceBlueDockWindow : Window
             Width = _effectiveIconSize + 16,
             Height = _effectiveIconSize + 16,
             Margin = IsVertical ? new Thickness(0, 4, 0, 4) : new Thickness(4, 0, 4, 0),
-            Style = (Style)Resources["DockItemButtonStyle"],
+            Style = (Style)Resources["DockCommandButtonStyle"],
             ToolTip = IsVertical ? "应用较多，点击查看全部应用；也可用滚轮纵向滚动" : "应用较多，点击查看全部应用；也可用滚轮横向滚动",
             Focusable = true
         };
@@ -1274,6 +1348,20 @@ public partial class IceBlueDockWindow : Window
         return button;
     }
 
+    private Button BuildRecentWindowsButton()
+    {
+        var glyph = CreateDockCommandOutline("M8,4 H20 A1,1 0 0 1 21,5 V17 A1,1 0 0 1 20,18 H8 A1,1 0 0 1 7,17 V5 A1,1 0 0 1 8,4 Z M7,8 H21 M3,9 V19 A2,2 0 0 0 5,21 H15");
+        var button = BuildDockCommandButton(glyph, "最近窗口", "最近窗口");
+        button.Click += (_, _) =>
+        {
+            if (!_windowPreview.Toggle(button))
+            {
+                CommandFailed?.Invoke("没有可切换的窗口。");
+            }
+        };
+        return button;
+    }
+
     private Button BuildQuickSettingsButton()
     {
         var glyph = CreateDockCommandOutline("M3,6 H21 M8,3 V9 M3,12 H21 M16,9 V15 M3,18 H21 M10,15 V21");
@@ -1346,14 +1434,13 @@ public partial class IceBlueDockWindow : Window
             Width = _effectiveIconSize + 16,
             Height = _effectiveIconSize + 16,
             Margin = vertical ? new Thickness(0, 4, 0, 4) : new Thickness(4, 0, 4, 0),
-            Style = (Style)Resources["DockItemButtonStyle"],
+            Style = (Style)Resources["DockCommandButtonStyle"],
             ToolTip = toolTip,
             Focusable = true
         };
         ApplyToolTipPlacement(button);
         button.MouseEnter += (_, _) => _windowPreview.HoverNonPreviewAnchor();
         AutomationProperties.SetName(button, name);
-        AddHoverZoom(button, icon);
         return button;
     }
 
@@ -1828,14 +1915,6 @@ public partial class IceBlueDockWindow : Window
         return null;
     }
 
-    private bool IsOnDockMonitor(nint window)
-    {
-        var dockHandle = new WindowInteropHelper(this).Handle;
-        return dockHandle == 0
-            || DockNativeMethods.MonitorFromWindow(window, DockNativeMethods.MonitorDefaultToNearest)
-                == DockNativeMethods.MonitorFromWindow(dockHandle, DockNativeMethods.MonitorDefaultToNearest);
-    }
-
     /// <summary>
     /// A window minimizing on its own (its title bar button, Win+D) still lands in the dock
     /// without a flight; the icon just takes it in.
@@ -2125,6 +2204,7 @@ public partial class IceBlueDockWindow : Window
         _watcher.SetPaused(locked);
         if (locked)
         {
+            _windowPreview.Close();
             _backdropTimer.Stop();
             _foregroundTimer.Stop();
             return;
@@ -2286,6 +2366,13 @@ public partial class IceBlueDockWindow : Window
 
     private async Task InvokeCoreAsync(DockItem item, UIElement? anchor)
     {
+        // A move can finish between the last capture and the debounced row refresh.
+        if (WindowMonitor != 0 && item.Group is { } group
+            && group.Windows.Any(window => DockNativeMethods.IsWindow(window.Handle) && !IsOnDockMonitor(window.Handle)))
+        {
+            RefreshWindows();
+            return;
+        }
         var launchTarget = item.LaunchTarget;
         // A rapid second click on the same tray-resident app while its wake/confirm loop is still
         // in flight must not cancel the in-flight BeginInvocation() and swallow both clicks.
@@ -2305,7 +2392,7 @@ public partial class IceBlueDockWindow : Window
         var discardedExpiredAttention = false;
         foreach (var entry in attentionEntries)
         {
-            if (!IsAttentionWindowAlive(entry))
+            if (!IsAttentionWindowAlive(entry) || !IsAttentionOnDockMonitor(entry.Window, _items))
             {
                 discardedExpiredAttention |= _attention.Discard(entry);
             }
@@ -2340,9 +2427,9 @@ public partial class IceBlueDockWindow : Window
                     : [];
             }
 
-            var instanceWindows = item.Group?.Windows.Where(window =>
-                MatchesAttentionWindow(window)
-                || (window.ProcessId != 0 && latestInstancePids.Contains(window.ProcessId)))
+            var instanceWindows = item.Group?.Windows.Where(window => IsOnDockMonitor(window.Handle)
+                && (MatchesAttentionWindow(window)
+                    || (window.ProcessId != 0 && latestInstancePids.Contains(window.ProcessId))))
                 .ToArray() ?? [];
             if (instanceWindows.Length > 0)
             {
@@ -2366,6 +2453,8 @@ public partial class IceBlueDockWindow : Window
                 RefreshWindows();
             }
 
+            // A message whose target has disappeared must not activate an instance on another screen.
+            if (WindowMonitor != 0) return;
             var targetPin = launchTarget ?? CreateTransientRevealPin(item, latest.ExecutablePath, displayName);
             if (targetPin is not null)
             {
@@ -2438,6 +2527,8 @@ public partial class IceBlueDockWindow : Window
             {
                 RefreshWindows();
             }
+            // A stale running item must not fall through to the shared launcher on another screen.
+            if (WindowMonitor != 0) return;
         }
 
         if (discardedExpiredAttention)
@@ -2467,6 +2558,7 @@ public partial class IceBlueDockWindow : Window
         _revealPendingGeneration = generation;
         _revealPendingItemKey = item.Key;
         _revealPendingKey = launchTarget.ExecutablePath;
+        NoteDockLaunch(launchTarget);
         try
         {
             var revealResult = await WindowCommandService.RevealOrLaunchAsync(
@@ -2494,6 +2586,16 @@ public partial class IceBlueDockWindow : Window
                 && !Services.NativeTaskbarProbe.IsCollapsed())
             {
                 var targetExe = System.IO.Path.GetFileName(launchTarget.ExecutablePath) ?? "app";
+                var monitorHandle = _appBar?.Monitor?.MonitorHandle ?? 0;
+                if ((TryOpenTrayWithAttention?.Invoke(monitorHandle, directTrayPids)
+                        ?? TryOpenTrayForApplication?.Invoke(monitorHandle)) == true)
+                {
+                    Services.RuntimeDiagnostics.Record(
+                        "Dock.Wake",
+                        $"target={targetExe} path=OpenTrayPanel pids={directTrayPids.Count}");
+                    return;
+                }
+                // 官方面板没打开时再退回自研的“直接点托盘图标”。
                 var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(directTrayPids, cancellationToken);
                 Services.RuntimeDiagnostics.Record(
                     "Dock.Wake",
@@ -2612,7 +2714,7 @@ public partial class IceBlueDockWindow : Window
             return null;
         }
 
-        var groups = WindowGrouping.Group(snapshot);
+        var groups = WindowGrouping.Group(snapshot, WindowMonitor);
         if (item.Group is { } original)
         {
             var byKey = groups.FirstOrDefault(group =>
@@ -2658,6 +2760,7 @@ public partial class IceBlueDockWindow : Window
         _revealPendingGeneration = generation;
         _revealPendingItemKey = itemKey;
         _revealPendingKey = targetPin.ExecutablePath;
+        NoteDockLaunch(targetPin);
         try
         {
             var result = await WindowCommandService.RevealOrLaunchAsync(
@@ -2678,7 +2781,7 @@ public partial class IceBlueDockWindow : Window
                 var targetExe = System.IO.Path.GetFileName(targetPin.ExecutablePath) ?? "app";
                 var attentionPids = new HashSet<uint>(instanceProcessIds);
                 if (latest.ProcessId != 0) attentionPids.Add(latest.ProcessId);
-                if (attentionPids.Count > 0
+if (attentionPids.Count > 0
                     && await Services.HiddenWindowWaker.TryWakeAsync(attentionPids, cancellationToken))
                 {
                     Services.RuntimeDiagnostics.Record(
@@ -2690,17 +2793,6 @@ public partial class IceBlueDockWindow : Window
                 // auto-hide taskbar into view, so a dock click leaves the native taskbar alone
                 // whenever it is fully hidden and offers the tray as an explicit next step.
                 var taskbarHidden = Services.NativeTaskbarProbe.IsCollapsed();
-                if (!taskbarHidden && attentionPids.Count > 0)
-                {
-                    var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(attentionPids, cancellationToken);
-                    Services.RuntimeDiagnostics.Record(
-                        "Dock.Wake",
-                        $"target={targetExe} path=AttentionDirectTray pids={attentionPids.Count} result={(woke ? "ok" : "fallback")}");
-                    if (woke)
-                    {
-                        return;
-                    }
-                }
                 if (!IsInvocationCurrent(generation))
                 {
                     return;
@@ -2714,6 +2806,18 @@ public partial class IceBlueDockWindow : Window
                         "Dock.Wake",
                         $"target={targetExe} path=OpenTrayPanel pids={attentionPids.Count}");
                     return;
+                }
+                // 官方面板没打开时再退回自研的“直接点托盘图标”：不依赖任务栏是否露出。
+                if (!taskbarHidden && attentionPids.Count > 0)
+                {
+                    var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(attentionPids, cancellationToken);
+                    Services.RuntimeDiagnostics.Record(
+                        "Dock.Wake",
+                        $"target={targetExe} path=AttentionDirectTray pids={attentionPids.Count} result={(woke ? "ok" : "fallback")}");
+                    if (woke)
+                    {
+                        return;
+                    }
                 }
                 Services.RuntimeDiagnostics.Record(
                     "Dock.Wake",
@@ -2758,6 +2862,11 @@ public partial class IceBlueDockWindow : Window
 
     private async Task FocusWindowFromMenuAsync(TrackedWindow window, string displayName, UIElement? anchor = null)
     {
+        if (!IsOnDockMonitor(window.Handle))
+        {
+            RefreshWindows();
+            return;
+        }
         var result = await WindowCommandService.FocusAsync(
             window,
             DockNativeMethods.IsIconic(window.Handle),
@@ -2772,8 +2881,15 @@ public partial class IceBlueDockWindow : Window
         ReportWithAnchor(result, anchor);
     }
 
-    private DockItem? ResolvePreviewItem(UIElement anchor) =>
-        _itemButtons.FirstOrDefault(parts => ReferenceEquals(parts.Button, anchor))?.Button.Item;
+    private DockItem? ResolvePreviewItem(UIElement anchor)
+    {
+        if (anchor == _recentButton && _recentWindows is not null)
+        {
+            var windows = _recentWindows.Select(_items, WindowCommandService.IsLiveFocusWindow);
+            return new DockItem("recent", "最近窗口", null, new WindowGroup("recent", "最近窗口", windows));
+        }
+        return _itemButtons.FirstOrDefault(parts => ReferenceEquals(parts.Button, anchor))?.Button.Item;
+    }
 
     private int CurrentMagnificationOverflowPx() =>
         _topOverflowDip > 0d
@@ -3372,6 +3488,12 @@ public partial class IceBlueDockWindow : Window
 
     private bool CloseWindowFromPreview(TrackedWindow window, UIElement? anchor)
     {
+        if (!IsOnDockMonitor(window.Handle))
+        {
+            _windowPreview.Close();
+            RefreshWindows();
+            return false;
+        }
         var result = WindowCommandService.CloseSingle(window);
         if (!result.Succeeded)
         {
@@ -3383,6 +3505,14 @@ public partial class IceBlueDockWindow : Window
 
     private void ReportWithAnchor(WindowCommandResult result, UIElement? anchor)
     {
+        if (!result.Succeeded)
+        {
+            CheckUninstalledPinsAfterFailedLaunch();
+        }
+        else
+        {
+            _lastLaunchedPinKey = null;
+        }
         if (!result.Succeeded && !string.IsNullOrWhiteSpace(result.Message))
         {
             var offerElevatedButton = result.OfferEnableElevatedControl
@@ -3619,13 +3749,14 @@ public partial class IceBlueDockWindow : Window
             }
             menu.AddItem(
                 item.HasMultipleWindows ? $"关闭全部 {item.WindowCount} 个窗口" : "关闭窗口",
-                () => Report(WindowCommandService.Close(group.Windows)));
-            if (DockQuitRules.CanOfferQuit(item, _items))
+                () => Report(WindowCommandService.Close(group.Windows.Where(window => IsOnDockMonitor(window.Handle)))));
+            // Ending a process can also close windows on other screens.
+            if (WindowMonitor == 0 && DockQuitRules.CanOfferQuit(item, _items))
             {
                 menu.AddItem("结束应用", () => _ = QuitItemFromMenuAsync(item, name));
             }
         }
-        else if (DockQuitRules.CanOfferQuit(item, _items))
+        else if (WindowMonitor == 0 && DockQuitRules.CanOfferQuit(item, _items))
         {
             menu.AddItem("结束后台应用", () => _ = QuitItemFromMenuAsync(item, name));
         }
@@ -4297,27 +4428,46 @@ public partial class IceBlueDockWindow : Window
     private double ContentLengthDip()
     {
         return DockLayoutMetrics.ContentLengthForItems(
-                   _items.Count + LeadingButtonCount + (_dockOverflowing ? 1 : 0),
+                   _items.Count + LeadingButtonCount + TrailingButtonCount + (_dockOverflowing ? 1 : 0),
                    _effectiveIconSize)
                + (DividerCount(_items) * DockLayoutMetrics.DividerDip);
     }
 
-    private (bool Start, bool Launcher, bool Desktop, bool TaskView, bool QuickSettings) VisibleCommands =>
+    private (bool Start, bool Launcher, bool Desktop, bool TaskView, bool Recent, bool QuickSettings, bool ControlCenter, bool Music, bool TrayClock) VisibleCommands =>
         (_state.ShowStartMenuButton, LauncherEnabled && _state.ShowLauncherButton && LauncherRequested is not null,
-            _state.ShowDesktopButton, _state.ShowTaskViewButton, _state.ShowQuickSettingsButton);
+            _state.ShowDesktopButton, _state.ShowTaskViewButton, _state.ShowRecentWindowsButton, _state.ShowQuickSettingsButton,
+            _state.ShowControlCenterButton && ControlCenterServices is not null,
+            _musicShown && _state.ShowMusicWidget && ControlCenterServices is not null,
+            _state.ShowTrayClockWidget && ControlCenterServices is not null);
 
     private int LeadingButtonCount
     {
         get
         {
-            var (start, launcher, desktop, taskView, quickSettings) = VisibleCommands;
+            var (start, launcher, desktop, taskView, recent, quickSettings, controlCenter, _, _) = VisibleCommands;
             return (start ? 1 : 0) + (launcher ? 1 : 0) + (desktop ? 1 : 0) + (taskView ? 1 : 0)
-                + (quickSettings ? 1 : 0);
+                + (recent ? 1 : 0)
+                + (quickSettings ? 1 : 0) + (controlCenter && _state.ControlCenterOnLeft ? 1 : 0);
+        }
+    }
+
+    /// <summary>
+    /// Cells taken at the trailing end of the row: the music and the tray and time widgets,
+    /// then the control center button.
+    /// </summary>
+    private int TrailingButtonCount
+    {
+        get
+        {
+            var commands = VisibleCommands;
+            return DockWidgetRules.TrailingCells(IsVertical, commands.Music, commands.TrayClock,
+                commands.ControlCenter && !_state.ControlCenterOnLeft, InfoWidgetCount);
         }
     }
 
     private int DividerCount(IReadOnlyList<DockItem> items) =>
         (LeadingButtonCount > 0 && items.Count > 0 ? 1 : 0)
+        + (TrailingButtonCount > 0 && items.Count > 0 ? 1 : 0)
         + (HasRunningDivider(items) ? 1 : 0);
 
     private static bool HasRunningDivider(IReadOnlyList<DockItem> items) =>
@@ -4336,7 +4486,7 @@ public partial class IceBlueDockWindow : Window
             : nativeSafe;
         var availableDip = DockEdgeRules.AvailableExtentPixels(safeArea, edge)
             * 96d / monitor.Dpi * DockLayoutMetrics.MaxExtentFraction;
-        var cellCount = items.Count + LeadingButtonCount;
+        var cellCount = items.Count + LeadingButtonCount + TrailingButtonCount;
         var dividersDip = DividerCount(items) * DockLayoutMetrics.DividerDip;
         var preferred = _state.AutoIconSize
             ? DockLayoutMetrics.FitIconSize(cellCount, dividersDip, availableDip, _state.IconSize)
@@ -4597,7 +4747,7 @@ public partial class IceBlueDockWindow : Window
                     revealDepth,
                     edge),
             PointerOverDock: pointerOverDock,
-            InteractionActive: _menuOpen || _folderStackLoading > 0 || _hintOpen || _dragging || _externalDragActive
+            InteractionActive: _menuOpen || _trayPanel is not null || _folderStackLoading > 0 || _hintOpen || _dragging || _externalDragActive
                 || _windowPreview.IsActive || ShellSurfaceService.IsShellMenuInteractionActive
                 || now < _attentionRevealUntil || now < _handleRevealUntil,
             OverlapIsMaximizedWindow: effectiveOverlapMaximized);
@@ -4721,6 +4871,37 @@ public partial class IceBlueDockWindow : Window
         _appBar is { Monitor: { } monitor } appBar
         && TaskbarEdgeGuard.IsVisibleTaskbarOverlapping(monitor, appBar.Bounds);
 
+    private long _revealedAt;
+    private bool _swallowingRevealPress;
+
+    /// <summary>
+    /// Presses that arrive right after the Dock slid in from hiding were aimed at whatever was
+    /// under the pointer before; they do nothing, and neither does their release.
+    /// </summary>
+    private void OnRevealGuardPreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        // Foreground notifications can still be in flight on the first press after Alt+Tab.
+        if (DockVacateRules.IgnoresPressAfterReveal(_revealedAt, Environment.TickCount64)
+            || (_appBar?.Monitor is { } monitor
+                && FullScreenWatcher.IsGameLikeFullScreen(DockNativeMethods.GetForegroundWindow(), monitor.MonitorHandle)))
+        {
+            _swallowingRevealPress = true;
+            e.Handled = true;
+            Services.RuntimeDiagnostics.RecordDetail("Dock.Input", "ignored during reveal or full-screen game");
+        }
+    }
+
+    private void OnRevealGuardPreviewMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_swallowingRevealPress)
+        {
+            _swallowingRevealPress = Mouse.LeftButton == MouseButtonState.Pressed
+                || Mouse.RightButton == MouseButtonState.Pressed
+                || Mouse.MiddleButton == MouseButtonState.Pressed;
+            e.Handled = true;
+        }
+    }
+
     private void ShowDock()
     {
         if (_closing || _suppressedBySystemMenu || _desktopWidgetsHidden)
@@ -4729,6 +4910,10 @@ public partial class IceBlueDockWindow : Window
         }
 
         var expanding = _hiddenBySmartHide || !IsVisible || _morph.IsCollapsing;
+        if (_hiddenBySmartHide || !IsVisible)
+        {
+            _revealedAt = Environment.TickCount64;
+        }
         _hiddenBySmartHide = false;
         if (_morph.IsCollapsing)
         {

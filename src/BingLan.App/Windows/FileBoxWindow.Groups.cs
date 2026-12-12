@@ -207,6 +207,7 @@ public partial class FileBoxWindow
         ClearUndoHistory();
         ReloadItemsFromCache();
         RefreshTabStripItems();
+        RefreshSectionLayout();
         RefreshCount();
         RefreshEdgeDockTabToolTip();
         StatusText.Text = string.Empty;
@@ -223,8 +224,9 @@ public partial class FileBoxWindow
             return;
         }
 
-        var showStrip = IsGrouped && !State.IsCollapsed && !(IsEdgeDocked && !IsEdgeDockExpanded);
+        var showStrip = IsGrouped && !IsSectionLayout && !State.IsCollapsed && !(IsEdgeDocked && !IsEdgeDockExpanded);
         TabStripHost.Visibility = showStrip ? Visibility.Visible : Visibility.Collapsed;
+        RefreshSectionLayout();
 
         if (!(IsEdgeDocked && !IsEdgeDockExpanded))
         {
@@ -247,6 +249,9 @@ public partial class FileBoxWindow
         {
             return;
         }
+        RefreshActiveSectionHeader();
+        // Items added to another member (automatic filing, a move) show in its section.
+        RefreshSectionLayout();
 
         if (!IsGrouped)
         {
@@ -532,8 +537,8 @@ public partial class FileBoxWindow
         targetWindow.StatusText.Text = moved > 0
             ? copyOnly
                 ? (skipped > 0
-                    ? $"已从“{sourceTab.Title}”复制 {moved} 项映射（跳过 {skipped} 项重复）"
-                    : $"已从“{sourceTab.Title}”复制 {moved} 项映射")
+                    ? $"已从“{sourceTab.Title}”复制 {moved} 项（跳过 {skipped} 项重复）"
+                    : $"已从“{sourceTab.Title}”复制 {moved} 项")
                 : (skipped > 0
                     ? $"已从“{sourceTab.Title}”转入 {moved} 项（跳过 {skipped} 项重复）"
                     : $"已从“{sourceTab.Title}”转入 {moved} 项")
@@ -647,7 +652,7 @@ public partial class FileBoxWindow
         }
 
         // Then tabs/boxes from other open FileBoxWindow instances.
-        foreach (var other in OtherBoxes())
+        foreach (var other in OtherBoxes().Where(other => !other.IsFolderView))
         {
             foreach (var tab in other.Tabs.Where(tab => !tab.IsUnclaimedDesktop).OrderBy(t => t.TabOrder))
             {

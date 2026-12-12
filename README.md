@@ -6,15 +6,15 @@
 
 **在一个轻量应用里管理 Windows 11 桌面信息、待办、文件收纳、Dock 与任务栏。**
 
-[官方网站与演示](https://binglan.win) · [下载 v1.0.0](https://github.com/keros68/binglan/releases/tag/v1.0.0) · [使用说明](docs/USER-GUIDE.md) · [开发说明](docs/DEVELOPMENT.md) · [English](README_en.md)
+[官方网站与演示](https://binglan.win) · [下载 v1.3.0](https://github.com/keros68/binglan/releases/tag/v1.3.0) · [使用说明](docs/USER-GUIDE.md) · [开发说明](docs/DEVELOPMENT.md) · [English](README_en.md)
 
 </div>
 
 <p align="center">
-  <img src="docs/images/desktop.jpg" alt="冰蓝桌面实拍：顶部信息条、文件收纳盒与待办、时钟天气、实时音频频谱、快捷入口与冰蓝 Dock">
+  <img src="docs/images/desktop.jpg" alt="冰蓝桌面 1.0 实拍：顶部信息条、折叠的收纳盒与待办、时钟、性能与天气卡片、外设电量条和冰蓝 Dock">
 </p>
 
-冰蓝桌面基于 .NET 10 与 WPF，用单一进程和一个设置中心替代分散的桌面小组件、文件整理、Dock 和任务栏美化工具。核心功能无需管理员权限，退出后恢复任务栏和桌面图标原状。完整演示与国内直连下载见 **[binglan.win](https://binglan.win)**。
+冰蓝桌面基于 .NET 10 与 WPF，在一个进程和一个设置中心里提供桌面卡片、文件收纳、Dock 和任务栏外观。核心功能无需管理员权限，退出后任务栏和桌面图标恢复原状。演示与国内直连下载见 **[binglan.win](https://binglan.win)**。
 
 - **桌面信息**：时间日期、问候语、天气、CPU / RAM / 网络为独立卡片，字体、字号、颜色和位置可分别调整；时间日期提供经典、极简大数字、日期海报、纵向数字四种排版预设，可调整水平对齐、12/24 小时制与日期显示。问候语可关闭时段问候，仅显示称呼。卡片固定在桌面层，不会盖住其他程序窗口，Win+D 后仍保持可见。
 - **待办与便签**：待办卡片可在今日列表和多周日历（1–5 周，带农历）之间切换，两者共用同一批任务，并可折叠为带未完成数量摘要（全部完成时显示“已全部完成”）的标题栏。支持截止日期与时间、行程、倒数日、关联文件、单条右键「跨天常驻」与卡片级「未完成待办跨天保留」（未完成前不随日期刷走），临近截止的事项自动高亮。便签支持多行文字。
@@ -34,17 +34,21 @@
 - **设置中心**：左侧导航不分组命名：首页「桌面方案」在最上，接着按屏幕位置从上到下依次是桌面卡片、顶部信息、冰蓝 Dock、任务栏设置，再是冰蓝总览、外观样式和多屏设置，最后一条分隔线之后是通用设置三组共九页，记住上次打开的页面（旧配置自动迁移，不出现空白页）；首页提供「我想…」常用任务直达入口（换外观、开关 Dock/顶栏、设天气城市、改快捷键、隐藏桌面图标、整理桌面文件）；总览卡、Dock、顶部信息页仅留一行外观摘要与“去调整 ›”入口直达外观样式页；“桌面卡片”页提供清晰的左侧选中指示与列表溢出提示，详情顶部固定操作栏直接露出改名（文件收纳盒/待办/便签与桌面卡片双向同步，自动清理不可见控制字符并防同类型重名，右键列表条目可快速重命名）、显示/隐藏、锁定位置、恢复默认位置与删除/从桌面移除；每页低频项折叠在“更多选项”中，支持搜索（Ctrl+F，保留“桌面组件”“顶栏与底栏”“清爽桌面”“分组盒”“速览”“Dock 外观”“顶栏颜色”“总览卡透明”等旧词与同义词）并自动展开定位。
 
 <p align="center">
-  <img src="docs/images/settings.png" width="760" alt="冰蓝桌面设置中心（0.9.4）：桌面方案页、快捷任务入口与左侧导航">
+  <img src="docs/images/settings.png" width="760" alt="冰蓝桌面设置中心：桌面方案页">
 </p>
 
 <p align="center">
   <img src="docs/images/materials.png" width="840" alt="冰蓝桌面三种内置材质对比：浅色玻璃、深色玻璃和纯透明推荐效果">
 </p>
 
+在「冰蓝 Dock → 尺寸与高级」可开启「最近窗口按钮」，点击后预览并切换最多六个窗口。窗口顺序只在本次运行中保留。
+
+满宽顶栏智能隐藏时，会为重叠窗口的最小化、最大化和关闭按钮留出位置。游戏只铺满工作区时，若 Dock 仍会弹出，可在托盘右键菜单中开启「免打扰」。
+
 ## 下载与快速开始
 
 - **推荐**：打开官网 **[binglan.win](https://binglan.win)** 获取加速直连下载（含安装版、免安装版与夸克网盘）。
-- **GitHub Releases**：[v1.0.0 发布页](https://github.com/keros68/binglan/releases/tag/v1.0.0) · [安装版](https://github.com/keros68/binglan/releases/download/v1.0.0/BingLan-Setup-1.0.0.exe) · [免安装版](https://github.com/keros68/binglan/releases/download/v1.0.0/BingLan-1.0.0-portable.zip) · `SHA256SUMS.txt`
+- **GitHub Releases**：[v1.3.0 发布页](https://github.com/keros68/binglan/releases/tag/v1.3.0) · [安装版](https://github.com/keros68/binglan/releases/download/v1.3.0/BingLan-Setup-1.3.0.exe) · [免安装版](https://github.com/keros68/binglan/releases/download/v1.3.0/BingLan-1.3.0-portable.zip) · [小安装包](https://github.com/keros68/binglan/releases/download/v1.3.0/BingLan-OnlineSetup-1.3.0.exe) · `SHA256SUMS.txt`
 
 1. 打开[官网](https://binglan.win)或 [GitHub Releases](https://github.com/keros68/binglan/releases/latest)，下载 `BingLan-Setup-*.exe`（安装版）或 `BingLan-*-portable.zip`（免安装版）。
 2. 安装版运行安装包，按当前用户安装，不需要管理员权限；免安装版解压到任意文件夹后运行其中的 `BingLan.exe`。两者均自带 .NET 运行时，尚未加入代码签名，首次运行需按 Windows 提示手动放行。
@@ -56,19 +60,19 @@
 
 ## 隐私与边界
 
-- **本地存储**：无遥测，待办、便签、计时记录、文件路径、应用列表与窗口标题仅留在 `%LOCALAPPDATA%\BingLanWidgets`；在线歌词默认关闭，启用后仅在未命中本地 `.lrc` 时向 `lrclib.net` 发送当前曲目的歌名、歌手、专辑与时长，且不写入本地歌词缓存文件。
+- **本地存储**：无遥测；待办、便签、计时记录、文件路径、应用列表与窗口标题只保存在 `%LOCALAPPDATA%\BingLanWidgets`。
 - **手动选城**：不使用 IP 或设备定位，天气城市由用户手动搜索选择（[城市数据来源与许可](docs/CITY-DATA.md#在线搜索数据)）。
-- **安全映射**：文件收纳盒的添加、排序与移除只操作路径映射，不动原文件；重命名原文件是单独的菜单操作（F2），改名后各收纳盒自动跟随；删除原文件默认关闭且每次确认。
+- **原文件**：收纳盒的添加、排序与移除只改映射；重命名原文件（F2）是单独的菜单操作；删除原文件默认关闭，每次都要确认。
 - **可选检查更新**：每天检查一次版本号（优先 `dl.binglan.win`，不可用时回退 GitHub），可在通用设置关闭。
 
 ## 从源码构建
 
-依赖 .NET 10 SDK 与 PowerShell 7；打包另需 Inno Setup 6 和 Visual Studio 2022 C++ 生成工具。
+依赖 .NET 10 SDK 与 PowerShell 7。打包另需 Inno Setup 6 或 7 和 Visual Studio 2022 C++ 生成工具。
 
 ```powershell
 dotnet build .\BingLan.slnx -c Release
 dotnet run --project .\tests\BingLan.SmokeTests\BingLan.SmokeTests.csproj -c Release
-pwsh -NoProfile -File .\installer\build.ps1 -Version 1.0.0
+pwsh -NoProfile -File .\installer\build.ps1 -Version 1.3.0
 ```
 
 架构说明与测试命令见 [开发说明](docs/DEVELOPMENT.md)，打包选项见 [安装包说明](docs/INSTALLER.md)。

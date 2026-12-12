@@ -547,10 +547,26 @@ internal static class MultiScreenTests
         Check(DesktopModeRules.TopBarDuplicatesCard(modules, DesktopComponentKind.Weather)
               && !DesktopModeRules.TopBarDuplicatesCard(modules, DesktopComponentKind.TimeDate),
             "只隐藏顶栏确实启用的重复数据卡片");
+
+        var dockNote = DesktopModeRules.GetScreenDockVisibilityNote(DockVisibilityMode.ReserveWorkArea,
+            [("主屏", null), ("副屏 A", DockVisibilityMode.ReserveWorkArea), ("副屏 B", DockVisibilityMode.SmartHide)]);
+        Check(dockNote is not null && dockNote.Contains("副屏 B单独设为“智能隐藏”") && !dockNote.Contains("副屏 A") && !dockNote.Contains("主屏")
+            && DesktopModeRules.GetScreenDockVisibilityNote(DockVisibilityMode.SmartHide,
+                [("主屏", null), ("副屏 B", DockVisibilityMode.SmartHide)]) is null,
+            "全局 Dock 页只提示与全局不同的逐屏显示方式");
     }
 
     private static void TestFollowGlobalSurfaceSwitches()
     {
+        var filter = JsonSerializer.Deserialize<ScreenSurfacePreferences>("{}")!;
+        Check(!filter.DockOnlyThisScreen && filter.IsEmpty, "旧屏幕配置默认显示全部窗口");
+        filter.DockOnlyThisScreen = true;
+        var restored = JsonSerializer.Deserialize<ScreenSurfacePreferences>(JsonSerializer.Serialize(filter))!;
+        restored.Normalize();
+        Check(restored.DockOnlyThisScreen && !restored.IsEmpty, "只设置本屏窗口过滤也应保存并恢复");
+        restored.DockOnlyThisScreen = false;
+        Check(restored.IsEmpty, "关闭唯一的本屏窗口过滤后应可清除覆盖设置");
+
         var state = LocalStateStore.CreateDefault();
         var screen = new ScreenSurfacePreferences
         {

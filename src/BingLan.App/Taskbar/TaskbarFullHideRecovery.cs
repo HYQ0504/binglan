@@ -33,6 +33,12 @@ internal static class TaskbarFullHideRecovery
         return true;
     });
 
+    // A queued style change must never run after restoration or against a replacement shell.
+    internal static bool WithCurrentShell(TaskbarFullHideJournal journal, Func<bool> work) =>
+        WithLock(() => journal.Shell is { } shell && Read()?.RunId == journal.RunId
+            && TaskbarFullHideWindows.ReadExplorerStart(shell.ExplorerPid) == shell.ExplorerStartedUtcTicks
+            && work());
+
     private static void Save(TaskbarFullHideJournal journal, bool overwrite)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(JournalPath)!);
@@ -94,9 +100,11 @@ internal static class TaskbarFullHideRecovery
                 var (primary, pid, _, bars) = windows.Read();
                 if (primary == 0) return false;
 
-                var restored = true;
-                foreach (var window in bars)
-                    restored &= TaskbarFullHideWindows.ApplyInput(window, pid, enabled: true);
+                var restored = TaskbarFullHideRules.ApplyToAll(bars,
+                    window => TaskbarVisibilityMask.Restore(window, pid));
+                restored &= TaskbarFullHideRules.ApplyToAll(bars, window =>
+                    !TaskbarVisibilityMask.Owns(window)
+                    && TaskbarFullHideWindows.ApplyInput(window, pid, enabled: true));
                 if (restored && journal is not null)
                 {
                     restored = TaskbarFullHideWindows.SetFlags(primary, pid, journal.OriginalAppBarFlags);
@@ -114,12 +122,13 @@ internal static class TaskbarFullHideRecovery
                         }
                     }
                 }
-                foreach (var window in bars)
+                restored &= TaskbarFullHideRules.ApplyToAll(bars, window =>
                 {
+                    if (TaskbarVisibilityMask.Owns(window)) return false;
                     // Put a show request after any earlier asynchronous hide for this window.
                     var forceShow = DockNativeMethods.IsWindowEnabled(window) && requested.Add((window, pid));
-                    restored &= TaskbarFullHideWindows.ApplyVisibility(window, pid, show: true, forceRequest: forceShow);
-                }
+                    return TaskbarFullHideWindows.ApplyVisibility(window, pid, show: true, forceRequest: forceShow);
+                });
                 if (!restored || TaskbarFullHideWindows.PidOf(primary) != pid) return false;
 
                 // With no readable original flags, retain the current Windows setting and

@@ -123,7 +123,7 @@ public enum TopBarModuleKind
     PeripheralBattery,
 // 电源按钮（睡眠 / 重启 / 关机）追加在末尾以免既有枚举值漂移。
     Power,
-    // 媒体与歌词追加在末尾以免既有枚举值漂移。
+    // 正在播放（成员名沿用 Lyrics）追加在末尾以免既有枚举值漂移。
     Lyrics
 }
 
@@ -144,7 +144,7 @@ public sealed class TopBarModuleSwitches
     public bool PeripheralBattery { get; set; }
 // 电源按钮默认开启：点击即显示睡眠 / 重启 / 关机。
     public bool Power { get; set; } = true;
-    // 媒体与歌词模块默认关闭，由用户按需开启。
+    // 正在播放（歌词）模块默认关闭，由用户按需开启。
     public bool Lyrics { get; set; }
 
     [JsonExtensionData]
@@ -243,7 +243,7 @@ public sealed class TopBarState
     /// Machine-local and null/unknown defaults to Bing; never exported with a theme.</summary>
     public string? SearchEngine { get; set; }
 
-    /// <summary>Path to the local BatteryHub executable. Theme packages omit this setting.</summary>
+/// <summary>Path to the local BatteryHub executable. Theme packages omit this setting.</summary>
     public string? BatteryHubExecutablePath { get; set; }
 
     /// <summary>Data source for the peripheral battery module. Machine-local; never exported with a theme.</summary>
@@ -286,19 +286,14 @@ public sealed class TopBarState
     /// <summary>Whether the search entry sits centered as a pill bar or joins left/right modules as a compact icon.</summary>
     public TopBarSearchPlacement? SearchPlacement { get; set; }
 
-    /// <summary>Alignment of now-playing/lyric text within its fixed-width slot; null defaults to Left.</summary>
+    /// <summary>Alignment of the now-playing text within its fixed-width slot; null defaults to Left.</summary>
     public TopBarLyricAlignment? LyricAlignment { get; set; }
 
     /// <summary>
-    /// Whether the lyrics module may query the public HTTPS LRCLIB service when no local <c>.lrc</c> file matches.
-    /// Machine-local opt-in privacy switch (defaults to false); never exported with a theme.
+    /// Whether the BingLan menu button sits at the bar's leading edge, so the settings are one
+    /// click away; null means shown. Machine-local, not part of a theme.
     /// </summary>
-    public bool OnlineLyricsEnabled { get; set; }
-
-    /// <summary>
-    /// Optional local directory containing <c>.lrc</c> lyric files. Machine-local absolute path; never exported with a theme.
-    /// </summary>
-    public string? LocalLyricsDirectory { get; set; }
+    public bool? ShowAppMenuButton { get; set; }
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtensionData { get; set; }
@@ -332,6 +327,13 @@ public static class TopBarRules
 
     public static bool IsOrderable(TopBarModuleKind kind) =>
         IsOrderable(kind, includeSearch: false);
+
+    /// <summary>Whether the bar shows the BingLan menu button; on unless the user turned it off.</summary>
+    public static bool ShowsAppMenuButton(TopBarState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        return state.ShowAppMenuButton ?? true;
+    }
 
     public static bool IsOrderable(TopBarModuleKind kind, bool includeSearch) =>
         Enum.IsDefined(kind) && (includeSearch || kind != TopBarModuleKind.Search);
@@ -618,7 +620,7 @@ public static class TopBarRules
         TopBarModuleKind.TrayOverflow => "系统托盘",
         TopBarModuleKind.PeripheralBattery => "外设电量",
         TopBarModuleKind.Power => "电源",
-        TopBarModuleKind.Lyrics => "媒体与歌词",
+        TopBarModuleKind.Lyrics => "正在播放",
         _ => kind.ToString()
     };
 
@@ -740,9 +742,9 @@ public static class TopBarRules
     public static string LayoutSignature(TopBarState state)
     {
         ArgumentNullException.ThrowIfNull(state);
-        // 性能模块的固定宽度也参与签名：改宽度必须重建顶栏，否则只有状态变了、画面不动。
+// 性能模块的固定宽度也参与签名：改宽度必须重建顶栏，否则只有状态变了、画面不动。
         var perfWidth = EffectivePerformanceWidth(state)?.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) ?? "auto";
-        return $"{OrderSignature(state)}|{EffectiveSearchPlacement(state)}|{EffectivePerformanceStyle(state)}|{EffectiveClockStyle(state)}|{EffectiveAttentionStyle(state)}|{EffectiveTrayIconOnly(state)}|pw={perfWidth}";
+        return $"{OrderSignature(state)}|{EffectiveSearchPlacement(state)}|{EffectivePerformanceStyle(state)}|{EffectiveClockStyle(state)}|{EffectiveAttentionStyle(state)}|{EffectiveTrayIconOnly(state)}|pw={perfWidth}|{ShowsAppMenuButton(state)}";
     }
 
     private static bool ShouldPreserveSearchInStoredOrder(TopBarState state) =>
@@ -961,10 +963,6 @@ public static class TopBarRules
         {
             state.DisplayMode = TopBarDisplayMode.FullWidth;
         }
-        if (!Enum.IsDefined(state.PeripheralBatterySource))
-        {
-            state.PeripheralBatterySource = PeripheralBatterySource.BatteryHub;
-        }
         if (state.VolumeStyle is { } volumeStyle && !Enum.IsDefined(volumeStyle))
         {
             state.VolumeStyle = null;
@@ -1011,7 +1009,6 @@ public static class TopBarRules
         {
             state.LyricAlignment = null;
         }
-        state.LocalLyricsDirectory = LocalLyricsRules.NormalizeDirectoryPath(state.LocalLyricsDirectory);
         state.SurfaceColor = WidgetAppearanceRules.CoerceBackgroundColor(state.SurfaceColor);
         if (double.IsNaN(state.SurfaceOpacity) || double.IsInfinity(state.SurfaceOpacity))
         {

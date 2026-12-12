@@ -51,8 +51,14 @@ public class WidgetWindowBase : Window
     /// </summary>
     internal static bool GridSnapEnabled { get; set; }
 
+    /// <summary>Whether card borders draw the lit ice-blue rim (desktop style, off by default).</summary>
+    internal static bool LitRimEnabled { get; set; }
+
     private MoveSession? _moveSession;
     private DragState? _drag;
+    // 拖动或缩放进行中只记下位置变过，松手时再通知一次：每步都通知会在界面线程上
+    // 反复记录状态、枚举显示器并重排保存，高回报率鼠标下拖动明显不跟手。
+    private bool _placementChangedDuringDrag;
     internal BingLan.Core.Dock.PixelRect? LastDragStartBounds { get; private set; }
 
     private bool _isOccludedByExpandedBox;
@@ -521,6 +527,14 @@ public class WidgetWindowBase : Window
     public event Action<WidgetWindowBase>? OpenAppSettingsRequested;
     public event Action<WidgetWindowBase>? DeleteRequested;
     public event Action? ExitRequested;
+    /// <summary>卡片菜单里的“新建”：待办、便签或文件收纳盒。</summary>
+    public event Action<NewWidgetKind>? NewWidgetRequested;
+    /// <summary>卡片菜单里的“框选新建文件收纳盒”。</summary>
+    public event Action? MarqueeFileBoxRequested;
+
+    protected void RequestNewWidget(NewWidgetKind kind) => NewWidgetRequested?.Invoke(kind);
+
+    protected void RequestMarqueeFileBox() => MarqueeFileBoxRequested?.Invoke();
     internal event Action<WidgetWindowBase>? ShellRecovered;
     internal event Action<WidgetWindowBase>? DragCompleted;
 
@@ -788,6 +802,13 @@ public class WidgetWindowBase : Window
         WindowScreenRecovery.RememberLayout(this, placement);
     }
 
+    /// <summary>
+    /// A size in DIPs the card's own layout fixes (a tile card), or null when the card is
+    /// freely sized. Restoring a remembered spot then moves the card but keeps this size, since
+    /// the spot may have been remembered before the card changed tile.
+    /// </summary>
+    internal virtual (double Width, double Height)? FixedLayoutSize => null;
+
     /// <summary>Puts the card back where it last sat on the arrangement of monitors now in use.</summary>
     internal bool RestoreDisplayLayout() =>
         _placement is not null && WindowScreenRecovery.RestoreLayout(this, _placement);
@@ -884,6 +905,23 @@ public class WidgetWindowBase : Window
         }
 
         var isDark = ColorContrastRules.RelativeLuminance(backgroundColor) < 0.25d;
+        if (LitRimEnabled && backgroundOpacity >= DesktopStyleRules.MinimumGlassDensity)
+        {
+            // A bright top edge that fades into a faint ice tint around the rest of the card;
+            // drawn inside the border, so neighbouring cards do not glow into each other.
+            var tint = isDark ? Color.FromArgb(0x29, 0x8C, 0xD2, 0xFF) : Color.FromArgb(0x38, 0x1E, 0xA9, 0xFF);
+            var rim = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(isDark ? Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF) : Colors.White, 0d),
+                    new(tint, 0.18d),
+                    new(tint, 1d)
+                },
+                new Point(0, 0),
+                new Point(0, 1));
+            rim.Freeze();
+            return (rim, new Thickness(1));
+        }
         var top = (Color)System.Windows.Media.ColorConverter.ConvertFromString(isDark ? "#38FFFFFF" : "#99FFFFFF")!;
         var bottom = (Color)System.Windows.Media.ColorConverter.ConvertFromString(isDark ? "#18FFFFFF" : "#4DFFFFFF")!;
         var brush = new LinearGradientBrush(top, bottom, new Point(0, 0), new Point(0, 1));
@@ -1366,6 +1404,11 @@ public class WidgetWindowBase : Window
         }
         // Any other move or resize, by the user or by the app, becomes the card's spot.
         _displacedFrom = null;
+        if (_drag is { Moving: true })
+        {
+            _placementChangedDuringDrag = true;
+            return;
+        }
         if (IsLoaded)
         {
             WidgetChanged?.Invoke(this);
@@ -2389,6 +2432,14 @@ public class WidgetWindowBase : Window
                 preferClampHeight: drag.Edges != ResizeEdges.None,
                 keepTopFixedOnBottom: drag.Edges.HasFlag(ResizeEdges.Bottom) && !drag.Edges.HasFlag(ResizeEdges.Top));
         }
+        if (_placementChangedDuringDrag)
+        {
+            _placementChangedDuringDrag = false;
+            if (IsLoaded)
+            {
+                WidgetChanged?.Invoke(this);
+            }
+        }
         if (drag.Moving && drag.Edges != ResizeEdges.None)
         {
             OnResizeEnded();
@@ -2610,6 +2661,21 @@ public class WidgetWindowBase : Window
         // A locked card can no longer be dragged or resized; its content still works.
         var lockPosition = new MenuItem { Header = "锁定位置和大小", IsCheckable = true };
         lockPosition.Click += (_, _) => ApplyWidgetLock(lockPosition.IsChecked);
+        var create = new MenuItem { Header = "新建" };
+        foreach (var (header, kind) in new[]
+                 {
+                     ("待办便签", NewWidgetKind.Todo),
+                     ("普通便签", NewWidgetKind.Note),
+                     ("文件收纳盒", NewWidgetKind.FileBox)
+                 })
+        {
+            var item = new MenuItem { Header = header };
+            item.Click += (_, _) => RequestNewWidget(kind);
+            create.Items.Add(item);
+        }
+        var marquee = new MenuItem { Header = "框选新建文件收纳盒…" };
+        marquee.Click += (_, _) => RequestMarqueeFileBox();
+        create.Items.Add(marquee);
         menu.Opened += (_, _) =>
         {
             lockPosition.IsChecked = IsWidgetLocked;
@@ -2621,10 +2687,11 @@ public class WidgetWindowBase : Window
 
         menu.Items.Add(appSettings);
         menu.Items.Add(rename);
-        if (OffersLockMenuItem)
+if (OffersLockMenuItem)
         {
             menu.Items.Add(lockPosition);
         }
+        menu.Items.Add(create);
         PopulateContextMenu(menu);
         menu.Items.Add(new Separator());
         menu.Items.Add(delete);

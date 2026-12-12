@@ -284,6 +284,9 @@ internal static class Program
         Run("卡片自己跟随指针拖动，锁定后不动，边缘不缩放", TestNativeHitTesting, failures);
         Run("分组盒图标按宽度均分成整列", TestFileBoxTilesFillRow, failures);
         Run("分组盒盒间转移与 Ctrl 复制映射", () => FileBoxTransferTests.Run(ShowAndPump, Pump), failures);
+        Run("文件盒长文件名两行不被裁切", () => FileTileNameFitTests.Run(ShowAndPump, Pump), failures);
+        Run("文件夹收纳盒只读显示文件夹内容", () => FolderViewWindowTests.Run(ShowAndPump, Pump, PumpUntil), failures);
+        Run("分组收纳盒分区显示：顺序、收起不建磁贴、切换与改回标签页", () => FileBoxSectionTests.Run(ShowAndPump, Pump, PumpUntil), failures);
         Run("文件收纳盒向上展开、标题位置与折叠保存", () => FileBoxExpansionWindowTests.Run(ShowAndPump, Pump, PumpUntil), failures);
         Run("快捷入口显示系统位置图标", TestQuickPlaces, failures);
         Run("快捷入口拖放排序、编辑和选中屏保存", QuickPlaceReorderTests.Run, failures);
@@ -313,7 +316,7 @@ internal static class Program
         Run("原文件删除后映射自动从分组盒清除", TestFileMappingWatchClearsDeletedMapping, failures);
         Run("桌面新文件触发自动收纳，非桌面目录不触发", TestFileMappingWatchImportTrigger, failures);
         Run("分组盒自动刷新开关默认关闭并按需写回", TestFileBoxAutomationToggle, failures);
-        Run("网格对齐开关默认关闭并写回整体风格", TestGridSnapToggle, failures);
+        Run("网格对齐与亮边开关默认关闭并写回整体风格", TestGridSnapToggle, failures);
         Run("待办关联文件拖放、移除与临期高亮", TestTodoLinkedFilesAndDueSoon, failures);
         Run("桌面分组盒显示名称与盒间转移", TestFileBoxRenameAndTransfer, failures);
         Run("分组盒删除原文件：默认关闭、确认后移到回收站", TestFileBoxDeleteOriginal, failures);
@@ -350,17 +353,19 @@ internal static class Program
         Run("设置首页「我想…」任务入口跳转与回退", TestSettingsHomeQuickActions, failures);
         Run("桌面组件页选中态、顶部固定操作栏、双向改名与列表溢出提示", TestDesktopComponentsPageUsabilityD1, failures);
         Run("收纳盒悬停切标签保留原标签的设置名称", TestFileBoxTabSwitchCommitsSettingsTitle, failures);
+        Run("设置中心切换分组收纳盒的分区显示与标签页", TestFileBoxSectionLayoutSettingsToggle, failures);
         Run("Dock 悬停放大运行中切换与归位后不再被动画时钟锁死", TestDockHoverMagnificationRuntimeToggle, failures);
         Run("独立外观折叠与未跟随全局的部分", TestComponentOwnLookAndOverrides, failures);
         Run("设置中心深色配色只作用于设置窗口", TestSettingsDarkPalette, failures);
         Run("小工作区下设置窗口不越界且各页底部控件可滚动可见", TestSettingsWindowSmallWorkAreaScrollsAllPages, failures);
-        Run("系统入口选择与 Dock 开始菜单开关", () => ShellSurfaceTests.Run(ShowAndPump, Pump), failures);
+        Run("系统入口选择与 Dock 开始菜单开关", () => ShellSurfaceTests.Run(ShowAndPump, Pump, PumpUntil), failures);
         Run("托盘调用门控、迟到会话与宿主清理", () => TrayOverflowExperimentTests.Run(Pump), failures);
         Run("待办按 Enter 提交后文字写入状态", TestTodoEnterCommitsText, failures);
         Run("待办勾选后各行仍可被辅助技术访问", TestTodoRowsStayAccessible, failures);
         Run("托盘隐藏与显示桌面组件", TestTrayToggleDesktop, failures);
         Run("只开顶栏时共享采样保持运行并保留隐藏组件", TestTopBarOnlyKeepsSamplerAlive, failures);
         Run("音频频谱独立透明表面与宿主生命周期", () => AudioSpectrumHostTests.Run(ShowAndPump, Pump), failures);
+        Run("格子卡回到记住的位置时保持格子尺寸", () => TileRestoreTests.Run(ShowAndPump, Pump), failures);
         Run("Shell 隐藏或最小化组件后自动恢复显示", TestShellHideAndMinimizeRecovery, failures);
         Run("显示桌面时组件提升到任务栏下方、恢复后回落", TestDesktopSurfaceRaiseAndLower, failures);
         Run("显示桌面判定每次事件突发只执行一次，不遗留计时器", TestDesktopSurfaceWatcherChecksOncePerBurst, failures);
@@ -398,7 +403,6 @@ internal static class Program
         Run("顶栏搜索重新激活后忽略排队的失焦关闭", () => TopBarWindowTests.SearchPopupIgnoresStaleDeactivation(Pump), failures);
         Run("Explorer 图标查询超时不积压重复调用", BugFixRegressionTests.TestDesktopVisibilityTimeoutKeepsShellSerialized, failures);
         Run("文件盒旧批次不能覆盖手动刷新的图标", FileTileProbeTests.Run, failures);
-        Run("BatteryHub 本机可执行路径验证", TopBarWindowTests.PeripheralBatteryLocalPath, failures);
         Run("启动面板浏览、搜索、启动参数与失效文件", () => LauncherPanelWindowTests.Run(ShowAndPump, Pump, PumpUntil), failures);
         Run("主题导入对话框显示名称与预览图", TestThemeImportDialogShowsNameAndPreview, failures);
         Run("三种材质与 0/12/32 圆角真实窗口无白边或锯齿", TestMaterialCornerEdgesNoWhiteHalo, failures);
@@ -2624,7 +2628,7 @@ internal static class Program
                     .Single(button => button.DataContext is FileBoxWindow.FileTile);
                 var tileMenu = tileButton.ContextMenu ?? throw new InvalidOperationException("找不到文件项右键菜单");
                 tileMenu.DataContext = tileButton.DataContext;
-                var removeMenuItem = tileMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "移除映射"));
+                var removeMenuItem = tileMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "从收纳盒移除（不删文件）"));
                 removeMenuItem.DataContext = tileButton.DataContext;
                 removeMenuItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 Assert(boxOverlay.Children.Count == 0, $"{scenario}时移除分组盒映射不应生成退场残影");
@@ -3551,7 +3555,7 @@ internal static class Program
                 window.ContextMenu.Items.OfType<MenuItem>()
                     .Where(item => item.Visibility == Visibility.Visible)
                     .Select(item => item.Header?.ToString())
-                    .SequenceEqual(["在冰蓝桌面中设置…", "重命名", "锁定位置和大小", "悬停标题栏自动展开", "平时隐藏（移入显示）", "贴边隐藏", "删除此组件", "退出冰蓝桌面"]),
+                    .SequenceEqual(["在冰蓝桌面中设置…", "重命名", "锁定位置和大小", "新建", "悬停标题栏自动展开", "平时隐藏（移入显示）", "贴边隐藏", "删除此组件", "退出冰蓝桌面"]),
                 "组件右键菜单应包含重命名并保持精简入口");
             var renameItem = window.ContextMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "重命名"));
             renameItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -3560,16 +3564,22 @@ internal static class Program
             window.EndTitleEdit(commit: false);
             Pump();
             var buttons = FindVisualChildren<Button>(window).ToList();
-            var importButton = buttons.Single(
-                button => Equals(button.ToolTip, "添加文件、文件夹或桌面项目"));
+            var importButton = buttons.Single(button => button.Name == "AddButton");
+            Assert(importButton.ToolTip is string hint && hint.Contains("新建收纳盒", StringComparison.Ordinal)
+                && hint.Contains("添加文件", StringComparison.Ordinal), "加号提示应包含添加文件和新建收纳盒");
             Assert(Equals(importButton.Content, "+"), "桌面分组盒缺少可见导入入口");
             importButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Pump();
-            var addItems = importButton.ContextMenu?.Items.OfType<MenuItem>().ToList() ?? [];
+            var addItems = importButton.ContextMenu?.Items.OfType<MenuItem>()
+                .Where(item => item.Visibility == Visibility.Visible).ToList() ?? [];
             Assert(
                 addItems.Select(item => item.Header?.ToString()).SequenceEqual(
-                    ["选择文件…", "选择文件夹…", "导入桌面项目（用户与公共桌面）", "添加系统入口"]),
-                "桌面分组盒加号没有打开文件、文件夹、桌面导入和系统入口菜单");
+                    ["选择文件…", "选择文件夹…", "导入桌面项目（用户与公共桌面）", "添加系统入口", "新建文件收纳盒", "框选新建文件收纳盒…", "新建文件夹收纳盒…"]),
+                "桌面分组盒加号没有打开文件、文件夹、桌面导入、系统入口与新建收纳盒菜单");
+            NewWidgetKind? requestedKind = null;
+            window.NewWidgetRequested += kind => requestedKind = kind;
+            addItems.Single(item => Equals(item.Header, "新建文件收纳盒")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert(requestedKind == NewWidgetKind.FileBox, "加号菜单的“新建文件收纳盒”应请求新建文件收纳盒");
             importButton.ContextMenu!.IsOpen = false;
             var organizeRequested = false;
             window.OrganizeDesktopRequested += () => organizeRequested = true;
@@ -3579,7 +3589,8 @@ internal static class Program
             Pump();
             Assert(organizeRequested, "可见自动整理按钮没有发出桌面归类请求");
             var sortButton = buttons.Single(button => Equals(button.ToolTip, "排序映射"));
-            var sortItems = sortButton.ContextMenu?.Items.OfType<MenuItem>().ToList() ?? [];
+            var sortItems = sortButton.ContextMenu?.Items.OfType<MenuItem>()
+                .Where(item => item.Visibility == Visibility.Visible).ToList() ?? [];
             Assert(
                 sortItems.Select(item => item.Header?.ToString())
                     .SequenceEqual(["手动调整（保留当前顺序）", "按名称", "按类型", "按修改时间（新的在前）"]),
@@ -3598,7 +3609,7 @@ internal static class Program
                 throw new InvalidOperationException("文件项容器没有生成");
             var tile = FindVisualChildren<Border>(presenter)
                 .Single(x => Equals(x.Tag, "Interactive"));
-            Assert(tile.ActualWidth >= 60d && Near(tile.Height, 82d),
+            Assert(tile.ActualWidth >= 60d && Near(tile.Height, IconSizeRules.FileBoxTileHeight(IconSizeLevel.Standard)),
                 "文件网格没有采用紧凑单元尺寸");
             Assert(tile.Background == Brushes.Transparent,
                 "文件项仍叠加常驻白色卡片");
@@ -3700,7 +3711,7 @@ internal static class Program
                 .Select(item => item.Header?.ToString()).ToList();
             Assert(
                 missingMenuHeaders.SequenceEqual(
-                    ["打开", "打开所在位置", "复制", "刷新图标", "上移", "下移", "重命名…", "修改显示名称…", "转移到其他文件收纳盒", "重新定位…", "移除映射", "删除到回收站…"]),
+                    ["打开", "打开方式…", "打开所在位置", "复制", "刷新图标", "上移", "下移", "重命名…", "修改显示名称…", "移到其他收纳盒", "重新定位…", "从收纳盒移除（不删文件）", "删除到回收站…"]),
                 "文件项右键菜单缺少打开所在位置、刷新图标、显示名称、转移或重新定位入口");
             Assert(
                 missingMenu.Items.OfType<FrameworkElement>()
@@ -3708,7 +3719,7 @@ internal static class Program
                     .All(element => element.Visibility == Visibility.Collapsed),
                 "未开启删除原文件时不应显示删除入口");
             Assert(
-                missingMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "转移到其他文件收纳盒"))
+                missingMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "移到其他收纳盒"))
                     .Visibility == Visibility.Collapsed,
                 "只有一个分组盒时不应显示转移入口");
             Assert(
@@ -3720,13 +3731,16 @@ internal static class Program
                     .Visibility == Visibility.Visible,
                 "失效映射应提供重新定位入口");
             Assert(
+                missingMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "打开方式…"))
+                    .Visibility == Visibility.Collapsed,
+                "失效映射不应提供打开方式");
+            Assert(
                 missingMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "重命名…"))
                     .Visibility == Visibility.Collapsed,
                 "失效映射不应提供重命名原文件入口");
 
             var buttons = FindVisualChildren<Button>(window).ToList();
-            var addButton = buttons.Single(
-                button => Equals(button.ToolTip, "添加文件、文件夹或桌面项目"));
+            var addButton = buttons.Single(button => button.Name == "AddButton");
             addButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Pump();
             var systemEntryMenu = addButton.ContextMenu!.Items.OfType<MenuItem>()
@@ -3896,6 +3910,15 @@ internal static class Program
             toggle.IsChecked = false;
             Pump();
             Assert(!style.GridSnap && applied == 2, "取消勾选后应关闭网格对齐");
+
+            var rim = Require<CheckBox>(window, "LitRimCheckBox");
+            Assert(rim.IsChecked == false && !style.LitRim, "亮边应默认关闭");
+            rim.IsChecked = true;
+            Pump();
+            Assert(style.LitRim && applied == 3, "勾选后应开启亮边并立即应用");
+            rim.IsChecked = false;
+            Pump();
+            Assert(!style.LitRim && applied == 4, "取消勾选后应关闭亮边");
         }
         finally
         {
@@ -4168,7 +4191,7 @@ internal static class Program
             menu.DataContext = tile;
             InvokeContextMenuOpened(source, menu);
             var transfer = menu.Items.OfType<MenuItem>()
-                .Single(item => Equals(item.Header, "转移到其他文件收纳盒"));
+                .Single(item => Equals(item.Header, "移到其他收纳盒"));
             var destination = transfer.Items.OfType<MenuItem>().Single();
             Assert(
                 transfer.Visibility == Visibility.Visible && Equals(destination.Header, "工作"),
@@ -4245,11 +4268,30 @@ internal static class Program
             Pump();
             Assert(state.Items.Count == 2 && File.Exists(kept), "未开启时 Delete 键不得移除映射或删除原文件");
 
-            enabled = true;
+            // 接上开启入口后，未开启时菜单也给出删除项；点它先征求开启，拒绝则什么都不动。
+            var enableAsks = 0;
+            var allowEnable = false;
+            window.EnableDeleteOriginals = () => enabled = true;
+            window.ConfirmEnableDeleteOriginals = _ =>
+            {
+                enableAsks++;
+                return allowEnable;
+            };
+            InvokeContextMenuOpened(window, menu);
+            Assert(deleteItem.Visibility == Visibility.Visible, "未开启时也应给出“删除到回收站”入口，点它再征求开启");
+            Assert(!Wait(window.DeleteOriginalAsync(keptTile)) && enableAsks == 1 && confirmations == 0
+                && !enabled && File.Exists(kept),
+                "拒绝开启时不得开启设置、不得弹删除确认，也不得删除原文件");
+            allowEnable = true;
+            Assert(!Wait(window.DeleteOriginalAsync(keptTile)) && enableAsks == 2 && enabled && confirmations == 1
+                && File.Exists(kept),
+                "同意开启后应打开设置，再按原流程确认删除；确认时选“否”仍保留原文件");
+
             InvokeContextMenuOpened(window, menu);
             Assert(deleteItem.Visibility == Visibility.Visible, "开启后右键菜单应出现“删除到回收站”");
 
-            Assert(!Wait(window.DeleteOriginalAsync(keptTile)) && confirmations == 1, "开启后删除前应先确认");
+            Assert(!Wait(window.DeleteOriginalAsync(keptTile)) && confirmations == 2 && enableAsks == 2,
+                "开启后删除前应先确认，不再征求开启");
             Assert(File.Exists(kept) && state.Items.Count == 2, "确认时选“否”应保留原文件和映射");
 
             confirm = true;
@@ -4440,7 +4482,7 @@ internal static class Program
             var removeItem = batchMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Tag, "BatchRemove"));
             var transferItem = batchMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Tag, "BatchTransfer"));
             var deleteItem = batchMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Tag, "DeleteOriginal"));
-            Assert(Equals(removeItem.Header, "移除 3 项映射"), "批量移除应按全部选中计数");
+            Assert(Equals(removeItem.Header, "从收纳盒移除 3 项（不删文件）"), "批量移除应按全部选中计数");
             Assert(deleteItem.Visibility == Visibility.Collapsed, "未开启删除原文件时不应出现批量删除项");
             enabled = true;
             InvokeBatchContextMenuOpened(window, batchMenu);
@@ -5566,7 +5608,7 @@ internal static class Program
         }
     }
 
-    // “信息密度”只对天气、性能生效，快捷入口和音频频谱不绘制文字；其余组件不显示这些选项。
+    // “信息密度”只对天气、性能生效；快捷入口和音频频谱不绘制文字，常驻总览卡的名称字号在总览卡设置里调；其余组件不显示这些选项。
     private static void TestComponentEditorHidesUnusedOptions()
     {
         var window = new SettingsWindow(
@@ -5597,13 +5639,16 @@ internal static class Program
                 var usesDensity = kind is DesktopComponentKind.Weather or DesktopComponentKind.Performance;
                 Assert(densityRow.Visibility == (usesDensity ? Visibility.Visible : Visibility.Collapsed),
                     $"{kind} 的信息密度选项可见性不对");
-                var hasText = kind is not (DesktopComponentKind.QuickLaunch or DesktopComponentKind.AudioVisualizer);
+                // The resident card sets its label size under the overview card settings.
+                var hasText = kind is not (DesktopComponentKind.QuickLaunch or DesktopComponentKind.AudioVisualizer
+                    or DesktopComponentKind.ResidentLauncher);
                 Assert(fontRow.Visibility == (hasText ? Visibility.Visible : Visibility.Collapsed),
                     $"{kind} 的字体选项可见性不对");
             }
             Assert(seen.Contains(DesktopComponentKind.Performance) && seen.Contains(DesktopComponentKind.QuickLaunch)
-                    && seen.Contains(DesktopComponentKind.AudioVisualizer) && seen.Contains(DesktopComponentKind.Todo),
-                "应覆盖性能、快捷入口、音频频谱与今日待办");
+                    && seen.Contains(DesktopComponentKind.AudioVisualizer) && seen.Contains(DesktopComponentKind.Todo)
+                    && seen.Contains(DesktopComponentKind.ResidentLauncher),
+                "应覆盖性能、快捷入口、音频频谱、今日待办与常驻总览卡");
         }
         finally
         {
@@ -7944,6 +7989,16 @@ internal static class Program
                 "关闭后台最大化选项应保存并立即应用");
 
             var quickSettings = Require<CheckBox>(window, "DockQuickSettingsButtonCheckBox");
+            var recent = Require<CheckBox>(window, "DockRecentWindowsButtonCheckBox");
+            Assert(recent.IsChecked == false, "最近窗口按钮应默认关闭");
+            var beforeRecent = dockApplied;
+            recent.IsChecked = true;
+            Pump();
+            Assert(dock.ShowRecentWindowsButton && !dock.ShowTaskViewButton && dockApplied == beforeRecent + 1,
+                "最近窗口按钮应单独开启并立即应用");
+            recent.IsChecked = false;
+            Pump();
+            Assert(!dock.ShowRecentWindowsButton && dockApplied == beforeRecent + 2, "最近窗口按钮应立即关闭");
             Assert(quickSettings.IsChecked == false, "快速设置按钮应默认关闭");
             var beforeQuickSettingsChange = dockApplied;
             quickSettings.IsChecked = true;
@@ -7954,6 +8009,23 @@ internal static class Program
             Pump();
             Assert(!dock.ShowQuickSettingsButton && dockApplied == beforeQuickSettingsChange + 2,
                 "关闭快速设置按钮应立即应用");
+            var controlCenter = Require<CheckBox>(window, "DockControlCenterButtonCheckBox");
+            var position = Require<ComboBox>(window, "DockControlCenterPositionComboBox");
+            Assert(position.SelectedIndex == 0 && !Require<FrameworkElement>(window, "DockControlCenterPositionRow").IsEnabled,
+                "控制中心默认在右端，关闭时位置设置禁用");
+            controlCenter.IsChecked = true;
+            Pump();
+            var beforePositionChange = dockApplied;
+            position.SelectedIndex = 1;
+            Pump();
+            Assert(dock.ControlCenterOnLeft && dockApplied == beforePositionChange + 1,
+                "控制中心左侧位置应保存并立即应用");
+            var edge = Require<ComboBox>(window, "DockEdgeComboBox");
+            edge.SelectedItem = edge.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, "Left"));
+            Pump();
+            Assert(Equals(Require<ComboBoxItem>(window, "DockControlCenterLeadingItem").Content, "上端")
+                    && dock.ControlCenterOnLeft,
+                "切换为竖向 Dock 后保留位置偏好并使用上端下端说明");
         }
         finally
         {
@@ -8568,6 +8640,44 @@ internal static class Program
         }
     }
 
+    private static void TestFileBoxSectionLayoutSettingsToggle()
+    {
+        var groupId = Guid.NewGuid();
+        var first = new FileBoxState { Title = "甲", GroupId = groupId, IsActiveTab = true, GroupLayout = FileBoxGroupLayout.Sections };
+        var second = new FileBoxState { Title = "乙", GroupId = groupId, TabOrder = 1, GroupLayout = FileBoxGroupLayout.Sections };
+        var box = new FileBoxWindow([first, second]);
+        ShowAndPump(box);
+        var settings = CreateLinkedSettings(new DockState(), new TaskbarState(), new TopBarState(), () => [box]);
+        ShowAndPump(settings);
+        try
+        {
+            settings.ShowWidgetSettings(box);
+            Pump();
+            var toggle = Require<CheckBox>(settings, "FileBoxSectionLayoutCheckBox");
+            var hoverRow = Require<FrameworkElement>(settings, "FileBoxHoverSwitchTabsRow");
+            Assert(Require<FrameworkElement>(settings, "FileBoxSectionLayoutRow").Visibility == Visibility.Visible
+                && toggle.IsChecked == true && hoverRow.Visibility == Visibility.Collapsed,
+                "分区显示的分组应在设置里显示已打开的分区开关，并隐藏悬停标签自动切换");
+
+            toggle.IsChecked = false;
+            Pump();
+            Assert(first.GroupLayout == FileBoxGroupLayout.Tabs && second.GroupLayout == FileBoxGroupLayout.Tabs
+                && hoverRow.Visibility == Visibility.Visible
+                && Require<FrameworkElement>(box, "TabStripHost").Visibility == Visibility.Visible,
+                "关闭分区显示后整组改为标签页，并重新显示悬停标签自动切换");
+
+            toggle.IsChecked = true;
+            Pump();
+            Assert(first.GroupLayout == FileBoxGroupLayout.Sections && hoverRow.Visibility == Visibility.Collapsed,
+                "重新打开后整组恢复分区显示");
+        }
+        finally
+        {
+            settings.Close();
+            Close(box);
+        }
+    }
+
     private static void TestFileBoxTabSwitchCommitsSettingsTitle()
     {
         var groupId = Guid.NewGuid();
@@ -8628,6 +8738,17 @@ internal static class Program
             var zoomMethod = typeof(IceBlueDockWindow).GetMethod("Zoom", privateStatic)!;
             var stopMag = typeof(IceBlueDockWindow).GetMethod("StopMagnification", privateInstance)!;
             var magSlotsField = typeof(IceBlueDockWindow).GetField("_magSlots", privateInstance)!;
+            var buildCommand = typeof(IceBlueDockWindow).GetMethod("BuildDockCommandButton", privateInstance)!;
+
+            var commandIcon = new Border { Width = 48, Height = 48 };
+            var command = (Button)buildCommand.Invoke(dock, [commandIcon, "控制中心", "控制中心"])!;
+            command.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount)
+            {
+                RoutedEvent = UIElement.MouseEnterEvent
+            });
+            Assert(commandIcon.RenderTransform == Transform.Identity
+                    && ((System.Collections.ICollection)magSlotsField.GetValue(dock)!).Count == 0,
+                "功能按钮悬停应保持静止，且不加入应用图标的放大范围");
 
             var button = new Button();
             var icon = new Border { Width = 48, Height = 48 };

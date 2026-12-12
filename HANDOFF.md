@@ -17,10 +17,10 @@
 | --- | --- |
 | 仓库 | `D:\BingLanCustom\repo` |
 | 分支 | `custom-v093`（唯一在用的开发分支） |
-| 基线 | 已合并官方 `v1.0.0`；当前 HEAD 见 `git log -1` |
-| 上游 | `https://github.com/keros68/binglan.git`（用户 fork：`https://github.com/HYQ0504/binglan.git`） |
+| 基线 | 已合并官方 `v1.3.0`（2026-12-12）；当前 HEAD 见 `git log -1` |
+| 上游 | `https://github.com/keros68/binglan.git`（用户 fork：`https://github.com/HYQ0504/binglan.git`）；**本机直连不通，统一用镜像 `https://ghfast.top/https://github.com/keros68/binglan.git`** |
 | 运行目录 | `D:\BingLan`（`BingLan.exe` 在这里） |
-| 发布输出 | `D:\BingLanCustom\publish-100` |
+| 发布输出 | `D:\BingLanCustom\publish-130`（上一次是 `publish-100`） |
 | dotnet | `C:\Program Files\dotnet\dotnet.exe`（10.0.404） |
 | git | `D:\tools\git\cmd\git.exe` |
 | 配置 | `%LOCALAPPDATA%\BingLanWidgets\widgets.json` |

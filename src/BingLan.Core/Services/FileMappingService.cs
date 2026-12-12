@@ -229,7 +229,8 @@ public static class FileMappingService
         IReadOnlySet<string>? automaticCandidates = null)
     {
         ArgumentNullException.ThrowIfNull(boxes);
-        var targets = boxes.Where(box => !box.IsUnclaimedDesktop).ToList();
+        // A folder box shows its folder and never receives filed items.
+        var targets = boxes.Where(box => !box.IsUnclaimedDesktop && box.SourceFolder is null).ToList();
         var custom = targets.Where(box => box.CollectFolders || box.CollectExtensions.Count > 0).ToList();
         var byBox = new Dictionary<Guid, List<string>>();
         var unclaimed = new Dictionary<DesktopGroupCategory, List<string>>();
@@ -271,6 +272,7 @@ public static class FileMappingService
     {
         ArgumentNullException.ThrowIfNull(box);
         return !box.IsUnclaimedDesktop
+            && box.SourceFolder is null
             && (box.CollectFolders
                 || box.CollectExtensions.Count > 0
                 || box.DesktopCategory != DesktopGroupCategory.None);
@@ -708,6 +710,12 @@ public static class FileMappingService
 
     private static int AddPaths(FileBoxState box, IEnumerable<string> paths, bool checkExistence, bool explicitImport = true)
     {
+        // A folder box shows its folder; it never takes mappings, even from an add that
+        // started before the box switched.
+        if (box.SourceFolder is not null)
+        {
+            return 0;
+        }
         var known = box.Items.Select(x => NormalizePath(x.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var added = 0;
         foreach (var rawPath in paths)
@@ -754,6 +762,10 @@ public static class FileMappingService
     /// </summary>
     public static int AddSystemEntry(FileBoxState box, string path, string title)
     {
+        if (box.SourceFolder is not null)
+        {
+            return 0;
+        }
         var comparer = StringComparer.OrdinalIgnoreCase;
         if (box.Items.Any(item => comparer.Equals(item.Path, path)))
         {
@@ -841,7 +853,7 @@ public static class FileMappingService
     /// </summary>
     public static bool Transfer(FileBoxState source, FileBoxState target, Guid itemId)
     {
-        if (target.IsUnclaimedDesktop)
+        if (target.IsUnclaimedDesktop || target.SourceFolder is not null || source.SourceFolder is not null)
         {
             return false;
         }

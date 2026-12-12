@@ -253,6 +253,7 @@ internal static class WeatherOfflineTests
         Assert(url.Contains("daily=weather_code"), "每日天气代码（五天卡片要用）");
         Assert(url.Contains($"forecast_days={WeatherService.ForecastDays}"), "今天加未来五天");
         Assert(url.Contains("timezone=auto"), "按当地时区取日界");
+        Assert(url.Contains("hourly=temperature_2m,weather_code"), "逐小时字段在同一次请求里");
 
         var airUrl = WeatherService.BuildAirQualityUrl(39.9, 116.4);
         Assert(airUrl.StartsWith(WeatherService.AirQualityEndpoint, StringComparison.Ordinal), "空气质量端点");

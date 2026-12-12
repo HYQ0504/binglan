@@ -6,15 +6,15 @@
 
 **Manage desktop info cards, to-dos, file groups, a dock, and the taskbar on Windows 11 from one lightweight app.**
 
-[Website & Demo](https://binglan.win) · [Download v1.0.0](https://github.com/keros68/binglan/releases/tag/v1.0.0) · [User Guide (ZH)](docs/USER-GUIDE.md) · [Development (ZH)](docs/DEVELOPMENT.md) · [简体中文](README.md)
+[Website & Demo](https://binglan.win) · [Download v1.3.0](https://github.com/keros68/binglan/releases/tag/v1.3.0) · [User Guide (ZH)](docs/USER-GUIDE.md) · [Development (ZH)](docs/DEVELOPMENT.md) · [简体中文](README.md)
 
 </div>
 
 <p align="center">
-  <img src="docs/images/desktop.jpg" alt="BingLan Desktop: top bar, folded file groups and to-dos, centered clock and weather, live audio spectrum, quick launch, and glass dock">
+  <img src="docs/images/desktop.jpg" alt="BingLan Desktop 1.0: top bar, folded file groups and to-dos, clock, performance and weather cards, peripheral battery strip, and dock">
 </p>
 
-BingLan Desktop (冰蓝桌面) is built with .NET 10 and WPF to replace separate tools for desktop widgets, file organizing, a dock, and taskbar styling in a single process and settings window. Core features require no administrator rights and restore the native taskbar and desktop icons on exit. Live demo and mirror downloads are available at **[binglan.win](https://binglan.win)**.
+BingLan Desktop (冰蓝桌面) is a .NET 10 / WPF app that provides desktop cards, file groups, a dock, and taskbar styling in one process with one settings window. Core features need no administrator rights, and the taskbar and desktop icons are restored on exit. Demo and mirror downloads: **[binglan.win](https://binglan.win)**.
 
 - **System tray**: On Windows 11, clicking the top-bar tray button opens Explorer's native overflow popup relocated right beside the button (with DWM shadow compensation, bottom-bar flip, multi-monitor clamping), preserving native icon rendering and right-click menus; clicking again dismisses it. While the native taskbar is fully hidden, clicking opens BingLan's tray panel directly, which lists both the icons pinned to the taskbar and the overflow icons; the first time it opens it fills in the overflow icons by itself without showing the native taskbar. When no overflow chevron is available or native invocation fails, x64 falls back to BingLan's tray panel automatically. Right-clicking the tray button opens BingLan's tray panel or Windows taskbar settings; while the native taskbar is fully hidden it instead offers the native Windows tray (the taskbar is revealed temporarily while the overflow is open), Windows taskbar settings, and temporary native taskbar reveal. Multi-instance unread alerts such as dual WeChat continue to focus directly or highlight in BingLan's tray panel.
 - **Audio spectrum**: Enable the spectrum in Desktop Cards. By default, a thin horizontal line rests on the desktop when playback is silent. During playback, bars rise from the line, with bass in the center and higher notes toward the edges. You can also choose mirrored bars or a continuous curve that fades out during silence. Both bar styles support live width adjustment from 25% to 80%, with a default of 40%. Audio is processed locally.
@@ -33,7 +33,7 @@ BingLan Desktop (冰蓝桌面) is built with .NET 10 and WPF to replace separate
 - **Settings**: five pages (Desktop scheme, Appearance, Desktop components, Top & bottom bars, General) with search (Ctrl+F).
 
 <p align="center">
-  <img src="docs/images/settings.png" width="760" alt="BingLan Desktop Settings (0.9.4): desktop scheme page, quick task actions, and sidebar navigation">
+  <img src="docs/images/settings.png" width="760" alt="BingLan Desktop settings: desktop scheme page">
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@ BingLan Desktop (冰蓝桌面) is built with .NET 10 and WPF to replace separate
 ## Download & quick start
 
 - **Website**: **[binglan.win](https://binglan.win)** (direct mirror downloads for installer and portable builds).
-- **GitHub Releases**: [v1.0.0](https://github.com/keros68/binglan/releases/tag/v1.0.0) · [Installer](https://github.com/keros68/binglan/releases/download/v1.0.0/BingLan-Setup-1.0.0.exe) · [Portable](https://github.com/keros68/binglan/releases/download/v1.0.0/BingLan-1.0.0-portable.zip) · `SHA256SUMS.txt`
+- **GitHub Releases**: [v1.3.0](https://github.com/keros68/binglan/releases/tag/v1.3.0) · [Installer](https://github.com/keros68/binglan/releases/download/v1.3.0/BingLan-Setup-1.3.0.exe) · [Portable](https://github.com/keros68/binglan/releases/download/v1.3.0/BingLan-1.3.0-portable.zip) · [Online installer](https://github.com/keros68/binglan/releases/download/v1.3.0/BingLan-OnlineSetup-1.3.0.exe) · `SHA256SUMS.txt`
 
 Stable version: [v0.9.3](https://github.com/keros68/binglan/releases/tag/v0.9.3) · [Website](https://binglan.win) · [Installer](https://github.com/keros68/binglan/releases/download/v0.9.3/BingLan-Setup-0.9.3.exe) · [Portable](https://github.com/keros68/binglan/releases/download/v0.9.3/BingLan-0.9.3-portable.zip).
 
@@ -57,7 +57,7 @@ Stable version: [v0.9.3](https://github.com/keros68/binglan/releases/tag/v0.9.3)
 
 - **Local only**: no telemetry; to-dos, notes, file paths, app lists, and window titles stay in `%LOCALAPPDATA%\BingLanWidgets`.
 - **Manual weather city**: no IP or device geolocation ([city data sources & licenses](docs/CITY-DATA.md#在线搜索数据)).
-- **Non-destructive file groups**: adding, sorting, or removing items changes mappings only; deleting originals is opt-in and always asks first.
+- **Original files**: adding, sorting, or removing items changes mappings only; renaming an original (F2) is a separate menu action; deleting originals is opt-in and always asks first.
 - **Optional update checks**: checks once daily via `dl.binglan.win` (falling back to GitHub) without sending personal data; toggleable in General settings.
 
 ## Build from source
@@ -67,7 +67,7 @@ Requires the .NET 10 SDK and PowerShell 7; packaging also needs Inno Setup 6 and
 ```powershell
 dotnet build .\BingLan.slnx -c Release
 dotnet run --project .\tests\BingLan.SmokeTests\BingLan.SmokeTests.csproj -c Release
-pwsh -NoProfile -File .\installer\build.ps1 -Version 1.0.0
+pwsh -NoProfile -File .\installer\build.ps1 -Version 1.3.0
 ```
 
 See [Development notes (Chinese)](docs/DEVELOPMENT.md) and [Installer guide (Chinese)](docs/INSTALLER.md) for details.

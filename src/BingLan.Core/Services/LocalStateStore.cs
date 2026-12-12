@@ -559,7 +559,8 @@ public sealed class LocalStateStore
                 or DesktopComponentKind.Weather or DesktopComponentKind.Performance
                 or DesktopComponentKind.AudioVisualizer
                 or DesktopComponentKind.PeripheralBattery
-                or DesktopComponentKind.FocusAssistant)
+                or DesktopComponentKind.FocusAssistant
+                or DesktopComponentKind.ResidentLauncher)
             .Count(kind => state.DesktopExperience.GetComponent(kind).IsVisible);
         var cards = informationCards + state.TodoWidgets.Count + state.NoteWidgets.Count + state.FileBoxes.Count;
         return new BackupSummary(
@@ -1443,6 +1444,21 @@ public sealed class LocalStateStore
         state.DesktopExperience ??= DesktopExperienceRules.CreateDefault();
         DesktopExperienceRules.Normalize(state.DesktopExperience);
         state.FocusAssistant ??= new FocusAssistantState();
+        // Apply legacy cycle settings before normalization can settle an overnight reminder.
+        if (state.SchemaVersion < 81 && state.FocusAssistant.ExtensionData is { } legacyFocus)
+        {
+            var hasSwitch = legacyFocus.Remove("ReminderCrossDay", out var crossDay)
+                && crossDay.ValueKind is JsonValueKind.True or JsonValueKind.False;
+            var days = 0;
+            var hasDays = legacyFocus.Remove("ReminderCycleDays", out var cycle)
+                && cycle.ValueKind == JsonValueKind.Number && cycle.TryGetInt32(out days);
+            foreach (var reminder in state.FocusAssistant.Reminders ?? [])
+            {
+                if (reminder is null) continue;
+                if (hasSwitch) reminder.CrossDay = crossDay.GetBoolean();
+                if (hasDays) reminder.CycleDays = days;
+            }
+        }
         FocusAssistantRules.Normalize(state.FocusAssistant);
         state.Dock ??= new DockState();
         DockPinRules.Normalize(state.Dock);
@@ -1572,9 +1588,9 @@ public sealed class LocalStateStore
         }
         if (state.SchemaVersion < 78)
         {
-            // Opt-in desktop cards (peripheral battery, focus timer) and TopBar media/lyrics stay
+            // Opt-in desktop cards (peripheral battery, focus timer) and the TopBar now-playing module stay
             // strictly off when upgrading from pre-v78 configs; never auto-create new visible cards
-            // or opt existing users into audible/topmost alerts or online lyrics.
+            // or opt existing users into audible/topmost alerts.
             state.DesktopExperience.GetComponent(DesktopComponentKind.PeripheralBattery).IsVisible = false;
             state.DesktopExperience.GetComponent(DesktopComponentKind.FocusAssistant).IsVisible = false;
             if (state.MultiScreen is not null)
@@ -1588,7 +1604,33 @@ public sealed class LocalStateStore
             state.FocusAssistant.AlertSound = false;
             state.FocusAssistant.AlertTopMost = false;
             state.TopBar.Modules.Lyrics = false;
-            state.TopBar.OnlineLyricsEnabled = false;
+        }
+        if (state.SchemaVersion < 79)
+        {
+            // The resident overview card is new in v79 and opt-in: upgrades start it from its own
+            // hidden defaults on every screen, untouched by older steps that restyle all cards.
+            ResetToDefault(state.DesktopExperience, DesktopComponentKind.ResidentLauncher, state.Style);
+            if (state.MultiScreen is not null)
+            {
+                foreach (var screen in state.MultiScreen.Screens.Values)
+                {
+                    ResetToDefault(screen.Experience, DesktopComponentKind.ResidentLauncher, state.Style);
+                }
+            }
+        }
+        if (state.SchemaVersion < 80)
+        {
+            // Lyrics left the now-playing module in v80: drop the saved lyric folder (an absolute
+            // path) and the online-lyrics switch instead of carrying them along unread.
+            if (state.TopBar.ExtensionData is { } topBarExtra)
+            {
+                foreach (var key in topBarExtra.Keys.Where(key =>
+                    key.Equals("LocalLyricsDirectory", StringComparison.OrdinalIgnoreCase)
+                    || key.Equals("OnlineLyricsEnabled", StringComparison.OrdinalIgnoreCase)).ToArray())
+                {
+                    topBarExtra.Remove(key);
+                }
+            }
         }
         state.UnclaimedDesktopDismissedPaths = UnclaimedDesktopRules.NormalizePaths(
             state.UnclaimedDesktopDismissedPaths);
@@ -1602,6 +1644,25 @@ public sealed class LocalStateStore
             }
         }
         state.SchemaVersion = AppState.CurrentSchemaVersion;
+    }
+
+    private static void ResetToDefault(DesktopExperienceState experience, DesktopComponentKind kind, DesktopStyleState style)
+    {
+        experience.Components ??= [];
+        var index = experience.Components.FindIndex(component => component.Kind == kind);
+        var fresh = DesktopExperienceRules.CreateDefaultComponent(kind);
+        var look = DesktopStyleRules.ComponentLook(kind, style, 0d);
+        fresh.Appearance.BackgroundColor = look.BackgroundColor;
+        fresh.Appearance.BackgroundOpacity = look.BackgroundOpacity;
+        fresh.Appearance.TextColor = look.TextColor;
+        if (index >= 0)
+        {
+            experience.Components[index] = fresh;
+        }
+        else
+        {
+            experience.Components.Add(fresh);
+        }
     }
 
     private static void MigrateLegacyLayeredPlacement(WindowPlacement placement)

@@ -187,6 +187,7 @@ public sealed partial class WidgetCoordinator
         QuickPlacesWindow => _state.DesktopExperience.GetComponent(DesktopComponentKind.QuickLaunch).Placement,
         PeripheralBatteryWidgetWindow => _state.DesktopExperience.GetComponent(DesktopComponentKind.PeripheralBattery).Placement,
         FocusWidgetWindow => _state.DesktopExperience.GetComponent(DesktopComponentKind.FocusAssistant).Placement,
+        ResidentLauncherWindow => _state.DesktopExperience.GetComponent(DesktopComponentKind.ResidentLauncher).Placement,
         _ => null
     };
 
@@ -276,6 +277,7 @@ public sealed partial class WidgetCoordinator
             CreatePeripheralBatteryWindow = CreateSecondaryPeripheralBatteryWindow,
             OnPeripheralBatteryChanged = OnSecondaryPeripheralBatteryChanged,
             CreateFocusWidgetWindow = CreateFocusWidgetWindow,
+            CreateResidentLauncherWindow = CreateResidentLauncherWindow,
             ApplyTodoComponent = ApplyTodoComponent,
             CopyTodoLookFromComponent = CopyTodoLookFromComponent,
             SyncComponentFromTodo = SyncComponentFromTodo,
@@ -321,7 +323,8 @@ public sealed partial class WidgetCoordinator
             experience,
             kind)
         {
-            ShowInTaskbar = false
+            ShowInTaskbar = false,
+            TodoMarksSource = SummarizeTodoMarks
         };
         ApplyInitialAudioSpectrumSuspension(window);
         Wire(window);
@@ -385,7 +388,8 @@ public sealed partial class WidgetCoordinator
             .Where(other => other.Id != window.State.Id)
             .Select(other => other.Title);
         window.IsDeleteOriginalsEnabled = () => _state.FileBoxDeleteOriginalsEnabled;
-        window.ExpectRemoval = _mappingWatcher.ExpectRemoval;
+window.ExpectRemoval = _mappingWatcher.ExpectRemoval;
+        window.EnableDeleteOriginals = EnableFileBoxDeleteOriginals;
         WireFileBoxWindowEvents(window);
         Wire(window);
         _windows.Add(window);

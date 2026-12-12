@@ -2,8 +2,13 @@
 ; installer\obj\publish and passes the version with /DAppVersion=x.y.z.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.3.0"
 #endif
+#ifndef PublishDir
+  #define PublishDir "obj\publish"
+#endif
+; build.ps1 -Online passes Online, RuntimeVersion, RuntimeUrl and RuntimeSha256: this setup
+; carries the framework-dependent app and installs the pinned Windows Desktop Runtime if missing.
 
 [Setup]
 AppId={{6DCB614F-9EE3-4A65-AA58-B132F45F12F8}
@@ -22,7 +27,12 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
 OutputDir=bin
+; The online setup must not start with "BingLan-Setup-": released updaters pick that prefix.
+#ifdef Online
+OutputBaseFilename=BingLan-OnlineSetup-{#AppVersion}
+#else
 OutputBaseFilename=BingLan-Setup-{#AppVersion}
+#endif
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -46,23 +56,8 @@ Name: "zh"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 Name: "startup"; Description: "登录 Windows 时启动冰蓝桌面"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked
 
-[InstallDelete]
-; SHA-256 of obsolete runtime files from the v0.2.63 and v0.2.64 portable packages.
-; InstallDelete runs before [Files], so a dependency included again will be installed.
-Type: files; Name: "{app}\Microsoft.VisualBasic.Forms.dll"; Check: IsObsoleteRuntimeFile('Microsoft.VisualBasic.Forms.dll', '640f7fc1fcd098e04f3f8d03668039719cfe799d2a12eda7a9c6a2e9bc1e2acf', '9ec2b355dc54744ad583b95301e7b98e16a7398fd73a91e09da141cd4338f235')
-Type: files; Name: "{app}\Microsoft.Windows.SDK.NET.dll"; Check: IsObsoleteRuntimeFile('Microsoft.Windows.SDK.NET.dll', '0ec371d93798852e36461c8adddbeadce0f963a04752f0b64e54fe19c1c834a7', '')
-Type: files; Name: "{app}\System.Design.dll"; Check: IsObsoleteRuntimeFile('System.Design.dll', '50250d023c53b39520dff62d7263e70cd432e2a2355b8b16320ced2dcf0fcd08', '38e1692b3a318305e414e1a90ddfc50c31f7e94b2f359507e95c8ee2ff865f31')
-Type: files; Name: "{app}\System.Drawing.Design.dll"; Check: IsObsoleteRuntimeFile('System.Drawing.Design.dll', 'c2a5c1f2d68683bf2b2d5207f07cd73cc90bc8ea26d82691d8633fb6b10b1d9a', '2ea6eef09fef23d0ba0704c21b5a76c342006e4fb9cea9bdc948cc7927eb61af')
-Type: files; Name: "{app}\System.Windows.Forms.Design.Editors.dll"; Check: IsObsoleteRuntimeFile('System.Windows.Forms.Design.Editors.dll', 'c2ae228226d9d83601722c8801260a3907f52d4176b87e40470677ec61ef0758', 'c6ce67b9a2e53c1abdd6791209e83be2ed72e34d52643ec55f96b23f6abb756f')
-Type: files; Name: "{app}\System.Windows.Forms.Design.dll"; Check: IsObsoleteRuntimeFile('System.Windows.Forms.Design.dll', '4b96cf16ea44e11627be57f7ebd5580e7553547d83eb5dc61121ff0d84eff4b3', 'f15d79f9c205a8189a38c753caa5a2c556bf601099d889d96df4b6c9bc86d1ae')
-Type: files; Name: "{app}\System.Windows.Forms.Primitives.dll"; Check: IsObsoleteRuntimeFile('System.Windows.Forms.Primitives.dll', '1ce7325bd95c3998fb34b158bd99c3b2105ec6627e4e878f2089c8b77e23cc96', 'dac7659c0440b15657f3500f17b7c54d97e7e40e43dd8563904090d43a93e947')
-Type: files; Name: "{app}\System.Windows.Forms.dll"; Check: IsObsoleteRuntimeFile('System.Windows.Forms.dll', 'a178f2f0de086c30e743ce32b8bfbb150e802e1bab235ff14525b4a6e2227df9', 'e64a7d4cc4988dc78f8231c8b2a2a501d3464f70e461fc72253207b194b3901d')
-Type: files; Name: "{app}\WinRT.Runtime.dll"; Check: IsObsoleteRuntimeFile('WinRT.Runtime.dll', 'bcf3a14e8712a90837fc5c0d8c8a24696af2bd7f74e9767597ec81ededfb23db', '')
-Type: files; Name: "{app}\WindowsFormsIntegration.dll"; Check: IsObsoleteRuntimeFile('WindowsFormsIntegration.dll', '994cb84f5f46df57be5ea9ed3de1c6b703212b9985a28440806fc131c7d0119f', 'd2d133c35fe183f6924d8502d73ab3ee4d341a99d0b44dbfbb6af71af7b132d1')
-Type: files; Name: "{app}\mscordaccore_amd64_amd64_10.0.1126.37416.dll"; Check: IsObsoleteRuntimeFile('mscordaccore_amd64_amd64_10.0.1126.37416.dll', 'c1b92da5356bb36f4ab55aa54b2d25a8a27518cf7a456eb4957ddfe94e2d428c', '')
-
 [Files]
-Source: "obj\publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 ; Licences of the open fonts built into the app (SIL Open Font License 1.1).
 Source: "..\src\BingLan.App\Assets\Fonts\LICENSE-*.txt"; DestDir: "{app}\字体许可"; Flags: ignoreversion
 ; The last payload entry verifies the files before Setup creates shortcuts or registers the new version.
@@ -94,25 +89,30 @@ var
   UpdateBackupDir: String;
   FailedUninstallerName: String;
   PackageFiles: TArrayOfString;
+  BundledRuntimeFiles: TArrayOfString;
+  PrepareFailure: String;
   PackageFilesVerified: Boolean;
   InstallStarted: Boolean;
   InstallSucceeded: Boolean;
+  UpdateStartupFailed: Boolean;
+  UpdateAttempted: Boolean;
 
-function IsObsoleteRuntimeFile(const Name, FirstHash, SecondHash: String): Boolean;
+function CreateEvent(SecurityAttributes: THandle; ManualReset, InitialState: Boolean; Name: String): THandle;
+  external 'CreateEventW@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: LongWord): LongWord;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+procedure WriteUpdateStatus(const Status: String);
 var
-  Path, Digest: String;
+  DataDir: String;
 begin
-  Result := False;
-  if not IsUpdate or (UpdateBackupDir = '') then exit;
-  Path := ExpandConstant('{app}\') + Name;
-  if not FileExists(Path) then exit;
-  try
-    Digest := GetSHA256OfFile(Path);
-    Result := (CompareText(Digest, FirstHash) = 0) or
-      ((SecondHash <> '') and (CompareText(Digest, SecondHash) = 0));
-  except
-    Log('Skipped unreadable runtime file: ' + Name);
-  end;
+  if ExpandConstant('{param:UPDATE|0}') <> '1' then exit;
+  DataDir := ExpandConstant('{localappdata}\BingLanWidgets');
+  if ForceDirectories(DataDir) then
+    SaveStringToFile(DataDir + '\update-status.log', Status, False);
+  Log('Update outcome: ' + Status);
 end;
 
 // Text as a single-quoted PowerShell string.
@@ -323,87 +323,135 @@ begin
     '}');
 end;
 
-// Keeps a full rollback snapshot of the existing installation before overwrite so an aborted
-// or partially failed update never leaves the user with a missing BingLan.exe.
-function BackupInstalledApp(const AppDir, BackupDir: String): Boolean;
-begin
-  Result := RunPowerShell(
-    '$src = ' + PowerShellLiteral(AppDir) + '; ' +
-    '$dst = ' + PowerShellLiteral(BackupDir) + '; ' +
-    'Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force -ErrorAction Stop; ' +
-    'if (-not (Test-Path -LiteralPath (Join-Path $dst ''BingLan.exe''))) { exit 1 }');
-end;
+#include "PackageMaintenance.iss"
 
-function RestoreBackupApp(const BackupDir, AppDir: String): Boolean;
-begin
-  Result := RunPowerShell(
-    '$ErrorActionPreference = ''Stop''; ' +
-    '$src = ' + PowerShellLiteral(BackupDir) + '; ' +
-    '$dst = ' + PowerShellLiteral(AppDir) + '; ' +
-    'if (-not (Test-Path -LiteralPath (Join-Path $src ''BingLan.exe''))) { exit 1 } ' +
-    'New-Item -ItemType Directory -Path $dst -Force | Out-Null; ' +
-    'Get-ChildItem -LiteralPath $src -Force | ForEach-Object { ' +
-    '  Copy-Item -LiteralPath $_.FullName -Destination $dst -Recurse -Force ' +
-    '}');
-end;
-
-function HasReparsePoint(const AppDir, RelativeName: String): Boolean;
+#ifdef Online
 var
-  Name: String;
-  Attributes: TFindRec;
-  IsReparsePoint: Boolean;
-begin
-  Result := True;
-  Name := AppDir + '\' + RelativeName;
-  repeat
-    if FindFirst(Name, Attributes) then
-    begin
-      IsReparsePoint := (Attributes.Attributes and FileAttributeReparsePoint) <> 0;
-      FindClose(Attributes);
-      if IsReparsePoint then exit;
-    end;
-    if CompareText(Name, AppDir) = 0 then break;
-    Name := ExtractFileDir(Name);
-  until Name = '';
-  Result := False;
-end;
+  RuntimeDownloadPage: TDownloadWizardPage;
 
-function RemoveNewInstalledFile(const BackupDir, AppDir, Name: String): Boolean;
+// The Windows Desktop Runtime 10.x where the apphost looks for it: the registered x64
+// install location, or Program Files\dotnet.
+function HasDesktopRuntime(): Boolean;
 var
-  Path: String;
+  Location: String;
+  FindRec: TFindRec;
 begin
-  Result := True;
-  Path := AppDir + '\' + Name;
-  if FileExists(Path) and not FileExists(BackupDir + '\' + Name) then
+  if not RegQueryStringValue(HKLM64, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64', 'InstallLocation', Location) then
+    Location := ExpandConstant('{commonpf64}\dotnet');
+  Result := FindFirst(AddBackslash(Location) + 'shared\Microsoft.WindowsDesktop.App\10.*', FindRec);
+  if Result then
   begin
-    if HasReparsePoint(AppDir, Name) then Result := False
-    else Result := DeleteFile(Path);
-    if not Result then Log('Could not remove the newly installed file: ' + Name);
+    Result := (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0;
+    FindClose(FindRec);
   end;
 end;
 
-function RemoveInstallAdditions(const BackupDir, AppDir: String): Boolean;
+procedure InitializeWizard();
+begin
+  RuntimeDownloadPage := CreateDownloadPage('下载 .NET 桌面运行库',
+    '正在从微软下载 .NET {#RuntimeVersion} 桌面运行库。', nil);
+end;
+
+// Downloads the pinned runtime, checks its SHA-256 and runs Microsoft's installer elevated.
+// Never in silent mode: PrepareToInstall stops a silent online setup that lacks the runtime.
+function NextButtonClick(CurPageID: Integer): Boolean;
 var
-  I: Integer;
-  Entry: String;
+  RuntimePath: String;
+  ResultCode: Integer;
 begin
   Result := True;
-  for I := 0 to GetArrayLength(PackageFiles) - 1 do
+  // Silent setups call this too; there PrepareToInstall stops instead of asking.
+  if WizardSilent() or (CurPageID <> wpReady) or HasDesktopRuntime() then exit;
+  if MsgBox('冰蓝桌面需要微软 .NET 10 桌面运行库（约 55 MB）。安装程序将从微软下载并安装它，安装时 Windows 会请求管理员权限。' + #13#10#13#10 +
+    '不想授予管理员权限，可以改用完整安装包 BingLan-Setup-{#AppVersion}.exe。' + #13#10#13#10 + '继续吗？',
+    mbConfirmation, MB_YESNO) <> IDYES then
   begin
-    Entry := PackageFiles[I];
-    if not RemoveNewInstalledFile(BackupDir, AppDir, Copy(Entry, 67, Length(Entry))) then
+    Result := False;
+    exit;
+  end;
+  RuntimeDownloadPage.Clear;
+  RuntimeDownloadPage.Add('{#RuntimeUrl}', 'windowsdesktop-runtime-{#RuntimeVersion}-win-x64.exe', '{#RuntimeSha256}');
+  RuntimeDownloadPage.Show;
+  try
+    try
+      RuntimeDownloadPage.Download;
+    except
+      if not RuntimeDownloadPage.AbortedByUser then
+        MsgBox('下载 .NET 桌面运行库失败：' + GetExceptionMessage + #13#10#13#10 +
+          '请检查网络后重试，或改用完整安装包。', mbError, MB_OK);
       Result := False;
+      exit;
+    end;
+  finally
+    RuntimeDownloadPage.Hide;
   end;
-  if FailedUninstallerName = '' then exit;
-  if not RemoveNewInstalledFile(BackupDir, AppDir, FailedUninstallerName) then Result := False;
-  if not RemoveNewInstalledFile(BackupDir, AppDir, ChangeFileExt(FailedUninstallerName, '.dat')) then Result := False;
-  if not RemoveNewInstalledFile(BackupDir, AppDir, ChangeFileExt(FailedUninstallerName, '.msg')) then Result := False;
+  RuntimePath := ExpandConstant('{tmp}\windowsdesktop-runtime-{#RuntimeVersion}-win-x64.exe');
+  if not ShellExec('runas', RuntimePath, '/install /passive /norestart', '', SW_SHOWNORMAL,
+    ewWaitUntilTerminated, ResultCode) then
+  begin
+    MsgBox('没有获得管理员权限，.NET 桌面运行库未安装。可以改用完整安装包，它不需要管理员权限。', mbError, MB_OK);
+    Result := False;
+    exit;
+  end;
+  Log('Windows Desktop Runtime installer exit code: ' + IntToStr(ResultCode));
+  if not HasDesktopRuntime() then
+  begin
+    MsgBox('.NET 桌面运行库没有装好（代码 ' + IntToStr(ResultCode) + '）。可以重试，或改用完整安装包。', mbError, MB_OK);
+    Result := False;
+  end;
 end;
+#endif
 
 procedure RemoveBackupDir(const BackupDir: String);
 begin
   if (BackupDir <> '') and DirExists(BackupDir) then
     RunPowerShell('Remove-Item -LiteralPath ' + PowerShellLiteral(BackupDir) + ' -Recurse -Force -ErrorAction SilentlyContinue');
+end;
+
+// The new process signals only after its coordinator and message loop have started.
+// A timeout retains the binary backup. Data may already have migrated, so automatically
+// putting older binaries over a launched new version would be unsafe.
+function ReopenAndConfirmUpdate(): Boolean;
+var
+  EventName: String;
+  ReadyEvent: THandle;
+  ResultCode, I: Integer;
+  Progress: TOutputProgressWizardPage;
+begin
+  Result := False;
+  EventName := 'Local\BingLan.Update.Ready.' + GetSHA256OfString(ExpandConstant('{tmp}') + GetDateTimeString('yyyymmddhhnnsszzz', '-', ':'));
+  ReadyEvent := CreateEvent(0, True, False, EventName);
+  if ReadyEvent = 0 then
+  begin
+    Log('Could not create update startup event');
+    exit;
+  end;
+  try
+    if not Exec(ExpandConstant('{app}\BingLan.exe'), '--wait-for-previous --update-ready-event=' + EventName,
+      ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, ResultCode) then
+    begin
+      Log('Could not reopen BingLan: ' + SysErrorMessage(ResultCode));
+      exit;
+    end;
+    Progress := CreateOutputProgressPage('正在启动冰蓝桌面', '正在等待新版确认启动，最长约一分钟。');
+    Progress.Show();
+    try
+      for I := 1 to 600 do
+      begin
+        if WaitForSingleObject(ReadyEvent, 100) = 0 then
+        begin
+          Result := True;
+          exit;
+        end;
+        Progress.SetProgress(I, 600);
+      end;
+    finally
+      Progress.Hide();
+    end;
+    Log('BingLan startup confirmation timed out after 60 seconds');
+  finally
+    CloseHandle(ReadyEvent);
+  end;
 end;
 
 // Preserve the existing installation before stopping it or overwriting any files.
@@ -414,12 +462,30 @@ var
   BackupDir: String;
   ResultCode: Integer;
 begin
+  // A failed preparation can be retried from the wizard. Keep the only rollback
+  // snapshot and the list of saved files intact until DeinitializeSetup.
+  if UpdateBackupDir <> '' then
+  begin
+    Result := '请先关闭安装程序，等待旧版恢复后再重新安装。';
+    exit;
+  end;
   Result := '';
   PackageFilesVerified := False;
   InstallStarted := False;
   InstallSucceeded := False;
+  UpdateStartupFailed := False;
+  UpdateAttempted := ExpandConstant('{param:UPDATE|0}') = '1';
+  PrepareFailure := '';
   UpdateBackupDir := '';
   FailedUninstallerName := '';
+  WriteUpdateStatus('started');
+#ifdef Online
+  if not HasDesktopRuntime() then
+  begin
+    Result := '冰蓝桌面需要微软 .NET 10 桌面运行库。请改用完整安装包 BingLan-Setup-{#AppVersion}.exe。';
+    exit;
+  end;
+#endif
   try
     LoadPackageManifest();
   except
@@ -430,6 +496,17 @@ begin
   AppDir := ExpandConstant('{app}');
   ExePath := ExpandConstant('{app}\BingLan.exe');
   IsUpdate := FileExists(ExePath);
+  try
+    Result := CheckInstallTargets(AppDir);
+  except
+    Log(GetExceptionMessage);
+    Result := '无法检查已有文件，程序文件尚未替换。请检查文件权限后重试。';
+  end;
+  if Result <> '' then
+  begin
+    PrepareFailure := Result;
+    exit;
+  end;
   if IsUpdate then
   begin
     // Setup cleans {tmp} on exit, so a backup needed after a failed restore lives outside it.
@@ -437,6 +514,11 @@ begin
     if DirExists(BackupDir) or FileExists(BackupDir) then
     begin
       Result := '旧版本备份位置已被占用，安装已停止。';
+      exit;
+    end;
+    if not CreateDir(BackupDir) then
+    begin
+      Result := '无法创建旧版本备份目录，安装已停止。';
       exit;
     end;
     if not BackupInstalledApp(AppDir, BackupDir) then
@@ -453,19 +535,29 @@ begin
   begin
     Exec(ExePath, '--restore-taskbar', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     if not RestoreFullHide(AppDir) then
+    begin
       Result := '未能确认 Windows 任务栏已恢复，安装已停止。';
+      exit;
+    end;
+    try
+      if not RetireVerifiedRuntime(AppDir, UpdateBackupDir) then
+        Result := '无法安全移除旧运行库，安装已停止。';
+    except
+      Log(GetExceptionMessage);
+      Result := '无法核对旧运行库，安装已停止。';
+    end;
   end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  ResultCode: Integer;
-  UninstallerPath: String;
+  UninstallerPath, BackupHint: String;
 begin
   if CurStep = ssInstall then InstallStarted := True;
   if CurStep <> ssPostInstall then exit;
   if not PackageFilesVerified then
   begin
+    WriteUpdateStatus('files-invalid');
     // Inno can allocate a new uninstaller slot when updating a portable copy.
     UninstallerPath := ExpandConstant('{uninstallexe}');
     if CompareText(ExtractFileDir(UninstallerPath), ExpandConstant('{app}')) = 0 then
@@ -473,12 +565,37 @@ begin
     exit;
   end;
   InstallSucceeded := True;
+  // An exception in ssPostInstall must not turn an unconfirmed launch into a successful update.
+  UpdateStartupFailed := UpdateAttempted;
+  WriteUpdateStatus('files-verified');
+  if UpdateAttempted then
+  begin
+    try
+      UpdateStartupFailed := not ReopenAndConfirmUpdate();
+    except
+      Log('Update startup check failed: ' + GetExceptionMessage);
+    end;
+    if UpdateStartupFailed then
+    begin
+      WriteUpdateStatus('startup-unconfirmed');
+      BackupHint := '';
+      if UpdateBackupDir <> '' then
+      begin
+        Log('Previous program backup retained at: ' + UpdateBackupDir);
+        BackupHint := '旧版本程序备份' + #13#10 + UpdateBackupDir + #13#10#13#10;
+      end;
+      // Show this failure even when update installations suppress routine installer messages.
+      MsgBox('新版本文件已安装，但未能确认冰蓝桌面启动完成。' + #13#10#13#10 +
+        '请从开始菜单重新打开冰蓝桌面。仍无法打开时，可从 binglan.win 下载完整安装包覆盖安装。个人数据保留。' + #13#10#13#10 +
+        BackupHint +
+        '诊断日志位于 %LOCALAPPDATA%\BingLanWidgets 的 update-install-*.log、startup.log 和 crash.log。',
+        mbError, MB_OK);
+      exit;
+    end;
+    WriteUpdateStatus('startup-confirmed');
+  end;
   RemoveBackupDir(UpdateBackupDir);
   UpdateBackupDir := '';
-  if ExpandConstant('{param:UPDATE|0}') = '1' then
-    if not Exec(ExpandConstant('{app}\BingLan.exe'), '', ExpandConstant('{app}'),
-      SW_SHOWNORMAL, ewNoWait, ResultCode) then
-      Log('Could not reopen BingLan: ' + SysErrorMessage(ResultCode));
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -493,7 +610,8 @@ end;
 
 function GetCustomSetupExitCode(): Integer;
 begin
-  if PackageFilesVerified then Result := 0 else Result := 10;
+  if UpdateStartupFailed then Result := 11
+  else if PackageFilesVerified then Result := 0 else Result := 10;
 end;
 
 procedure DeinitializeSetup();
@@ -503,6 +621,12 @@ var
   RestoreError: String;
   Restored: Boolean;
 begin
+  if UpdateAttempted and (not InstallStarted) and (UpdateBackupDir = '') then
+  begin
+    WriteUpdateStatus('prepare-failed');
+    if PrepareFailure = '' then PrepareFailure := '更新准备未完成，程序文件尚未替换。';
+    MsgBox(PrepareFailure + #13#10 + '请从开始菜单重新打开冰蓝桌面，或从 binglan.win 下载完整安装包。', mbError, MB_OK);
+  end;
   if IsUpdate and (not InstallSucceeded) and (UpdateBackupDir <> '') and DirExists(UpdateBackupDir) then
   begin
     AppDir := ExpandConstant('{app}');
@@ -510,11 +634,14 @@ begin
     if Restored and InstallStarted then Restored := RemoveInstallAdditions(UpdateBackupDir, AppDir);
     if not Restored then
     begin
+      WriteUpdateStatus('rollback-failed');
       RestoreError := '无法完整恢复旧版本。旧版本备份位置' + #13#10 + UpdateBackupDir;
       Log(RestoreError);
-      SuppressibleMsgBox(RestoreError, mbError, MB_OK, IDOK);
+      if UpdateAttempted then MsgBox(RestoreError, mbError, MB_OK)
+      else SuppressibleMsgBox(RestoreError, mbError, MB_OK, IDOK);
       exit;
     end;
+    WriteUpdateStatus('rollback-restored');
     RemoveBackupDir(UpdateBackupDir);
     UpdateBackupDir := '';
     ExePath := ExpandConstant('{app}\BingLan.exe');

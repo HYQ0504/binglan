@@ -77,19 +77,13 @@ internal interface ITopBarEnvironment
     /// <summary>Latest local Windows SMTC session snapshot from the shared media service.</summary>
     SmtcMediaSnapshot ReadMediaSnapshot() => SmtcMediaSnapshot.Empty;
 
-    /// <summary>Current single track's parsed lyrics held in memory (never cached on disk).</summary>
-    LyricDocument ReadCurrentLyrics() => LyricDocument.Empty;
-
-    /// <summary>Human-readable source label for the active track's lyrics, or empty when none.</summary>
-    string ReadCurrentLyricSourceLabel() => string.Empty;
-
     /// <summary>Queues a basic SMTC transport command (play/pause, next, previous) on the native bridge.</summary>
     bool SendMediaCommand(SmtcCommand command) => false;
 
     /// <summary>Starts or stops the shared SMTC media bridge based on active TopBar state.</summary>
     void UpdateMediaService() { }
 
-    /// <summary>Shuts down the shared SMTC media bridge and clears in-memory lyrics.</summary>
+    /// <summary>Shuts down the shared SMTC media bridge.</summary>
     void StopMediaService() { }
 
     int CountIncompleteTodos();
@@ -101,6 +95,9 @@ internal interface ITopBarEnvironment
     void TodoItemToggled();
 
     void OpenTopBarSettings();
+
+    /// <summary>Opens the settings window on its home page.</summary>
+    void OpenAppSettings() => OpenTopBarSettings();
 
     void OpenTopBarSettings(TopBarModuleKind? focusModule) => OpenTopBarSettings();
 
@@ -132,6 +129,12 @@ internal interface ITopBarEnvironment
     /// <summary>Powers the machine off after closing apps politely.</summary>
     Task<bool> ShutdownSystemAsync() => Task.FromResult(false);
 
+    PowerCapabilities ReadPowerCapabilities() =>
+        new(CanSleep: false, SleepIsModernStandby: false, CanShutdown: true);
+
+    Task<PowerActionResult> RunPowerActionAsync(PowerAction action) =>
+        Task.FromResult(new PowerActionResult(action, PowerActionOutcome.Unsupported, 0, "电源操作暂不可用。"));
+
     IReadOnlySet<uint> ReadActiveAttentionProcessIds() => EmptyAttentionProcessIds;
 
     private static readonly HashSet<uint> EmptyAttentionProcessIds = [];
@@ -143,6 +146,11 @@ internal interface ITopBarEnvironment
     Task<bool> SetMasterMuteAsync(bool muted) => Task.FromResult(false);
 
     Task<bool> SetDefaultOutputDeviceAsync(string deviceId) => Task.FromResult(false);
+
+    /// <summary>Whether the default microphone is muted, or null when there is none.</summary>
+    Task<bool?> ReadMicrophoneMutedAsync() => Task.FromResult<bool?>(null);
+
+    Task<bool> SetMicrophoneMutedAsync(bool muted) => Task.FromResult(false);
 
     Task<bool> SetDefaultInputDeviceAsync(string deviceId) => Task.FromResult(false);
 
@@ -361,6 +369,12 @@ public sealed partial class TopBarWindow : Window
     private nint _searchPopupOpenedForegroundWindow;
     private bool _searchPopupObservedForeground;
     private long? _revealZoneEnteredTick;
+    private readonly TopBarCaptionInteraction _captionInteraction = new();
+    private (int Left, int Right)? _captionExclusion;
+    private PixelRect? _captionWindowRegion;
+    private PixelRect? _captionSafeScreenBounds;
+    private PixelRect _captionRegionHostBounds;
+    private nint _captionForegroundWindow;
     private bool _smartHideOverlappingWindow;
     private int _moduleMask = -1;
     private string _orderSignature = string.Empty;
@@ -395,6 +409,27 @@ public sealed partial class TopBarWindow : Window
         _screenTarget = screenTarget;
         _ownsGlobalEvents = ownsGlobalEvents;
         InitializeComponent();
+        PreviewMouseMove += (_, _) =>
+        {
+            if (DockNativeMethods.GetCursorPos(out var cursor))
+            {
+                TryYieldToCaptionButtons(cursor.X, cursor.Y);
+            }
+        };
+        PreviewMouseDown += (_, e) =>
+        {
+            if (_captionExclusion is null) return;
+            UpdateForForeground();
+            if (!IsVisible)
+            {
+                e.Handled = true;
+                return;
+            }
+            if (e.ChangedButton == MouseButton.Right || HitTestModule(e.OriginalSource as DependencyObject) is not null)
+            {
+                _captionInteraction.Engage();
+            }
+        };
         SourceInitialized += OnSourceInitialized;
         Closing += OnClosing;
         _maximizeWatcher = new MaximizeStateWatcher(Dispatcher);
@@ -536,6 +571,9 @@ public sealed partial class TopBarWindow : Window
             _autoHide = new DockAutoHideState();
             _smartHideOverlappingWindow = false;
             _revealZoneEnteredTick = null;
+            _captionInteraction.Reset();
+            _captionExclusion = null;
+            ApplyCaptionWindowRegion(null);
             _sampledBackdrop = null;
             _lastAdaptiveDarkInk = null;
         }
@@ -747,6 +785,15 @@ public sealed partial class TopBarWindow : Window
 
     private nint PreventActivation(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
+        if (message == NativeMethods.WmNcHitTest)
+        {
+            var point = lParam.ToInt64();
+            if (TryYieldToCaptionButtons((short)point, (short)(point >> 16)))
+            {
+                handled = true;
+                return NativeMethods.HtTransparent;
+            }
+        }
         if (message == WmMouseActivate)
         {
             handled = true;
@@ -771,6 +818,59 @@ public sealed partial class TopBarWindow : Window
             }
         }
         return 0;
+    }
+
+    private bool TryYieldToCaptionButtons(int x, int y)
+    {
+        if (_closing || _isChangingVisibilityByApp || !IsVisible || _captionInteraction.IsEngaged
+            || _captionExclusion is not { } span || x < span.Left || x >= span.Right
+            || _appBar is not { IsReserved: false } appBar
+            || !TopBarRevealRules.IsPointerOverBar(x, y, isVisible: true, appBar.Bounds)
+            || !_captionInteraction.Update(true, true, IsMouseCaptureWithin || _menuOpen || _capsuleExpanded
+                || HasAnyOpenFlyout || _searchPopup is not null))
+        {
+            return false;
+        }
+
+        // Yield during native hit testing, before WPF routes a button press to a module.
+        // Windows can already have queued a press for this HWND; PreviewMouseDown still
+        // consumes that last race instead of invoking a module or replaying input.
+        _revealZoneEnteredTick = null;
+        _autoHide.Update(new DockAutoHideInput(true, false, false, false, false, true), DateTimeOffset.UtcNow);
+        HideFromApp();
+        return true;
+    }
+
+    private bool ApplyCaptionWindowRegion(PixelRect? screenBounds)
+    {
+        if (_handle == 0) return screenBounds is null;
+        PixelRect? local = null;
+        var margin = new Thickness();
+        if (screenBounds is { } safe)
+        {
+            if (!safe.HasArea || !DockNativeMethods.GetWindowRect(_handle, out var window)) return false;
+            local = new PixelRect(safe.Left - window.Left, safe.Top - window.Top,
+                safe.Right - window.Left, safe.Bottom - window.Top);
+            var dpi = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformToDevice.M11 ?? 1d;
+            margin = new Thickness(Math.Max(0, safe.Left - window.Left) / dpi, 0,
+                Math.Max(0, window.Right - safe.Right) / dpi, 0);
+        }
+        if (_captionWindowRegion == local && Surface.Margin == margin)
+        {
+            _captionSafeScreenBounds = screenBounds;
+            _captionRegionHostBounds = _appBar?.Bounds ?? default;
+            return true;
+        }
+        if (!NativeMethods.ApplyWindowRegion(_handle, local)) return false;
+        _captionWindowRegion = local;
+        _captionSafeScreenBounds = screenBounds;
+        _captionRegionHostBounds = _appBar?.Bounds ?? default;
+        Surface.Margin = margin;
+        // Lay out complete controls in the safe area before showing the HWND. Keep this
+        // layout during a pointer interaction so a button cannot move between down/up.
+        Surface.UpdateLayout();
+        UpdateSearchHostWidth();
+        return true;
     }
 
     private void RecoverFromShell(bool minimized)
@@ -1258,6 +1358,11 @@ public sealed partial class TopBarWindow : Window
         if (TrayOverflowController.IsSupported && !_state.Modules.TrayOverflow)
         {
             _environment.CloseTrayOverflow();
+        }
+
+        if (TopBarRules.ShowsAppMenuButton(_state))
+        {
+            AddAppMenuButton(LeftModules);
         }
 
         var (leftOrder, rightOrder) = TopBarRules.ResolveOrder(_state);
@@ -2188,7 +2293,7 @@ case TopBarModuleKind.Lyrics:
         var signature = shown.Count == 0
             ? $"empty:{snapshot.Status}"
             : $"{snapshot.Status}|" + string.Join(";", shown.Select(d =>
-                $"{d.Key}:{d.Kind}:{d.Percent}:{d.Charging}:{d.Asleep}:{d.IsApproximate}:{d.IsCachedReading}"));
+                $"{d.Key}:{d.Kind}:{d.Percent}:{d.Charging}:{d.Asleep}"));
         if (signature == _peripheralSignature)
         {
             return;
@@ -2232,7 +2337,7 @@ case TopBarModuleKind.Lyrics:
             kindIcon.SetResourceReference(TextBlock.ForegroundProperty, "TopBarInkBrush");
             group.Children.Add(kindIcon);
             var value = CreateValueText();
-            value.Text = TopBarModuleRules.FormatPeripheralPercent(device.Percent, device.IsApproximate);
+            value.Text = TopBarModuleRules.FormatPeripheralPercent(device.Percent);
             value.Margin = new Thickness(0, 0, 0, 1);
             group.Children.Add(value);
             _peripheralRoot.Children.Add(group);
@@ -2290,8 +2395,7 @@ case TopBarModuleKind.Lyrics:
             Text = snapshot.Status switch
             {
                 PeripheralBatteryStatus.SourceUnavailable => "暂不可用",
-                PeripheralBatteryStatus.NotConfigured => "尚未配置",
-                PeripheralBatteryStatus.Stale => snapshot.IsCachedSource ? "缓存已过期" : "显示上次数据",
+                PeripheralBatteryStatus.Stale => "显示上次数据",
                 _ => snapshot.UpdatedAt is { } updated ? $"{updated.LocalDateTime:HH:mm} 更新" : string.Empty
             },
             Foreground = inkBrush,
@@ -2304,15 +2408,11 @@ case TopBarModuleKind.Lyrics:
         header.Children.Add(title);
         panel.Children.Add(header);
 
-        if (snapshot.Status is PeripheralBatteryStatus.SourceUnavailable or PeripheralBatteryStatus.NotConfigured)
+        if (snapshot.Status is PeripheralBatteryStatus.SourceUnavailable)
         {
             var unavailableMessage = !string.IsNullOrWhiteSpace(snapshot.ErrorMessage)
                 ? snapshot.ErrorMessage
-                : snapshot.Status == PeripheralBatteryStatus.NotConfigured
-                    ? "在外设电量设置中选择 BatteryHub.exe 或本机 MyFinder 缓存后可读取电量。"
-                    : snapshot.IsCachedSource
-                        ? "未找到本机 MyFinder 缓存文件，请确认 MyFinder 正在运行。"
-                        : "BatteryHub 暂不可用，可检查程序路径后重试。";
+                : "暂时读不到系统设备电量，稍后会自动重试。";
             panel.Children.Add(new TextBlock
             {
                 Text = unavailableMessage,
@@ -2345,7 +2445,7 @@ case TopBarModuleKind.Lyrics:
                         ? snapshot.ErrorMessage
                         : snapshot.Status == PeripheralBatteryStatus.NoData
                             ? "正在读取外设电量…"
-                            : "暂未检测到带电量上报的外设",
+                            : "暂未检测到 Windows 能读到电量的蓝牙设备",
                     Foreground = inkBrush,
                     Opacity = mutedOpacity,
                     FontSize = 12,
@@ -2451,7 +2551,7 @@ case TopBarModuleKind.Lyrics:
 
         var right = new TextBlock
         {
-            Text = TopBarModuleRules.FormatPeripheralPercent(device.Percent, device.IsApproximate),
+            Text = TopBarModuleRules.FormatPeripheralPercent(device.Percent),
             Foreground = inkBrush,
             FontSize = 12.5,
             VerticalAlignment = VerticalAlignment.Center,
@@ -5107,6 +5207,13 @@ TryCloseOnOutsideClick(_powerFlyout, cursor);
 
         if (_appBar.IsReserved)
         {
+            _captionInteraction.Reset();
+            _captionExclusion = null;
+            if (!ApplyCaptionWindowRegion(null))
+            {
+                HideFromApp();
+                return;
+            }
             if (!_state.ShowAtBottom && !_observedWindowsSeeded)
             {
                 SeedObservedTopWindows();
@@ -5190,22 +5297,58 @@ TryCloseOnOutsideClick(_powerFlyout, cursor);
         var excludedCaptionSpan = captionExclusionPx > 0
             ? TopBarRevealRules.ComputeCaptionButtonExclusion(captionSourceBounds, bounds, captionExclusionPx)
             : null;
+        var interactionActive = IsMouseCaptureWithin || _menuOpen || _capsuleExpanded
+            || HasAnyOpenFlyout || _searchPopup is not null;
+        var retainCaptionLayout = IsVisible && (interactionActive || _captionInteraction.IsEngaged)
+            && _captionRegionHostBounds == bounds && _captionSafeScreenBounds is not null;
+        if (retainCaptionLayout)
+        {
+            excludedCaptionSpan = _captionExclusion;
+        }
+        // Opening a bar-owned popup can briefly replace the underlying foreground window.
+        var captionOwner = interactionActive || foregroundOwnProcess || foregroundWindow == _handle
+            ? _captionForegroundWindow : foregroundWindow;
+        if (_captionForegroundWindow != captionOwner || excludedCaptionSpan != _captionExclusion)
+        {
+            _captionInteraction.Reset();
+            _captionForegroundWindow = captionOwner;
+        }
+        _captionExclusion = excludedCaptionSpan;
+        var safeBounds = retainCaptionLayout ? _captionSafeScreenBounds.GetValueOrDefault(bounds)
+            : TopBarRevealRules.CaptionSafeBounds(bounds, excludedCaptionSpan);
+        if (!ApplyCaptionWindowRegion(safeBounds == bounds ? null : safeBounds))
+        {
+            HideFromApp();
+            return;
+        }
         var pointerOverBar = TopBarRevealRules.IsPointerOverBar(
             cursor.X,
             cursor.Y,
             IsVisible,
-            bounds);
+            safeBounds);
         var inRawRevealZone = TopBarRevealRules.IsInRevealZone(
             cursor.X,
             cursor.Y,
-            revealBounds,
+            revealBounds with { Left = safeBounds.Left, Right = safeBounds.Right },
             IsCapsule ? bounds.Top - revealBounds.Top + revealDepth : revealDepth,
             excludedCaptionSpan,
             BarEdge);
         var nowTick = Environment.TickCount64;
         var leftButtonDown = TopBarNativeMethods.IsKeyCurrentlyDown(TopBarNativeMethods.LeftMouseButton);
+        var yieldToCaption = false;
+        if (excludedCaptionSpan is { } captionSpan)
+        {
+            yieldToCaption = _captionInteraction.Update(
+                TopBarRevealRules.IsPointerOverBar(cursor.X, cursor.Y, isVisible: true, bounds),
+                cursor.X >= captionSpan.Left && cursor.X < captionSpan.Right,
+                interactionActive);
+        }
+        else
+        {
+            _captionInteraction.Reset();
+        }
         var pointerInRevealZone = TopBarRevealRules.ShouldTriggerRevealAfterDwell(
-            inRawRevealZone,
+            inRawRevealZone && !yieldToCaption,
             overlaps,
             IsVisible,
             ref _revealZoneEnteredTick,
@@ -5216,10 +5359,9 @@ TryCloseOnOutsideClick(_powerFlyout, cursor);
             WindowOverlapsDock: overlaps || (leftButtonDown && !IsVisible),
             ForegroundIsFullScreen: trueFullScreen || taskbarOverlaps,
             PointerInRevealZone: pointerInRevealZone,
-            PointerOverDock: pointerOverBar,
-            InteractionActive: IsMouseCaptureWithin || _menuOpen || _capsuleExpanded
-                || HasAnyOpenFlyout || _searchPopup is not null,
-            OverlapIsMaximizedWindow: effectiveZoomed);
+            PointerOverDock: pointerOverBar && !yieldToCaption,
+            InteractionActive: interactionActive,
+            OverlapIsMaximizedWindow: effectiveZoomed || yieldToCaption);
         _autoHide.Update(input, DateTimeOffset.UtcNow);
         var overlappingWhileShown = overlaps && _autoHide.IsShown;
         var overlapStateChanged = overlappingWhileShown != _smartHideOverlappingWindow;
@@ -5598,20 +5740,9 @@ TryCloseOnOutsideClick(_powerFlyout, cursor);
                     _state.TrayIconOnly = !trayIconOnly;
                     ApplyTopBarQuickEdit();
                 });
-                if (_environment.IsTaskbarFullHideActive)
+                if (CanShowTrayPanel)
                 {
                     menu.AddItem("打开 Windows 原生托盘", OpenNativeTrayOverflow);
-                }
-                else if (CanShowTrayPanel)
-                {
-                    menu.AddItem("打开冰蓝托盘面板", () =>
-                    {
-                        if (_modules.TryGetValue(TopBarModuleKind.TrayOverflow, out var trayElement)
-                            && trayElement is Button trayAnchor)
-                        {
-                            OpenTrayPanel(trayAnchor, loadHiddenIcons: true);
-                        }
-                    });
                 }
                 menu.AddItem("打开任务栏托盘设置…", () => _environment.OpenSystemSettings("ms-settings:taskbar"));
                 if (_environment.IsTaskbarFullHideActive)

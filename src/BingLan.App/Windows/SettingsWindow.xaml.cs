@@ -619,6 +619,7 @@ public partial class SettingsWindow : Window
             ClockLayoutRow.Visibility = isTimeDate ? Visibility.Visible : Visibility.Collapsed;
             ClockAlignmentRow.Visibility = isTimeDate ? Visibility.Visible : Visibility.Collapsed;
             ClockDividerRow.Visibility = isTimeDate ? Visibility.Visible : Visibility.Collapsed;
+            LoadCardTileSettings(kind);
             _loadingDisplaySettings = true;
             ShowClockDateCheckBox.IsChecked = _informationState.ShowDate;
             ShowClockLunarDateCheckBox.IsChecked = _informationState.ShowLunarDate;
@@ -644,14 +645,18 @@ public partial class SettingsWindow : Window
             SpectrumSettingsCard.Visibility = isSpectrum ? Visibility.Visible : Visibility.Collapsed;
             var materialVisibility = isSpectrum ? Visibility.Collapsed : Visibility.Visible;
             ComponentMaterialRow.Visibility = materialVisibility;
-            ComponentFontScaleRow.Visibility = materialVisibility;
+            // The resident card's name size lives with its icon settings on the overview card page.
+            ComponentFontScaleRow.Visibility = kind == DesktopComponentKind.ResidentLauncher
+                ? Visibility.Collapsed
+                : materialVisibility;
             ComponentPaletteRow.Visibility = materialVisibility;
             ComponentBackgroundColorRow.Visibility = materialVisibility;
             ComponentOpacityRow.Visibility = materialVisibility;
             ComponentCornerRadiusRow.Visibility = materialVisibility;
             ComponentTextColorRow.Header = isSpectrum ? "频谱颜色" : "文字颜色";
             AutomationProperties.SetName(SelectedComponentTextColorEditor, ComponentTextColorRow.Header);
-            SelectedComponentFontRow.Visibility = isSpectrum || kind == DesktopComponentKind.QuickLaunch
+            SelectedComponentFontRow.Visibility = isSpectrum || kind is DesktopComponentKind.QuickLaunch
+                    or DesktopComponentKind.ResidentLauncher
                 ? Visibility.Collapsed
                 : Visibility.Visible;
             SelectedComponentDensityRow.Visibility = kind is DesktopComponentKind.Weather or
@@ -748,6 +753,7 @@ public partial class SettingsWindow : Window
             SpectrumBarWidthValueText.Text = $"{component.SpectrumBarWidth * 100:0}%";
             SpectrumStyleSelector.SelectedIndex = (int)component.SpectrumStyle;
             SpectrumBaselineCheckBox.IsChecked = component.ShowSpectrumBaseline;
+            SpectrumRainbowCheckBox.IsChecked = component.SpectrumRainbow;
             SpectrumBaselineThicknessSlider.Value = component.SpectrumBaselineThickness;
             SpectrumBaselineThicknessText.Text = $"{component.SpectrumBaselineThickness:0.##} px";
             SpectrumOpacitySlider.Value = component.SpectrumOpacity;
@@ -1239,6 +1245,104 @@ public partial class SettingsWindow : Window
     }
 
     private bool _loadingDivider;
+    private bool _loadingCardTile;
+    private DesktopComponentKind? _cardTileKind;
+
+    private void LoadCardTileSettings(DesktopComponentKind kind)
+    {
+        var tiles = CardTileRules.SupportsTiles(kind);
+        CardTileSettingsCard.Visibility = tiles ? Visibility.Visible : Visibility.Collapsed;
+        _cardTileKind = tiles ? kind : null;
+        if (!tiles)
+        {
+            return;
+        }
+        _loadingCardTile = true;
+        try
+        {
+            var experience = ActiveDesktopExperience;
+            var component = experience.GetComponent(kind);
+            CardTileSizeSelector.Items.Clear();
+            CardTileSizeSelector.Items.Add(new ComboBoxItem { Content = "自由尺寸", Tag = null });
+            foreach (var option in Enum.GetValues<CardTile>().Where(option => CardTileRules.SupportsTile(kind, option)))
+            {
+                CardTileSizeSelector.Items.Add(new ComboBoxItem { Content = CardTileRules.DisplayName(option), Tag = option });
+            }
+            CardTileSizeSelector.SelectedItem = CardTileSizeSelector.Items.OfType<ComboBoxItem>()
+                .FirstOrDefault(item => Equals(item.Tag, component.Tile));
+            CardTileStyleSelector.Items.Clear();
+            CardTileStyleRow.Visibility = component.Tile is null ? Visibility.Collapsed : Visibility.Visible;
+            if (component.Tile is { } tile)
+            {
+                for (var index = 0; index < CardTileRules.StyleCount(kind, tile); index++)
+                {
+                    CardTileStyleSelector.Items.Add(new ComboBoxItem { Content = CardTileRules.StyleName(kind, tile, index), Tag = index });
+                }
+                CardTileStyleSelector.SelectedIndex = CardTileRules.CoerceStyle(kind, tile, component.TileStyle);
+            }
+            CardScaleSlider.Value = experience.CardScale;
+            CardScaleText.Text = $"{experience.CardScale * 100:0}%";
+        }
+        finally
+        {
+            _loadingCardTile = false;
+        }
+    }
+
+    private void CardTileSize_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingCardTile || _cardTileKind is not { } kind || CardTileSizeSelector.SelectedItem is not ComboBoxItem item)
+        {
+            return;
+        }
+        var experience = ActiveDesktopExperience;
+        CardTileRules.SetTile(experience.GetComponent(kind), item.Tag as CardTile?, _informationState.ClockLayout);
+        ApplyCardTileChange(experience, kind);
+    }
+
+    private void CardTileStyle_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingCardTile || _cardTileKind is not { } kind || CardTileStyleSelector.SelectedItem is not ComboBoxItem { Tag: int style })
+        {
+            return;
+        }
+        var experience = ActiveDesktopExperience;
+        if (CardTileRules.SetStyle(experience.GetComponent(kind), style) is { } clockLayout)
+        {
+            _informationState.ClockLayout = clockLayout;
+            _loadingDisplaySettings = true;
+            SelectByTag(ClockLayoutSelector, clockLayout.ToString());
+            _loadingDisplaySettings = false;
+        }
+        ApplyCardTileChange(experience, kind);
+        if (kind == DesktopComponentKind.TimeDate)
+        {
+            ApplyDisplaySettings();
+        }
+    }
+
+    private void CardScale_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loadingCardTile || CardScaleText is null || _cardTileKind is not { } kind)
+        {
+            return;
+        }
+        var experience = ActiveDesktopExperience;
+        experience.CardScale = CardScaleSlider.Value;
+        CardScaleText.Text = $"{experience.CardScale * 100:0}%";
+        ApplyCardTileChange(experience, kind);
+    }
+
+    private void ApplyCardTileChange(DesktopExperienceState experience, DesktopComponentKind kind)
+    {
+        ApplyActiveDesktopExperience(experience);
+        foreach (var information in _widgetProvider().OfType<InformationWidgetWindow>())
+        {
+            information.ApplyDesktopExperience(GetExperienceForInformationWindow(information));
+        }
+        LoadCardTileSettings(kind);
+        DisplaySettingsStatusText.Text = "已保存";
+    }
 
     private void ClockDivider_Changed(object sender, RoutedEventArgs e)
     {
@@ -1421,6 +1525,7 @@ public partial class SettingsWindow : Window
                 component.SpectrumBarWidth = SpectrumBarWidthSlider.Value;
                 component.SpectrumStyle = (AudioSpectrumStyle)SpectrumStyleSelector.SelectedIndex;
                 component.ShowSpectrumBaseline = SpectrumBaselineCheckBox.IsChecked == true;
+                component.SpectrumRainbow = SpectrumRainbowCheckBox.IsChecked == true;
                 component.SpectrumBaselineThickness = SpectrumBaselineThicknessSlider.Value;
                 component.SpectrumOpacity = SpectrumOpacitySlider.Value;
             }
@@ -1816,7 +1921,12 @@ public partial class SettingsWindow : Window
             FileBoxEdgeDockCheckBox.IsEnabled = _maintenance.ToggleFileBoxEdgeDock is not null;
 
             FileBoxGroupTabsRow.Visibility = box.IsGrouped ? Visibility.Visible : Visibility.Collapsed;
-            FileBoxHoverSwitchTabsRow.Visibility = box.IsGrouped ? Visibility.Visible : Visibility.Collapsed;
+            FileBoxGroupTabsRow.Header = box.IsSectionLayout ? "分组分区" : "组合标签页";
+            FileBoxDetachTabButton.Content = box.IsSectionLayout ? "移出此分区" : "移出此页";
+            FileBoxSectionLayoutRow.Visibility = box.IsGrouped ? Visibility.Visible : Visibility.Collapsed;
+            FileBoxSectionLayoutCheckBox.IsChecked = box.IsSectionLayout;
+            // Sections have no tab strip, so hover switching does not apply to them.
+            FileBoxHoverSwitchTabsRow.Visibility = box.IsGrouped && !box.IsSectionLayout ? Visibility.Visible : Visibility.Collapsed;
             FileBoxHoverSwitchTabsCheckBox.IsChecked = box.State.HoverSwitchTabs;
             FileBoxGroupTabComboBox.Items.Clear();
             if (box.IsGrouped)
@@ -1841,11 +1951,12 @@ public partial class SettingsWindow : Window
             var previousMergeTarget = (FileBoxMergeTargetComboBox.SelectedItem as ComboBoxItem)?.Tag as FileBoxWindow;
             FileBoxMergeTargetComboBox.Items.Clear();
             ComboBoxItem? restoredMergeTargetItem = null;
-            if (!box.IsEdgeDocked && !box.IsUnclaimedDesktop)
+            if (!box.IsEdgeDocked && !box.IsUnclaimedDesktop && !box.IsFolderView)
             {
                 foreach (var other in GetActiveScreenWindows().OfType<FileBoxWindow>())
                 {
-                    if (ReferenceEquals(other, box) || !other.IsVisible || other.IsEdgeDocked || other.IsUnclaimedDesktop)
+                    if (ReferenceEquals(other, box) || !other.IsVisible || other.IsEdgeDocked || other.IsUnclaimedDesktop
+                        || other.IsFolderView)
                     {
                         continue;
                     }
@@ -1952,6 +2063,21 @@ public partial class SettingsWindow : Window
         }
     }
 
+    private void FileBoxSectionLayout_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loadingViewMode || _selectedComponentEntry?.Window is not FileBoxWindow box || !box.IsGrouped)
+        {
+            return;
+        }
+
+        var sections = FileBoxSectionLayoutCheckBox.IsChecked == true;
+        box.SetGroupLayout(sections ? FileBoxGroupLayout.Sections : FileBoxGroupLayout.Tabs);
+        FileBoxGroupTabsRow.Header = sections ? "分组分区" : "组合标签页";
+        FileBoxDetachTabButton.Content = sections ? "移出此分区" : "移出此页";
+        FileBoxHoverSwitchTabsRow.Visibility = sections ? Visibility.Collapsed : Visibility.Visible;
+        ComponentSettingsStatusText.Text = sections ? "已改为分区显示" : "已改为标签页显示";
+    }
+
     private void FileBoxHoverSwitchTabs_Changed(object sender, RoutedEventArgs e)
     {
         if (_loadingViewMode || _selectedComponentEntry?.Window is not FileBoxWindow box)
@@ -2005,7 +2131,7 @@ public partial class SettingsWindow : Window
         var merged = merge(source, target);
         if (merged is not null)
         {
-            ComponentSettingsStatusText.Text = $"已合并到“{merged.State.Title}”组合收纳盒";
+            ComponentSettingsStatusText.Text = $"已合并到“{merged.State.Title}”分组收纳盒";
         }
     }
 
@@ -2548,6 +2674,7 @@ public partial class SettingsWindow : Window
     {
         LoadDesktopExperience();
         RefreshAppearanceOverrides();
+        LoadResidentLauncher();
     }
 
     internal void RefreshDockSettings()
@@ -2738,6 +2865,7 @@ public partial class SettingsWindow : Window
             CardSpacingSelector.SelectedItem = spacing;
             var style = _maintenance.Style;
             GridSnapCheckBox.IsChecked = style.GridSnap;
+            LitRimCheckBox.IsChecked = style.LitRim;
             GlassLightRadio.IsChecked = style.Glass == GlassMode.Light;
             GlassDarkRadio.IsChecked = style.Glass == GlassMode.Dark;
             GlassClearRadio.IsChecked = style.Glass == GlassMode.Clear;
@@ -2952,6 +3080,20 @@ public partial class SettingsWindow : Window
         _maintenance.Style.GridSnap = GridSnapCheckBox.IsChecked == true;
         _maintenance.ApplyStyle();
     }
+
+    private void LitRimCheckBox_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loadingStyle || LitRimCheckBox is null)
+        {
+            return;
+        }
+
+        _maintenance.Style.LitRim = LitRimCheckBox.IsChecked == true;
+        _maintenance.ApplyStyle();
+    }
+
+    /// <summary>Re-reads the file box switches after a box changed one of them.</summary>
+    internal void RefreshFileBoxAutomationSettings() => LoadFileBoxAutomation();
 
     private void LoadFileBoxAutomation()
     {
@@ -3811,7 +3953,28 @@ public partial class SettingsWindow : Window
         DockMaximizeReleaseRow.Header = DockEdgeWording.MaximizeReleaseHeader(edge);
         DockMaximizeReleaseRow.Description = DockEdgeWording.MaximizeReleaseDescription(edge);
         AutomationProperties.SetName(DockMaximizeReleaseCheckBox, DockEdgeWording.MaximizeReleaseHeader(edge));
+        var vertical = DockEdgeRules.IsVertical(edge);
+        DockControlCenterTrailingItem.Content = vertical ? "下端" : "右侧";
+        DockControlCenterLeadingItem.Content = vertical ? "上端" : "左侧";
     }
+    // 每屏独立桌面下某块屏单独设了显示方式时，这里的全局选项管不到它，需在此说明。
+    private void RefreshDockScreenVisibilityNote()
+    {
+        if (DockVisibilityRow is null)
+        {
+            return;
+        }
+        var bridge = _maintenance.MultiScreen;
+        DockVisibilityRow.Description = bridge?.IsEnabled() == true
+            ? DesktopModeRules.GetScreenDockVisibilityNote(
+                _dockState.VisibilityMode,
+                bridge.GetScreens()
+                    .Where(screen => screen.IsConnected)
+                    .Select(screen => (screen.DisplayLabel, bridge.GetSurfacePreferences(screen.MonitorKey)?.DockVisibilityMode)))
+                ?? string.Empty
+            : string.Empty;
+    }
+
     private void LoadDockSettings()
     {
         _loadingDock = true;
@@ -3824,6 +3987,7 @@ public partial class SettingsWindow : Window
                 _dockState.VisibilityMode == DockVisibilityMode.ReserveWorkArea;
             DockSmartHideRadio.IsChecked =
                 _dockState.VisibilityMode == DockVisibilityMode.SmartHide;
+            RefreshDockScreenVisibilityNote();
             DockIconSizeSlider.Value = _dockState.IconSize;
             DockAutoIconSizeCheckBox.IsChecked = _dockState.AutoIconSize;
             DockHoverWindowPreviewCheckBox.IsChecked = _dockState.HoverWindowPreview;
@@ -3859,7 +4023,17 @@ public partial class SettingsWindow : Window
             DockLauncherButtonCheckBox.IsChecked = _dockState.ShowLauncherButton;
             DockShowDesktopButtonCheckBox.IsChecked = _dockState.ShowDesktopButton;
             DockTaskViewButtonCheckBox.IsChecked = _dockState.ShowTaskViewButton;
+            DockRecentWindowsButtonCheckBox.IsChecked = _dockState.ShowRecentWindowsButton;
             DockQuickSettingsButtonCheckBox.IsChecked = _dockState.ShowQuickSettingsButton;
+            DockControlCenterButtonCheckBox.IsChecked = _dockState.ShowControlCenterButton;
+            DockControlCenterPositionComboBox.SelectedIndex = _dockState.ControlCenterOnLeft ? 1 : 0;
+            DockControlCenterPositionRow.IsEnabled = _dockState.ShowControlCenterButton;
+            DockMusicWidgetCheckBox.IsChecked = _dockState.ShowMusicWidget;
+            DockTrayClockWidgetCheckBox.IsChecked = _dockState.ShowTrayClockWidget;
+            DockWeatherWidgetCheckBox.IsChecked = _dockState.ShowWeatherWidget;
+            DockDateWidgetCheckBox.IsChecked = _dockState.ShowDateWidget;
+            DockCpuWidgetCheckBox.IsChecked = _dockState.ShowCpuWidget;
+            DockNetSpeedWidgetCheckBox.IsChecked = _dockState.ShowNetSpeedWidget;
             DockShowRunningPinsSeparatelyCheckBox.IsChecked = _dockState.ShowRunningPinsSeparately;
             DockAllowElevatedWindowControlCheckBox.IsChecked = _dockState.AllowElevatedWindowControl;
             DockBottomGapSlider.Value = _dockState.BottomGapDip;
@@ -3985,7 +4159,8 @@ public partial class SettingsWindow : Window
             || DockBounceOnAttentionCheckBox is null || DockShowRunningPinsSeparatelyCheckBox is null
             || DockHoverWindowPreviewCheckBox is null
             || DockBackgroundMaximizeRow is null || DockBackgroundMaximizeCheckBox is null
-            || DockQuickSettingsButtonCheckBox is null || DockAllowElevatedWindowControlCheckBox is null)
+            || DockQuickSettingsButtonCheckBox is null || DockAllowElevatedWindowControlCheckBox is null
+            || DockControlCenterButtonCheckBox is null)
         {
             return;
         }
@@ -4022,6 +4197,7 @@ public partial class SettingsWindow : Window
         _dockState.HoverWindowPreview = DockHoverWindowPreviewCheckBox.IsChecked == true;
         DockAutoHideAlwaysRow.IsEnabled = DockRevealOnAttentionRow.IsEnabled =
             _dockState.VisibilityMode == DockVisibilityMode.SmartHide;
+        RefreshDockScreenVisibilityNote();
         if (DockRevealModeComboBox?.SelectedItem is ComboBoxItem { Tag: string revealTag }
             && Enum.TryParse<DockRevealMode>(revealTag, out var revealMode))
         {
@@ -4037,7 +4213,17 @@ public partial class SettingsWindow : Window
         _dockState.ShowLauncherButton = DockLauncherButtonCheckBox.IsChecked == true;
         _dockState.ShowDesktopButton = DockShowDesktopButtonCheckBox.IsChecked == true;
         _dockState.ShowTaskViewButton = DockTaskViewButtonCheckBox.IsChecked == true;
+        _dockState.ShowRecentWindowsButton = DockRecentWindowsButtonCheckBox.IsChecked == true;
         _dockState.ShowQuickSettingsButton = DockQuickSettingsButtonCheckBox.IsChecked == true;
+        _dockState.ShowControlCenterButton = DockControlCenterButtonCheckBox.IsChecked == true;
+        _dockState.ControlCenterOnLeft = DockControlCenterPositionComboBox.SelectedIndex == 1;
+        DockControlCenterPositionRow.IsEnabled = _dockState.ShowControlCenterButton;
+        _dockState.ShowMusicWidget = DockMusicWidgetCheckBox.IsChecked == true;
+        _dockState.ShowTrayClockWidget = DockTrayClockWidgetCheckBox.IsChecked == true;
+        _dockState.ShowWeatherWidget = DockWeatherWidgetCheckBox.IsChecked == true;
+        _dockState.ShowDateWidget = DockDateWidgetCheckBox.IsChecked == true;
+        _dockState.ShowCpuWidget = DockCpuWidgetCheckBox.IsChecked == true;
+        _dockState.ShowNetSpeedWidget = DockNetSpeedWidgetCheckBox.IsChecked == true;
         _dockState.ShowRunningPinsSeparately = DockShowRunningPinsSeparatelyCheckBox.IsChecked == true;
         _dockState.AllowElevatedWindowControl = DockAllowElevatedWindowControlCheckBox.IsChecked == true;
         if (ReferenceEquals(sender, DockMonitorComboBox)
@@ -4174,6 +4360,7 @@ public partial class SettingsWindow : Window
             TopBarReserveRadio.IsChecked = state.VisibilityMode == TopBarVisibilityMode.ReserveTopEdge;
             TopBarSmartHideRadio.IsChecked = state.VisibilityMode == TopBarVisibilityMode.SmartHide;
             TopBarHideWhenDesktopIconsVisibleCheckBox.IsChecked = state.HideWhenDesktopIconsVisible;
+            TopBarAppMenuButtonCheckBox.IsChecked = TopBarRules.ShowsAppMenuButton(state);
             UpdateTopBarDesktopIconsHint();
             TopBarPositionComboBox.SelectedIndex = state.ShowAtBottom ? 1 : 0;
             ApplyTopBarPositionWording(state.ShowAtBottom);
@@ -4213,6 +4400,7 @@ public partial class SettingsWindow : Window
             ? TopBarVisibilityMode.SmartHide
             : TopBarVisibilityMode.ReserveTopEdge;
         state.HideWhenDesktopIconsVisible = TopBarHideWhenDesktopIconsVisibleCheckBox?.IsChecked == true;
+        state.ShowAppMenuButton = TopBarAppMenuButtonCheckBox?.IsChecked != false;
         UpdateTopBarDesktopIconsHint();
         if (ReferenceEquals(sender, TopBarPositionComboBox) && TopBarPositionComboBox.SelectedIndex >= 0)
         {
@@ -4896,7 +5084,8 @@ public partial class SettingsWindow : Window
         {
             UpdateAvailableCard.Visibility = Visibility.Visible;
             UpdateAvailableTitle.Text = $"新版本 {release.Version.ToString(3)}";
-            UpdateNotesText.Text = release.Notes.Length > 0 ? release.Notes : "这个版本没有附更新说明。";
+            var notes = BingLan.Core.Services.UpdateNotesText.ToPlainText(release.Notes);
+            UpdateNotesText.Text = notes.Length > 0 ? notes : "这个版本没有附更新说明。";
             var installable = updater.IsInstalled && release.Installer is not null;
             InstallUpdateButton.Visibility = installable ? Visibility.Visible : Visibility.Collapsed;
             InstallUpdateButton.IsEnabled = !updater.IsBusy;
@@ -4968,6 +5157,12 @@ public partial class SettingsWindow : Window
         try
         {
             await updater.CheckNowAsync();
+            if (!_isClosed && updater.Available is not null)
+            {
+                // 卡片在页首，页面已往下翻时滚回去，让“下载并安装”直接可见。
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded,
+                    () => UpdateAvailableCard.BringIntoView());
+            }
         }
         catch (Exception exception)
         {
@@ -5272,7 +5467,7 @@ public partial class SettingsWindow : Window
         var typeName = window switch
         {
             NoteWidgetWindow => "普通便签",
-            FileBoxWindow { IsGrouped: true } => "组合收纳盒",
+            FileBoxWindow { IsGrouped: true } => "分组收纳盒",
             FileBoxWindow => "文件收纳盒",
             _ => "桌面卡片"
         };
@@ -5304,6 +5499,9 @@ public partial class SettingsWindow : Window
                 return true;
             case FocusWidgetWindow focus:
                 kind = focus.ComponentKind;
+                return true;
+            case ResidentLauncherWindow resident:
+                kind = resident.ComponentKind;
                 return true;
             default:
                 kind = default;
@@ -5443,6 +5641,8 @@ public partial class SettingsWindow : Window
                 DesktopExperienceRules.PeripheralBatteryMinWidth,
                 DesktopExperienceRules.CalculatePeripheralBatteryMinHeight(fontScale, density, showPeripheralBatteryHeader)),
             DesktopComponentKind.FocusAssistant => (240d, DesktopExperienceRules.CalculateFocusAssistantMinHeight(fontScale, density)),
+            DesktopComponentKind.ResidentLauncher => (DesktopExperienceRules.ResidentLauncherMinWidth,
+                DesktopExperienceRules.ResidentLauncherMinHeight),
             _ => (180d, 72d)
         };
 

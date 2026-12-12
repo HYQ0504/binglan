@@ -218,7 +218,7 @@ public sealed class WeatherService
     public static string BuildRequestUrl(double latitude, double longitude, int forecastDays = ForecastDays) =>
         string.Create(
             CultureInfo.InvariantCulture,
-            $"{ForecastEndpoint}?latitude={latitude:0.#####}&longitude={longitude:0.#####}&current=temperature_2m,relative_humidity_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days={forecastDays}&timezone=auto");
+$"{ForecastEndpoint}?latitude={latitude:0.#####}&longitude={longitude:0.#####}&current=temperature_2m,relative_humidity_2m,weather_code&hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days={forecastDays}&forecast_hours={HourlyCount + 1}&timezone=auto");
 
     public static string BuildAirQualityUrl(double latitude, double longitude) =>
         string.Create(
@@ -301,7 +301,88 @@ public sealed class WeatherService
 
         return new WeatherSnapshot(
             WeatherStatus.Fresh, city, temperature, high, low, humidity,
-            condition, false, now, null, daily);
+condition, false, now, null, daily)
+        {
+            // 官方 1.3.0 的大天气瓦片用小时与近三天；自研卡用 Daily（可配置天数）。
+            Hours = ReadHours(root, current),
+            Days = ReadDays(root)
+        };
+    }
+
+    /// <summary>How many days, starting with today, the large weather tile shows.</summary>
+    public const int DailyCount = 3;
+
+    /// <summary>Today and the next days, at most <see cref="DailyCount"/>; days with a missing value are skipped.</summary>
+    private static IReadOnlyList<WeatherDay> ReadDays(JsonElement root)
+    {
+        if (!root.TryGetProperty("daily", out var daily)
+            || !daily.TryGetProperty("time", out var times) || times.ValueKind != JsonValueKind.Array
+            || !daily.TryGetProperty("temperature_2m_max", out var highs) || highs.ValueKind != JsonValueKind.Array
+            || !daily.TryGetProperty("temperature_2m_min", out var lows) || lows.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+        var codes = daily.TryGetProperty("weather_code", out var codeArray) && codeArray.ValueKind == JsonValueKind.Array
+            ? codeArray
+            : default;
+        var days = new List<WeatherDay>(DailyCount);
+        for (var index = 0; index < times.GetArrayLength() && days.Count < DailyCount; index++)
+        {
+            if (!DateTime.TryParse(times[index].GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
+                || index >= highs.GetArrayLength() || index >= lows.GetArrayLength()
+                || highs[index].ValueKind != JsonValueKind.Number || lows[index].ValueKind != JsonValueKind.Number)
+            {
+                continue;
+            }
+            var condition = codes.ValueKind == JsonValueKind.Array && index < codes.GetArrayLength() && codes[index].ValueKind == JsonValueKind.Number
+                ? DescribeWeatherCode(codes[index].GetInt32())
+                : "未知天气";
+            days.Add(new WeatherDay(
+                DateOnly.FromDateTime(date.Date),
+                condition,
+                highs[index].GetDouble(),
+                lows[index].GetDouble()));
+        }
+        return days;
+    }
+
+    /// <summary>How many hours, starting with the current one, the weather tile shows.</summary>
+    public const int HourlyCount = 6;
+
+    /// <summary>
+    /// The forecast hours from the current local hour on, at most <see cref="HourlyCount"/>;
+    /// entries with a missing value are skipped and a reply without hourly data gives none.
+    /// </summary>
+    private static IReadOnlyList<WeatherHour> ReadHours(JsonElement root, JsonElement current)
+    {
+        if (!root.TryGetProperty("hourly", out var hourly)
+            || !hourly.TryGetProperty("time", out var times) || times.ValueKind != JsonValueKind.Array
+            || !hourly.TryGetProperty("temperature_2m", out var temperatures) || temperatures.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+        var codes = hourly.TryGetProperty("weather_code", out var codeArray) && codeArray.ValueKind == JsonValueKind.Array
+            ? codeArray
+            : default;
+        DateTime? from = current.TryGetProperty("time", out var nowElement)
+            && DateTime.TryParse(nowElement.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var nowTime)
+                ? nowTime.Date.AddHours(nowTime.Hour)
+                : null;
+        var hours = new List<WeatherHour>(HourlyCount);
+        for (var index = 0; index < times.GetArrayLength() && index < temperatures.GetArrayLength() && hours.Count < HourlyCount; index++)
+        {
+            if (!DateTime.TryParse(times[index].GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)
+                || (from is { } start && time < start)
+                || temperatures[index].ValueKind != JsonValueKind.Number)
+            {
+                continue;
+            }
+            var condition = codes.ValueKind == JsonValueKind.Array && index < codes.GetArrayLength() && codes[index].ValueKind == JsonValueKind.Number
+                ? DescribeWeatherCode(codes[index].GetInt32())
+                : "未知天气";
+            hours.Add(new WeatherHour(time, temperatures[index].GetDouble(), condition));
+        }
+        return hours;
     }
 
     // daily 块是按天并行的数组；任何一天缺字段就跳过那一天，不整体失败。

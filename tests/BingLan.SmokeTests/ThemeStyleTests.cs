@@ -421,6 +421,7 @@ internal static class ThemeStyleTests
         state.Style.CardShadow = CardShadow.Soft;
         state.Style.CardSpacing = 8;
         state.Style.GridSnap = true;
+        state.Style.LitRim = true;
         state.Style.Motion = MotionLevel.Reduced;
         state.Style.Glass = GlassMode.Dark;
         state.Style.Palette = "matcha";
@@ -454,6 +455,7 @@ internal static class ThemeStyleTests
                 CardShadow: CardShadow.Soft,
                 CardSpacing: 8,
                 GridSnap: true,
+                LitRim: true,
                 Motion: MotionLevel.Reduced,
                 TaskbarMaterial: TaskbarMaterial.Blur
             }, "整体风格应往返保存");
@@ -467,6 +469,7 @@ internal static class ThemeStyleTests
                 CardShadow: CardShadow.Soft,
                 CardSpacing: 8,
                 GridSnap: true,
+                LitRim: true,
                 Motion: MotionLevel.Reduced,
                 Glass: GlassMode.Dark,
                 Palette: "matcha",
@@ -971,7 +974,9 @@ internal static class ThemeStyleTests
             Check(note.BodyTypography.Color == "#1E2B3C", "便签正文旧默认墨色应同步迁移为 #1E2B3C");
             foreach (var component in migrated.DesktopExperience.Components)
             {
-                Check(Math.Abs(component.CornerRadius - 12d) < 0.0001d
+                // Cards added after v46 keep their own default corner.
+                var expectedRadius = component.Kind == DesktopComponentKind.ResidentLauncher ? 22d : 12d;
+                Check(Math.Abs(component.CornerRadius - expectedRadius) < 0.0001d
                     && DesktopStyleRules.FollowsSharedLook(component, migrated.Style, 0.18d),
                     $"迁移后默认组件 {component.Kind} 应跟随全局外观");
             }

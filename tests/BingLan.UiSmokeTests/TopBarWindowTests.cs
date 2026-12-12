@@ -33,6 +33,7 @@ internal static class TopBarWindowTests
 {
     private const int GwlExStyle = -20;
     private const uint MakeProbeBorderless = 0x8001;
+    private const uint ObserveProbeClose = 0x8002;
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     private static extern nint GetWindowLongPtr(nint window, int index);
@@ -168,6 +169,14 @@ internal static class TopBarWindowTests
     {
         app.ShutdownMode = ShutdownMode.OnMainWindowClose;
         var window = new Window { Title = "冰蓝顶栏浮层测试窗口", Width = 640, Height = 480 };
+        var observeClose = false;
+        window.Closing += (_, args) =>
+        {
+            if (!observeClose) return;
+            observeClose = false;
+            args.Cancel = true;
+            window.Title = "冰蓝顶栏关闭按钮已点击";
+        };
         window.SourceInitialized += (_, _) =>
         {
             ((HwndSource)PresentationSource.FromVisual(window)).AddHook(MakeBorderless);
@@ -176,6 +185,12 @@ internal static class TopBarWindowTests
 
         nint MakeBorderless(nint handle, int message, nint wParam, nint lParam, ref bool handled)
         {
+            if (message == ObserveProbeClose)
+            {
+                observeClose = true;
+                window.Title = "冰蓝顶栏关闭测试已准备";
+                handled = true;
+            }
             if (message == MakeProbeBorderless)
             {
                 window.WindowStyle = WindowStyle.None;
@@ -289,13 +304,51 @@ internal static class TopBarWindowTests
                     Assert(!bar.IsVisible, "从窗口右上角标题按钮区域接近时不应唤出信息条");
 
                     RevealSmartBar(bar, barHandle, pump);
+                    Hold(TimeSpan.FromMilliseconds(1000));
+                    Assert(DockNativeMethods.PostMessageW(window, ObserveProbeClose, 0, 0), "无法准备窗口关闭点击检查");
+                    Assert(WaitUntil(pump, () =>
+                    {
+                        probe.Refresh();
+                        return probe.MainWindowTitle == "冰蓝顶栏关闭测试已准备";
+                    }), "测试窗口未准备好接收关闭操作");
+                    var closeX = monitor.Bounds.Right - (int)Math.Round(20 * monitor.Dpi / 96d);
+                    var closeY = ReadAppFrame().Top + (int)Math.Round(14 * monitor.Dpi / 96d);
+                    Assert(WindowFromPoint(new DockNativeMethods.NativePoint { X = closeX, Y = closeY }) == window,
+                        "发送关闭输入前，标题按钮位置必须直接命中测试进程窗口");
+                    var desktopLeft = GetSystemMetrics(VirtualScreenLeft);
+                    var desktopTop = GetSystemMetrics(VirtualScreenTop);
+                    var desktopWidth = GetSystemMetrics(VirtualScreenWidth);
+                    var desktopHeight = GetSystemMetrics(VirtualScreenHeight);
+                    Assert(desktopWidth > 0 && desktopHeight > 0, "虚拟桌面应有有效尺寸");
+                    // One input batch gives the bar no polling interval between pointer movement and the press.
+                    SendMouseInputs(new MouseInput
+                    {
+                        X = (int)((closeX - desktopLeft + 0.5) * 65536d / desktopWidth),
+                        Y = (int)((closeY - desktopTop + 0.5) * 65536d / desktopHeight),
+                        Flags = MouseMove | MouseMoveNoCoalesce | MouseVirtualDesktop | MouseAbsolute
+                    }, new MouseInput { Flags = MouseLeftDown }, new MouseInput { Flags = MouseLeftUp });
+                    Assert(WaitUntil(pump, () =>
+                    {
+                        probe.Refresh();
+                        return probe.MainWindowTitle == "冰蓝顶栏关闭按钮已点击";
+                    }), "顶栏被动停留后快速移到窗口关闭按钮的首次点击应送达应用");
+                    Assert(WaitUntil(pump, () => !bar.IsVisible) && GetForegroundWindow() == window,
+                        "让位应收起顶栏并保持应用前台");
+                    MoveMouseTo(monitor.Bounds.Left + monitor.Bounds.Width / 2, barRect.Top);
+                    Hold(TimeSpan.FromMilliseconds(150));
+                    Assert(!bar.IsVisible, "沿顶边滑回中间时应重新等待，避免闪现");
+                    Assert(WaitUntil(pump, () => bar.IsVisible), "沿顶边滑回中间并正常停留后应重新唤出");
+                    var search = bar.SearchEntryButton ?? throw new InvalidOperationException("需要中心搜索控件验证主动使用");
+                    var searchPoint = search.PointToScreen(new Point(search.ActualWidth / 2, search.ActualHeight / 2));
+                    Click(barHandle, (int)searchPoint.X, (int)searchPoint.Y);
                     var clock = ButtonByName(bar, "时间日期模块");
                     var clockPoint = clock.PointToScreen(new Point(clock.ActualWidth / 2, clock.ActualHeight / 2));
-                    Assert(clockPoint.X >= monitor.Bounds.Right - TopBarRevealRules.CaptionButtonsExclusionDip * monitor.Dpi / 96d,
-                        "测试的时间日期按钮应处于窗口右上角标题按钮范围");
+                    var clockRight = clock.PointToScreen(new Point(clock.ActualWidth, 0)).X;
+                    Assert(clockRight <= monitor.Bounds.Right - TopBarRevealRules.CaptionButtonsExclusionDip * monitor.Dpi / 96d + 1,
+                        "被动展开时完整的时间日期按钮应排在窗口标题按钮区域之外");
                     MoveMouseTo((int)clockPoint.X, (int)clockPoint.Y);
                     Hold(TimeSpan.FromMilliseconds(850));
-                    Assert(bar.IsVisible, "唤出信息条后移动到右端时，信息条应保持显示");
+                    Assert(bar.IsVisible, "主动操作中心控件后移动到右端时，信息条应保持显示");
                     ClickModule("时间日期模块");
                     Assert(WaitUntil(pump, () => bar.ClockFlyout is
                         { IsOpen: true, Child: FrameworkElement { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 } }),
@@ -633,10 +686,11 @@ internal static class TopBarWindowTests
             Assert(DescendantElements(button).OfType<TextBlock>().Any(text => text.Text == "42%"),
                 "刷新后的电量应同步到顶栏");
 
-            environment.PeripheralSnapshot = PeripheralBatterySnapshot.NotConfigured;
+            environment.PeripheralSnapshot = new(PeripheralBatteryStatus.SourceUnavailable,
+                Array.Empty<PeripheralDevice>(), null);
             bar.RefreshTodoSummary();
-            Assert(DescendantTextBlocks(flyout.Child).Any(text => text.Text.Contains("选择 BatteryHub.exe")),
-                "清除程序配置后，打开的浮层应显示配置入口说明");
+            Assert(DescendantTextBlocks(flyout.Child).Any(text => text.Text.Contains("暂时读不到系统设备电量")),
+                "读不到系统设备时，打开的浮层应说明并会自动重试");
         }
         finally
         {
@@ -646,49 +700,24 @@ internal static class TopBarWindowTests
         }
     }
 
-    internal static void PeripheralBatteryLocalPath()
-    {
-        var directory = Directory.CreateTempSubdirectory("BingLan-BatteryHub-");
-        try
-        {
-            var localFile = Path.Combine(directory.FullName, "BatteryHub.exe");
-            Assert(BatteryHubCli.ResolveLocalExecutable(localFile) is null, "缺失的程序应当不可用");
-            Assert(BatteryHubCli.ResolveLocalExecutable("BatteryHub.exe") is null, "不得执行相对路径");
-            Assert(BatteryHubCli.ResolveLocalExecutable(@"\\server\share\BatteryHub.exe") is null, "不得执行网络共享路径");
-            Assert(BatteryHubCli.ResolveLocalExecutable(@"\\?\C:\Tools\BatteryHub.exe") is null, "不得接受设备路径");
-            File.Copy(Environment.ProcessPath!, localFile);
-            Assert(string.Equals(BatteryHubCli.ResolveLocalExecutable(localFile), localFile, StringComparison.OrdinalIgnoreCase),
-                "允许本机存在的 BatteryHub.exe");
-        }
-        finally
-        {
-            directory.Delete(recursive: true);
-        }
-    }
-
     private static void PeripheralBatterySettingsPath(Action pump)
     {
-        var state = new TopBarState { BatteryHubExecutablePath = @"C:\Tools\BatteryHub.exe" };
+        var state = new TopBarState();
         state.Modules.PeripheralBattery = true;
-        var applies = 0;
         var settings = new SettingsWindow(new CityLookupService(), new InformationWidgetState(),
             DesktopExperienceRules.CreateDefault(), (_, _) => { }, _ => { }, _ => { },
-            topBarState: state, applyTopBar: () => applies++);
+            topBarState: state, applyTopBar: () => { });
         try
         {
             pump();
-            applies = 0;
             settings.SelectTopBarModule(TopBarModuleKind.PeripheralBattery);
             Assert(((FrameworkElement)settings.FindName("TopBarPeripheralBatteryPanel")).Visibility == Visibility.Visible
                 && ((FrameworkElement)settings.FindName("TopBarSelectedStyleRow")).Visibility == Visibility.Collapsed,
-                "外设电量设置应显示程序路径，不显示刷新间隔选项");
-            Assert(((TextBlock)settings.FindName("TopBarBatteryHubPathText")).Text == state.BatteryHubExecutablePath,
-                "设置页应显示本机配置的 BatteryHub 程序路径");
-            ((Button)settings.FindName("TopBarBatteryHubClearButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            pump();
-            Assert(state.BatteryHubExecutablePath is null && applies == 1
-                && !((Button)settings.FindName("TopBarBatteryHubClearButton")).IsEnabled,
-                "清除路径应通过顶栏变更回调保存，并更新按钮状态");
+                "外设电量设置应显示系统设备电量，不显示刷新间隔选项");
+            Assert(settings.FindName("TopBarWindowsDevicesReloadButton") is Button
+                && settings.FindName("TopBarPeripheralSourceComboBox") is null
+                && settings.FindName("TopBarBatteryHubPathText") is null,
+                "外设电量只读 Windows 系统设备，不再提供数据来源与 BatteryHub 程序设置");
         }
         finally
         {
@@ -2036,8 +2065,16 @@ internal static class TopBarWindowTests
         return condition();
     }
 
-    private sealed class FakeEnvironment : ITopBarEnvironment
+    internal sealed class FakeEnvironment : ITopBarEnvironment
     {
+        internal SmtcMediaSnapshot Media { get; set; } = SmtcMediaSnapshot.Empty;
+        internal List<SmtcCommand> MediaCommands { get; } = [];
+        public SmtcMediaSnapshot ReadMediaSnapshot() => Media;
+        public bool SendMediaCommand(SmtcCommand command)
+        {
+            MediaCommands.Add(command);
+            return true;
+        }
         internal int Todos { get; set; }
         internal WeatherSnapshot? Weather { get; set; }
         internal TopBarTodoList? TodoList { get; set; }
@@ -2126,32 +2163,52 @@ internal static class TopBarWindowTests
 
         public void OpenShutdownDialog() => ShutdownDialogRequested++;
 
+        internal int AudioMasterPercent { get; set; } = 60;
+        internal bool AudioMasterMuted { get; set; }
+        internal bool AudioWriteSucceeds { get; set; } = true;
+        internal string AudioDefaultDeviceId { get; set; } = "dev-spk";
+        internal Func<int, Task<bool>>? MasterVolumeWriteOverride { get; set; }
+
         public Task<TopBarAudioSnapshot> ReadAudioSnapshotAsync() => Task.FromResult(
             new TopBarAudioSnapshot(
-                MasterPercent: 60,
-                MasterMuted: false,
+                MasterPercent: AudioMasterPercent,
+                MasterMuted: AudioMasterMuted,
                 Available: true,
                 Devices:
                 [
-                    new TopBarAudioDevice("dev-spk", "扬声器", IsDefault: true),
-                    new TopBarAudioDevice("dev-bt", "蓝牙耳机", IsDefault: false)
+                    new TopBarAudioDevice("dev-spk", "扬声器", IsDefault: AudioDefaultDeviceId == "dev-spk"),
+                    new TopBarAudioDevice("dev-bt", "蓝牙耳机", IsDefault: AudioDefaultDeviceId == "dev-bt")
                 ],
                 Sessions:
                 [
                     new TopBarAudioSession(42, "Edge", 80, false, true)
-                ]));
+                ],
+                DefaultDeviceId: AudioDefaultDeviceId));
 
-        public Task<bool> SetMasterVolumeAsync(int percent) => Task.FromResult(true);
+        public async Task<bool> SetMasterVolumeAsync(int percent)
+        {
+            var applied = MasterVolumeWriteOverride is { } write
+                ? await write(percent)
+                : AudioWriteSucceeds;
+            if (applied)
+            {
+                AudioMasterPercent = percent;
+                if (percent > 0) AudioMasterMuted = false;
+            }
+            return applied;
+        }
 
         public Task<bool> SetMasterMuteAsync(bool muted)
         {
             MasterMutedCalls.Add(muted);
-            return Task.FromResult(true);
+            if (AudioWriteSucceeds) AudioMasterMuted = muted;
+            return Task.FromResult(AudioWriteSucceeds);
         }
 
         public Task<bool> SetDefaultOutputDeviceAsync(string deviceId)
         {
             SwitchedAudioDevices.Add(deviceId);
+            AudioDefaultDeviceId = deviceId;
             return Task.FromResult(true);
         }
 

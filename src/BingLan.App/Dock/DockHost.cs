@@ -55,6 +55,9 @@ internal sealed class DockHost : IDisposable
     internal Func<nint, nint>? ResolvePanelForeground { get; set; }
     internal Func<MonitorSnapshot, int?>? ResolveTopBarReservedBottomPx { get; set; }
 
+    internal string? DescribeLayout(nint monitor) =>
+        _windows.Values.Select(window => window.DescribeLayout(monitor)).FirstOrDefault(layout => layout is not null);
+
     internal int? GetBottomDockTopForMonitor(MonitorSnapshot monitor)
     {
         foreach (var window in _windows.Values)
@@ -74,6 +77,21 @@ internal sealed class DockHost : IDisposable
     internal bool IsInteractiveQa { get; set; }
 
     internal Func<bool> IsLauncherEnabled { get; set; } = () => true;
+    internal IDockControlCenterServices? ControlCenterServices { get; set; }
+
+    /// <summary>Raised after every <see cref="Apply"/>, so shared services can follow the widgets' switches.</summary>
+    internal event Action? Applied;
+
+    /// <summary>The shared performance sampler the CPU and network speed widgets listen to.</summary>
+    internal BingLan.Core.Services.IPerformanceSamplingService? PerformanceSampler { get; set; }
+
+    internal bool HasWindows => _windows.Count > 0;
+
+    /// <summary>Updates every Dock's music widget after what plays changed.</summary>
+    internal void RefreshMusicWidgets()
+    {
+        foreach (var window in _windows.Values.ToArray()) window.RefreshMusicWidget();
+    }
     internal Func<IReadOnlyDictionary<string, ScreenSurfacePreferences>?>? ReadScreenPreferences { get; set; }
     internal Func<string, ScreenSurfacePreferences?>? GetOrCreateScreenPreferences { get; set; }
 
@@ -147,6 +165,19 @@ internal sealed class DockHost : IDisposable
 
     internal void Apply()
     {
+        try
+        {
+            ApplyWindows();
+        }
+        finally
+        {
+            Applied?.Invoke();
+            RefreshMusicWidgets();
+        }
+    }
+
+    private void ApplyWindows()
+    {
         SyncElevatedHelperPolicy();
         if (_suppressed)
         {
@@ -160,6 +191,7 @@ internal sealed class DockHost : IDisposable
             var targets = SurfaceMonitorTargetResolver.ResolveTargets(
                 _state.MonitorKey, _state.IsEnabled,
                 preferences, screen => screen.DockEnableMode);
+            _runtime.SetMonitorTracking(targets.Any(target => target.Preferences?.DockOnlyThisScreen == true));
             var activeKeys = targets.Select(target => target.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var key in _windows.Keys.Where(key => !activeKeys.Contains(key)).ToArray())
             {
@@ -264,7 +296,9 @@ internal sealed class DockHost : IDisposable
             TryRevealHiddenTaskbarAsync = TryRevealHiddenTaskbarAsync,
             ElevatedHelper = _elevatedHelper,
             IsInteractiveQa = IsInteractiveQa,
-            LauncherEnabled = IsLauncherEnabled()
+            LauncherEnabled = IsLauncherEnabled(),
+            ControlCenterServices = ControlCenterServices,
+            PerformanceSampler = PerformanceSampler
         };
         if (LauncherRequested is not null)
         {

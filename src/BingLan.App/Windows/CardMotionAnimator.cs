@@ -37,6 +37,20 @@ internal static class CardMotionAnimator
     internal static IEasingFunction CreateEase() =>
         new QuadraticEase { EasingMode = EasingMode.EaseOut };
 
+    /// <summary>
+    /// The cache a card body is drawn into while it folds or fades. Rendered at 1x rather
+    /// than the monitor scale: at 175% that is a third of the pixels to bake and blend on
+    /// every frame of software rendering, at the cost of slightly soft content for the
+    /// 100-200 ms of motion; the cache is dropped as soon as the motion ends. ClearType
+    /// does not apply on these transparent windows anyway.
+    /// </summary>
+    internal static BitmapCache CreateMotionCache() => new()
+    {
+        RenderAtScale = 1d,
+        EnableClearType = false,
+        SnapsToDevicePixels = false
+    };
+
     internal static void AnimateItemEnter(FrameworkElement container)
     {
         if (!IsAnimationEnabled || PresentationSource.FromVisual(container) is null)
@@ -416,9 +430,10 @@ internal sealed class CardFoldAnimator
             return;
         }
 
-        var dpi = VisualTreeHelper.GetDpi(_window);
+var dpi = VisualTreeHelper.GetDpi(_window);
         // 本地改动：折叠/展开动画期间正文走位图缓存，缓存分辨率只要低于实际设备像素，
         // 名称文字就会「先糊一下再变清晰」。这里按至少 2 倍超采样，动画结束清掉缓存。
+        // 官方 1.3.0 的 CreateMotionCache 是 1 倍且关 ClearType，会让这个现象回来，故仍用本地版。
         _bodySurface.CacheMode = new BitmapCache
         {
             RenderAtScale = Math.Max(2d, dpi.DpiScaleX * 2d),
@@ -446,11 +461,14 @@ internal sealed class CardFoldAnimator
 
     private RectangleGeometry PrepareClip(double width, double totalHeight, double clipHeight, bool anchorBottom)
     {
-        var radius = Math.Min(_window.WidgetCornerRadius, Math.Min(width, totalHeight) / 2d);
+        // A square clip: the software rasterizer takes an axis-aligned fast path for it,
+        // while a rounded one is re-rasterized with anti-aliasing on every frame. The card's
+        // own rounded outline stays in place; only the moving edge is square, for the
+        // length of the fold.
         var geometry = _clipGeometry ??= new RectangleGeometry();
         geometry.BeginAnimation(RectangleGeometry.RectProperty, null);
-        geometry.RadiusX = Math.Max(0d, radius);
-        geometry.RadiusY = Math.Max(0d, radius);
+        geometry.RadiusX = 0d;
+        geometry.RadiusY = 0d;
         geometry.Rect = ClipRect(width, totalHeight, clipHeight, anchorBottom);
         _bodySurface.Clip = geometry;
         return geometry;

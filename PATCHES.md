@@ -4,7 +4,7 @@
 
 - 基线：官方 `keros68/binglan`
 - 本地根提交：`e4363cd`（内容等于官方 v0.9.0）
-- 当前：已合并 v0.9.14（上游 v0.9.11 → v0.9.14），分支 `custom-v093`，HEAD `fbe30f9`
+- 当前：已合并 v1.3.0（上游 v1.0.0 → v1.3.0），分支 `custom-v093`
 - 自研提交：52 个（不含两次 upstream import）
 
 改官方共享文件的地方，就是下次升级的冲突点。下面每条都标了关键文件。
@@ -280,3 +280,59 @@ Start-Process D:\BingLan\BingLan.exe; Start-Sleep 16
 
 - **发布必须自包含**：`dotnet publish ... --self-contained true`。若用框架依赖（`--self-contained false`），`BingLan.exe` 双击会弹一个「缺少 .NET 运行时」的对话框（窗口类 `#32770`、标题就是 `BingLan.exe`），进程不退出、不写 startup.log，`deploy.ps1` 只能干等到 45 秒超时——现象很像「进程在跑但没就绪」。`dotnet BingLan.dll` 能跑，会让人误判成 apphost 慢
 - 判断方法：`Get-Process BingLan | Select Responding` 为 True 且 CPU 极低、`$p.Modules` 里只有 `BingLan.exe` 没有 `BingLan.dll`，基本就是这个对话框在等人点
+---
+
+## 二十二、v1.3.0 合并（2026-12-12）
+
+上游 `v1.3.0`（`7115adc`）。本机直连 GitHub 不通，全部走镜像 `https://ghfast.top/https://github.com/keros68/binglan.git`。合并前留了备份分支 `backup/pre-130-20261212`（= `c97cfee`）。
+
+### 官方这一版带来什么
+
+- Dock 控制中心：`DockControlCenterPanel` + `Pages`/`Audio` 分片，磁贴含 Wi-Fi、免打扰、麦克风、音量、亮度、定时关机等
+- 常驻启动器 `ResidentLauncherWindow`（分类视图、图标缓存 `ResidentLauncherCatalog/Icons`）
+- 卡片瓦片 `TileCards/`：`TimeTileView` / `WeatherTileView` / `PerformanceTileView`
+- 收纳盒文件夹视图与回收站：`FileBoxWindow.FolderView/RecycleBin/Sections`，配套 `FolderViewWatchService`
+- 卸载残留图钉清理 `DockUninstalledPin`、顶栏 `AppMenu`、音量/亮度/无线 Interop、FocusAssistant 扩展、SingleInstance 激活
+- 天气改成一次请求同时取当前 + 逐小时 + 3 天日预报
+
+### 冲突取舍（16 个代码文件，32 块）
+
+| 文件 | 取舍 |
+| --- | --- |
+| `Services/FileMappingWatchService.cs` | 自研 `ExpectedRemovalLifetime` / `ModifiedDelay` 与官方 `MaxPendingRenames` 并存；保留官方 `TakeRenames`/`RecordRename` 队列，重写 `RequestRename` = 记录队列 + 派发器上回调自研 `_renamed`（即时保住盒子槽位） |
+| `WidgetCoordinator.cs` | 构造里两套 watcher 并存；`TopBarEnvironment` 三字段合一；外设电量保留自研三源选择与 MyFinder 回退；`Dispose` 整块取官方 `RunTeardownStep` |
+| `WidgetCoordinator.FileBoxGroups.cs` / `.MultiScreen.cs` | 官方新增块整体取官方（含折叠期遮挡延后刷新），仅保留自研 `ExpectRemoval` 一行 |
+| `Windows/FileBoxWindow.xaml(.cs)` | 文件名两行省略、打开方式二级菜单、压缩为 ZIP 保留；吸收官方分区显示 / 悬停切换标签 / 文件夹视图菜单；官方重复的 `OpenWith_Click`、`IsOnDockMonitor` 去重；`CaptureState` 写回条件合并为 `!HasActiveFilter && !IsFolderView` |
+| `Windows/IceBlueDockWindow.xaml.cs` | 单击唤回改为「官方托盘面板优先 → 自研直点托盘兜底」，两处都记 `Dock.Wake` 诊断 |
+| `Windows/CardMotionAnimator.cs` | 保留自研 2 倍超采样 + ClearType 缓存，官方 1 倍缓存会回归「名称先糊一下」 |
+| `Windows/DockWindowPreviewController.cs` | 取官方 `LiveWindows` 新签名 |
+| `Windows/WidgetWindowBase.cs` | 自研「锁定位置」菜单项 + 官方新建菜单项并存 |
+| `Core/Models/TopBarState.cs` | Power 默认 `true`、`BatteryHubExecutablePath` + `PeripheralBatterySource` 保留，`LayoutSignature` 同时含 `pw=` 与官方 AppMenu 位 |
+| `Core/Services/WeatherService.cs` | URL 合并：可配天数 + 官方逐小时；`ParseForecast` 同时填 `Hours` 与 `Days`；自研空气质量与 `ReadDailyForecast` 保留 |
+| `Core/Models/InformationSnapshot.cs` | git 静默产生两份 `WeatherDay`，删官方那份，统一自研形状（`DateOnly` + 可空温度）；`WeatherTileView` 跟着适配 |
+| 测试三个 `Program.cs` | 以官方为基做并集；自研独有的托盘热键用例因官方删除 `IsSharedHotkeyOwnerAmbiguous` 一并退休 |
+
+### 官方删掉但自研必须留的
+
+v1.3.0 把外设电量收窄成「只支持 Windows 原生」，删了 `TopBar/BatteryHubCli.cs`、`TopBar/MyFinderBatteryCacheReader.cs`、`Core/TopBar/MyFinderCacheParser.cs`，并从 `PeripheralBatterySnapshot` 里拿掉了 `IsCachedSource`/`IsCachedReading`/`NotConfigured`，`PeripheralBatteryService` 也去掉了 `isCachedSource` 参数和 `Parse`。
+
+处理：三个文件从 `HEAD` 取回，`PeripheralBatterySnapshot` 与 `PeripheralBatteryService` 一律用自研形状（超集，官方代码不受影响）。不这么做，顶栏「数据源」三选一和「没配 BatteryHub 就退回本机缓存」的回退会全部失效——注意这跟外设硬件无关，只是顶栏读电量的路径；走 2.4G 接收器的键鼠本来就只有 BatteryHub/MyFinder 能读到。
+
+### 编译期暴露的坑（本轮新增）
+
+- `TopBarState.PeripheralBatterySource` 枚举被官方版本带走，需要从 HEAD 贴回
+- `NativeMethods.OpenAsInfo` / `SHOpenWithDialog` 两侧各一份，留官方带 `MarshalAs` 的那份，自研只留常量
+- `ITopBarEnvironment` 缺官方 `ReadPowerCapabilities` / `RunPowerActionAsync`，补默认实现
+- `FileBoxWindow.EdgeDockToggled` 事件、菜单里的 `hoverExpand/hideWhenIdle/edgeDock/hoverSwitch` 声明被合并吃掉，按官方补回
+
+### 验证与部署
+
+- `dotnet build src\BingLan.App\BingLan.App.csproj -c Release -r win-x64` 通过
+- Dock / Information / Smoke 三套测试全绿（Dock 109 条、Smoke 193 条）
+- 自包含发布到 `D:\BingLanCustom\publish-130`，`deploy.ps1` 覆盖 `D:\BingLan` 并启动，`startup.log` 记到 `[1.3.0+…]`
+- 顶栏实测读到 `Wireless keyboard 89%`、`Logitech G502 X PLUS 88%`（走 BatteryHub）；Dock 常驻启动器可打开，分类视图正常
+
+### 文档与行尾
+
+- `CUSTOM-INTRUSIONS.md` 基线改 v1.3.0，数字重算为 103 文件、+13038 / -1357（不含误提交的 `publish-0914/`）
+- 官方这几个文件是 CRLF：`TopBarWindow.TrayPanel.cs`、`FileBoxWindow.Expansion.cs`、`Core/Models/InformationSnapshot.cs`；其余是 LF。改写时按原文件行尾写，否则整篇 diff

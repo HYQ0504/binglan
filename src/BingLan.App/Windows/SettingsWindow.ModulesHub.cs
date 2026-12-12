@@ -335,6 +335,67 @@ public partial class SettingsWindow
                 heroKey: HeroKeyFor(captured),
                 compact: true));
         }
+
+        // 卡片网格末尾放一格“新建卡片”：用户在这里找新增入口；此屏尚未设置时与页首按钮一同隐藏。
+        if (ComponentCreationButtons.Visibility == Visibility.Visible)
+        {
+            ModulesCardTilesGrid.Children.Add(CreateNewCardTile());
+        }
+    }
+
+    private Border CreateNewCardTile()
+    {
+        Border? tile = null;
+        tile = CreateModuleTile(
+            title: "新建卡片",
+            summary: "待办、便签或文件收纳盒",
+            iconResourceKey: null,
+            glyph: "\uE710",
+            isEnabled: null,
+            onToggle: null,
+            onOpen: () =>
+            {
+                var menu = new ContextMenu { PlacementTarget = tile, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+                foreach (var (header, kind) in new[]
+                         {
+                             ("新建待办便签", NewWidgetKind.Todo),
+                             ("新建普通便签", NewWidgetKind.Note),
+                             ("新建文件收纳盒", NewWidgetKind.FileBox)
+                         })
+                {
+                    var item = new MenuItem { Header = header };
+                    item.Click += (_, _) => AddWidget(kind);
+                    menu.Items.Add(item);
+                }
+                var folderBox = new MenuItem { Header = "新建文件夹收纳盒…" };
+                folderBox.Click += (_, _) => AddFolderBox();
+                menu.Items.Add(folderBox);
+                menu.IsOpen = true;
+            },
+            margin: new Thickness(0, 0, 10, 10),
+            compact: true);
+        tile.Name = "NewCardTile";
+        AutomationProperties.SetName(tile, "新建卡片：待办、便签或文件收纳盒");
+        return tile;
+    }
+
+    // A file box that shows a folder's contents: the folder is chosen first, so cancelling
+    // creates nothing.
+    private void AddFolderBox()
+    {
+        var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "选择要在收纳盒里显示的文件夹" };
+        if (dialog.ShowDialog(this) != true
+            || string.IsNullOrWhiteSpace(dialog.FolderName)
+            || AddWidgetOnActiveScreen(NewWidgetKind.FileBox) is not FileBoxWindow box)
+        {
+            return;
+        }
+
+        BingLan.Core.Services.FolderViewRules.ShowFolder(box.State, dialog.FolderName);
+        box.ApplyWidgetTitle(BingLan.Core.Services.FolderViewRules.TitleFor(dialog.FolderName));
+        box.EnterFolderView();
+        RefreshComponentList(box);
+        ComponentSettingsStatusText.Text = $"已新建“{GetWidgetName(box)}”，显示文件夹内容";
     }
 
     private void ToggleBuiltInComponentFromTile(DesktopComponentSettingsEntry entry, bool visible)
@@ -597,6 +658,7 @@ public partial class SettingsWindow
             DesktopComponentKind.AudioVisualizer => "\uE8D6",
             DesktopComponentKind.PeripheralBattery => "\uE83F",
             DesktopComponentKind.FocusAssistant => "\uE916",
+            DesktopComponentKind.ResidentLauncher => "\uE8A9",
             _ when entry.Window is FileBoxWindow => "\uE8B7",
             _ when entry.Window is NoteWidgetWindow => "\uE70B",
             _ => "\uE74C"

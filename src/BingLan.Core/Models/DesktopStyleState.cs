@@ -105,6 +105,12 @@ public sealed class DesktopStyleState
     /// </summary>
     public bool GridSnap { get; set; }
 
+    /// <summary>
+    /// Whether cards draw a lit ice-blue rim: a bright top edge fading into a faint tint, inside
+    /// the card's own border. Off by default; clear cards and high contrast never show it.
+    /// </summary>
+    public bool LitRim { get; set; }
+
     public MotionLevel Motion { get; set; } = MotionLevel.Standard;
 
     public GlassMode Glass { get; set; } = GlassMode.Light;
@@ -161,6 +167,7 @@ public sealed class DesktopStyleState
         CardShadow = CardShadow,
         CardSpacing = CardSpacing,
         GridSnap = GridSnap,
+        LitRim = LitRim,
         Motion = Motion,
         Glass = Glass,
         Palette = Palette,
@@ -554,6 +561,9 @@ public static class DesktopStyleRules
     /// Text on surfaces that are plain text over the wallpaper (time, date, greeting):
     /// white unless dark text was chosen.
     /// </summary>
+    public const string ResidentLauncherTint = "#122030";
+    public const double ResidentLauncherTintOpacity = 0.06d;
+
     public static string NakedTextColor(DesktopStyleState style) => style.TextInk switch
     {
         TextInk.Dark => WidgetAppearanceRules.DefaultTextColor,
@@ -578,6 +588,11 @@ public static class DesktopStyleRules
         if (kind == DesktopComponentKind.QuickLaunch && style.Glass == GlassMode.Clear)
         {
             return new ComponentGlass("#FFFFFF", clearBarOpacity, nakedText);
+        }
+        if (kind == DesktopComponentKind.ResidentLauncher)
+        {
+            // Icons sit on the wallpaper whatever the shared material: a faint tint and naked text.
+            return new ComponentGlass(ResidentLauncherTint, ResidentLauncherTintOpacity, nakedText);
         }
         return kind == DesktopComponentKind.Greeting
             ? new ComponentGlass(glass.BackgroundColor, WidgetAppearanceRules.MinimumBackgroundOpacity, nakedText)

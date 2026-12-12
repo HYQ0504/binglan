@@ -49,6 +49,8 @@ Run("文件映射去重与移除", TestMappings);
 Run("桌面项目导入去重、排序与持久化", TestDesktopGrouping);
 Run("桌面软件、文件夹和文件安全分类", TestDesktopClassification);
 Run("文件盒系统入口、失效判定与重新定位", FileBoxRuleTests.Run);
+Run("文件夹收纳盒：跳过规则、排序、上限与不参与整理", FolderViewRulesTests.Run);
+Run("分组收纳盒分区显示：新合成默认分区、旧分组保持标签页、拆开清除", FileBoxSectionRulesTests.Run);
 Run("未归类桌面收纳盒与设置迁移", UnclaimedDesktopTests.Run);
 Run("文件收纳盒向上展开、DPI 几何与保存隔离", FileBoxExpansionTests.Run);
 Run("文件收纳盒展开遮挡临时隐藏、优先级防互杀与 DPI 阈值", FileBoxOverlapTests.Run);
@@ -60,6 +62,7 @@ Run("启动面板用途分类、维护入口与人工归类保存", TestLauncher
 Run("总览卡应用身份合并、变体折叠与可读性下限", LauncherIdentityTests.Run);
 Run("总览卡应用隐藏与隐藏系统工具偏好、持久化与主题隐私隔离", LauncherHideTests.RunAll);
 Run("启动面板多屏幕尺寸、缩放与竖屏自适应布局", TestLauncherLayoutBounds);
+Run("常驻总览卡：默认关闭、升级不开启、本机设置往返与图标裁边", ResidentLauncherTests.RunAll);
 Run("卡片按显示器排列记住位置", DisplayLayoutTests.TestPositionPerArrangement);
 Run("按排列记住的位置保存与 v21 迁移", DisplayLayoutTests.TestPersistenceAndMigration);
 Run("隐藏卡片重新显示时按工作区收拢越界位置", DisplayLayoutTests.TestResolveShownBounds);
@@ -77,10 +80,13 @@ Run("任务栏设置持久化与 v13-v14 迁移", TestTaskbarPersistence);
 Run("三种桌面模式编排 Dock 与任务栏", TestDesktopModes);
 Run("Dock 与悬浮图标形变动效规格", DockMorphTests.Run);
 Run("Dock 智能隐藏的延迟与最大化立即收起", DockSmartHideTests.Run);
+Run("Dock 自动移除已卸载应用的固定项", DockUninstalledPinTests.Run);
 Run("顶端信息条模型、持久化与编排", TopBarTests.Run);
 Run("顶栏多原因抑制与桌面图标可见自动隐藏规则", TopBarVisibilityTests.Run);
 Run("托盘折叠区按需加载、同进程去重、降级和焦点", TestTrayOverflowBootstrap);
-Run("顶栏托盘左键按完全隐藏状态选择面板", TestTrayButtonRules);
+Run("顶栏托盘左键优先显示常显和隐藏图标", TestTrayButtonRules);
+Run("退出与会话收尾单步异常隔离不阻断后续任务栏恢复", TestTeardownIsolation);
+Run("托盘孤儿消息角标消除法与词边界匹配规则", TestTrayAttentionOrphanMatching);
 Run("Win11 原生托盘折叠区重定位几何与跨屏重夹紧规则", TrayOverflowPlacementTests.Run);
 Run("托盘图标标签、动态提示、中文短名与版本信息匹配", TestTrayArtworkMatching);
 Run("顶栏搜索匹配、热键与 v29 迁移", TopBarSearchTests.Run);
@@ -107,6 +113,7 @@ Run("显示桌面判定中外壳窗口的归类", DesktopSurfaceTests.TestOrdina
 Run("显示桌面判定中 WorkerW 表面与工具窗过滤规则", DesktopSurfaceTests.TestSurfaceHostAndBlockerFiltering);
 Run("PR-2 核心回归：休眠误报消除与纵向双屏任务栏上界约束", BugRegressionTests.Run);
 Run("更新版本号与每日检查节奏", UpdateServiceTests.TestVersionAndSchedule);
+Run("应用内更新启动确认及恢复", UpdateRecoveryTests.Run);
 Run("更新发布信息解析与安全过滤", UpdateServiceTests.TestReleaseParsing);
 Run("检查更新结果与请求内容（离线桩）", UpdateServiceTests.TestCheck);
 Run("更新后清理下载的安装包与旧安装日志", UpdateServiceTests.TestLeftoverCleanup);
@@ -181,7 +188,7 @@ Run("Rainmeter 皮肤变量与空皮肤", RainmeterLookTests.TestVariablesAndEmp
 Run("显示桌面受控窗口遮挡判定与回落边界", TestDesktopSurfaceRegression);
 Run("清空待办与隐藏快捷入口在重启和迁移后不复活", TestEmptyTodoAndHiddenQuickLaunchDoNotResurrect);
 Run("多屏独立档案、逐屏栏设置、旧配置迁移与混合缩放", MultiScreenTests.RunAll);
-Run("外设电量服务：CLI 数组解析、并发取消、刷新间隔与陈旧快照", PeripheralBatteryTests.RunAll);
+Run("外设电量：Windows 原生来源、并发取消、刷新间隔与陈旧快照", PeripheralBatteryTests.RunAll);
 Run("诊断摘要格式化、脱敏规则、邮件链接长度上限与完整日志白名单打包", DiagnosticReportTests.RunAll);
 Run("继承 RedirectionGuard 时的重新启动判定与命令行拼接", RedirectionGuardRelaunchTests.Run);
 Run("单实例再次启动唤醒设置与 Dock 自启动识别", SingleInstanceActivationTests.Run);
@@ -191,8 +198,12 @@ Run("文件收纳盒单盒整理范围、未设规则仅清理与启动延迟重
 Run("文件收纳盒重命名原文件：名称规则、磁盘改名、同名保护与映射跟随", OriginalFileRenameTests.Run);
 Run("本机文件搜索规则（Everything/Windows 索引与提示）与托盘双开/Defender 菜单放置规则", SearchAndTrayFixesTests.Run);
 Run("频谱逐屏暂停与不透明度、天气宽高自适应缩放与收纳盒紧凑标题组共享", PrCardsBatchTests.Run);
-Run("媒体与歌词：LRC/YRC 解析、自适应时间轴钳制、LRCLIB 响应解析、本地路径安全、默认关闭与主题隔离", LyricsSmtcTests.Run);
+Run("顶栏正在播放：标题格式、默认关闭、主题对齐与升级时清除歌词设置", NowPlayingTests.Run);
+Run("卡片格子：三档尺寸、拖动选档、样式、卡片大小、旧卡保持自由尺寸与主题", CardTileTests.Run);
+Run("时间卡月历的待办圆点：到期、过期、已完成与跨卡汇总", TodoCalendarMarksTests.Run);
+Run("天气逐小时：同一次请求、从当前小时起取 6 小时、缺值与旧回复", WeatherHourlyTests.Run);
 Run("计时卡片：默认关闭与安全迁移、置顶抑制矩阵、倒计时/番茄/提醒规则、使用日志与主题隐私隔离", FocusAssistantTests.Run);
+Run("循环提醒：未打卡补记、提前与撤销打卡留痕、跨日与暂停结算、静默后手动开始", FocusReminderSettlementTests.Run);
 Run("第三步联合集成：v77→v78 多屏安全迁移与跨模块主题隐私导出隔离", Step3IntegrationTests.Run);
 Run("任务栏 StuckRects3 持久化清理、XAML 六项熔断保护与故障注入防崩溃循环", TaskbarFixTests.Run);
 
@@ -228,6 +239,15 @@ static void TestLauncherAppCategories()
         == LauncherAppCategory.Ai
         && LauncherAppCategoryRules.Classify("ChatGPT", "shell:AppsFolder\\OpenAI.Codex_2p2nqsd0c76g0!App", null)
         == LauncherAppCategory.Ai, "AI 客户端、AI 编程工具与 PWA/商店 AI 入口应归入 AI");
+    Assert(LauncherAppCategoryRules.Classify("千问办公", @"C:\Apps\QianwenOffice.exe", null) == LauncherAppCategory.Ai
+        && LauncherAppCategoryRules.Classify("通义千问", @"C:\Apps\tongyi.exe", null) == LauncherAppCategory.Ai
+        && LauncherAppCategoryRules.Classify("T3 Code (Nightly)", @"C:\Apps\t3code.exe", null) == LauncherAppCategory.Ai,
+        "千问、T3 Code 等 AI 客户端应归入 AI");
+    var sparse = LauncherAppCategoryRules.ResolveEffectiveCategories(
+        [("manual", LauncherAppCategory.Games, true), ("auto", LauncherAppCategory.MediaAndEntertainment, false)],
+        StringComparer.Ordinal);
+    Assert(sparse["manual"] == LauncherAppCategory.Games && sparse["auto"] == LauncherAppCategory.Unclassified,
+        "手动改过的类别即使不满 3 个也保留，自动的才并入其他应用");
     Assert(LauncherAppCategoryRules.Classify("设计", @"C:\Apps\Photoshop.exe", null)
         == LauncherAppCategory.Design
         && LauncherAppCategoryRules.Classify("AutoCAD 2026", @"C:\Autodesk\acad.exe", null)
@@ -1433,14 +1453,22 @@ static void TestIconSizeLevels()
         && IconSizeRules.LauncherTileWidth(IconSizeLevel.Standard) == 110d
         && IconSizeRules.LauncherTileHeight(IconSizeLevel.Standard) == 95d
         && IconSizeRules.FileBoxIcon(IconSizeLevel.Standard) == 43d
-        && IconSizeRules.FileBoxTileHeight(IconSizeLevel.Standard) == 82d
-        && IconSizeRules.FileBoxTileMinWidth(IconSizeLevel.Standard) == 66d,
+        && IconSizeRules.FileBoxTileMinWidth(IconSizeLevel.Standard) == 66d
+        && IconSizeRules.FileBoxNameFontSize(IconSizeLevel.Standard) == 13d
+        && IconSizeRules.FileBoxNameLineHeight(IconSizeLevel.Standard) == 16d,
         "标准档必须等于升级前的固定尺寸");
+    foreach (var level in new[] { IconSizeLevel.Small, IconSizeLevel.Standard, IconSizeLevel.Large })
+    {
+        var nameSpace = IconSizeRules.FileBoxTileHeight(level) - IconSizeRules.FileBoxIconRow(level) - IconSizeRules.FileBoxTileChrome;
+        Assert(nameSpace >= IconSizeRules.FileBoxNameLineHeight(level) * IconSizeRules.FileBoxNameMaxLines,
+            $"文件盒 {level} 档格高应放得下两整行文件名，实际只有 {nameSpace}");
+    }
     foreach (var pair in new (Func<IconSizeLevel, double> Size, string Name)[]
     {
         (IconSizeRules.LauncherIcon, "总览卡图标"), (IconSizeRules.LauncherTileWidth, "总览卡格宽"),
         (IconSizeRules.LauncherTileHeight, "总览卡格高"), (IconSizeRules.FileBoxIcon, "文件盒图标"),
-        (IconSizeRules.FileBoxTileHeight, "文件盒格高"), (IconSizeRules.FileBoxTileMinWidth, "文件盒最小格宽")
+        (IconSizeRules.FileBoxTileHeight, "文件盒格高"), (IconSizeRules.FileBoxTileMinWidth, "文件盒最小格宽"),
+        (IconSizeRules.FileBoxNameFontSize, "文件盒文件名字号")
     })
     {
         Assert(pair.Size(IconSizeLevel.Small) < pair.Size(IconSizeLevel.Standard)
@@ -1752,9 +1780,13 @@ static void TestDesktopGrouping()
 
         FileMappingService.Sort(box, FileMappingSortMode.Name);
         var nameOrder = box.Items.OrderBy(item => item.Order).Select(item => item.Path).ToArray();
-        // 自研：按资源管理器逻辑顺序（StrCmpLogicalW）排，中文排在拉丁字母之后。
-        var expectedNameOrder = new[] { shortcut, url, textFile, folder };
-        Assert(nameOrder.SequenceEqual(expectedNameOrder), "按名称排序结果错误");
+        var expectedNameOrder = new[] { shortcut, url, textFile, folder }
+            .Select(Path.GetFullPath)
+            .ToArray();
+        Assert(
+            nameOrder.SequenceEqual(expectedNameOrder),
+            "按名称排序结果错误：" + string.Join(" | ", nameOrder.Select(Path.GetFileName))
+            + " 应为：" + string.Join(" | ", expectedNameOrder.Select(Path.GetFileName)));
 
         FileMappingService.Sort(box, FileMappingSortMode.Type);
         var typeOrder = box.Items.OrderBy(item => item.Order).Select(item => item.Path).ToArray();
@@ -2600,14 +2632,10 @@ static void TestTrayOverflowBootstrap()
 
 static void TestTrayButtonRules()
 {
-    Assert(TrayButtonRules.LeftClickSurface(taskbarFullHideActive: true, canShowTrayPanel: true) == TrayButtonSurface.TrayPanel,
-        "完全隐藏生效且支持冰蓝面板时，左键打开冰蓝托盘面板");
-    Assert(TrayButtonRules.LeftClickSurface(taskbarFullHideActive: true, canShowTrayPanel: false) == TrayButtonSurface.NativeOverflow,
-        "完全隐藏生效但不支持冰蓝面板时，左键走原生折叠区");
-    Assert(TrayButtonRules.LeftClickSurface(taskbarFullHideActive: false, canShowTrayPanel: true) == TrayButtonSurface.NativeOverflow,
-        "未完全隐藏且支持冰蓝面板时，左键走原生折叠区");
-    Assert(TrayButtonRules.LeftClickSurface(taskbarFullHideActive: false, canShowTrayPanel: false) == TrayButtonSurface.NativeOverflow,
-        "未完全隐藏且不支持冰蓝面板时，左键走原生折叠区");
+    Assert(TrayButtonRules.LeftClickSurface(canShowTrayPanel: true) == TrayButtonSurface.TrayPanel,
+        "支持冰蓝面板时，左键统一显示常显和隐藏图标");
+    Assert(TrayButtonRules.LeftClickSurface(canShowTrayPanel: false) == TrayButtonSurface.NativeOverflow,
+        "不支持冰蓝面板时，左键走原生折叠区");
 }
 
 static void TestTrayArtworkMatching()

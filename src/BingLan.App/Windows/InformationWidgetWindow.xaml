@@ -276,6 +276,11 @@
                         HorizontalContentAlignment="Stretch"
                         VerticalContentAlignment="Stretch"
                         IsHitTestVisible="False"/>
+        <ContentControl x:Name="TileHost"
+                        Visibility="Collapsed"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Top"
+                        IsHitTestVisible="False"/>
         <Border x:Name="Surface"
                 Background="Transparent"
                 BorderBrush="Transparent"

@@ -311,6 +311,166 @@ internal static class WidgetWindowTests
         }
     }
 
+    public static void TimeTilesTakeGridSizeAndCardScale()
+    {
+        var experience = DesktopExperienceRules.CreateDefault();
+        experience.CardScale = 1.25d;
+        var clock = experience.GetComponent(DesktopComponentKind.TimeDate);
+        clock.IsVisible = true;
+        clock.Tile = CardTile.Small;
+        clock.Placement.Left = 80d;
+        clock.Placement.Top = 80d;
+        var state = new InformationWidgetState { Use24HourClock = true, ClockLayout = ClockLayoutPreset.DatePoster };
+        var sampler = new FakeSamplingService();
+        var window = new InformationWidgetWindow(
+            state,
+            sampler,
+            new WeatherService(new StubHttpMessageHandler()),
+            experience,
+            DesktopComponentKind.TimeDate);
+        window.ApplyPlacement(clock.Placement, false);
+        ShowAndPump(window);
+        try
+        {
+            var tileHost = Require<ContentControl>(window, "TileHost");
+            var clockPanel = Require<StackPanel>(window, "ClockPanel");
+            void AssertSize(CardTile tile)
+            {
+                var (width, height) = CardTileRules.Size(tile, 1.25d);
+                Assert(Math.Abs(window.ActualWidth - width) < 1d && Math.Abs(window.ActualHeight - height) < 1d,
+                    $"{tile} 档应为 {width:0}×{height:0}，实际 {window.ActualWidth:0}×{window.ActualHeight:0}");
+                Assert(Math.Abs(clock.Placement.Width - width) < 1d, $"{tile} 档的保存宽度应跟随格子");
+            }
+
+            AssertSize(CardTile.Small);
+            Assert(tileHost.IsVisible && !clockPanel.IsVisible, "小档用格子排版，不显示旧时钟面板");
+            var scaled = tileHost.TranslatePoint(new Point(tileHost.ActualWidth, 0d), window).X;
+            Assert(Math.Abs(scaled - window.ActualWidth) < 2d, "格子内容按卡片大小整体缩放，铺满卡片");
+
+            clock.Tile = CardTile.Large;
+            window.ApplyDesktopExperience(experience);
+            Pump();
+            AssertSize(CardTile.Large);
+            Assert(tileHost.IsVisible, "大档用格子排版");
+
+            clock.Tile = CardTile.Standard;
+            clock.TileStyle = 0;
+            window.ApplyDesktopExperience(experience);
+            Pump();
+            AssertSize(CardTile.Standard);
+            Assert(!tileHost.IsVisible && clockPanel.IsVisible, "标准档沿用时钟卡原有排版");
+            Assert(clock.TileStyle == (int)ClockLayoutPreset.DatePoster, "标准档的样式就是时钟卡已选的排版");
+            Assert(Require<TextBlock>(window, "TimeText").Text.Contains(':'), "标准档显示时间");
+
+            MenuItem OpenMenuItem(string header)
+            {
+                window.ContextMenu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent, window.ContextMenu));
+                return window.ContextMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, header));
+            }
+            var sizeMenu = OpenMenuItem("尺寸");
+            Assert(sizeMenu.Visibility == Visibility.Visible && sizeMenu.IsEnabled && sizeMenu.Items.Count == 4,
+                "时间卡右键菜单有“尺寸”，含自由尺寸与三档");
+            Assert(OpenMenuItem("样式").Items.Count == 9, "标准档先列时钟卡的 4 种排版，再列 5 种新样式");
+            window.ApplyPlacement(clock.Placement, true);
+            Assert(!OpenMenuItem("尺寸").IsEnabled, "锁定位置和大小后不能从菜单换档");
+            window.ApplyPlacement(clock.Placement, false);
+
+            foreach (var tile in Enum.GetValues<CardTile>())
+            {
+                for (var style = 0; style < CardTileRules.StyleCount(DesktopComponentKind.TimeDate, tile); style++)
+                {
+                    clock.Tile = tile;
+                    clock.TileStyle = style;
+                    window.ApplyDesktopExperience(experience);
+                    Pump();
+                    var widget = !CardTileRules.UsesClockLayout(DesktopComponentKind.TimeDate, tile, style);
+                    Assert(tileHost.IsVisible == widget && clockPanel.IsVisible == !widget,
+                        $"{tile} 档样式 {style} 应由{(widget ? "格子排版" : "时钟卡原有排版")}显示");
+                    Assert(clock.TileStyle == style || !widget, $"{tile} 档样式 {style} 不应被时钟排版改写");
+                }
+            }
+            clock.Tile = CardTile.Standard;
+            clock.TileStyle = 0;
+            window.ApplyDesktopExperience(experience);
+            Pump();
+
+            clock.Tile = null;
+            window.ApplyDesktopExperience(experience);
+            Pump();
+            Assert(!tileHost.IsVisible && window.MinWidth >= 180d, "回到自由尺寸时恢复原来的最小宽度");
+        }
+        finally
+        {
+            window.CanClose = true;
+            window.Close();
+            Pump();
+        }
+    }
+
+    public static void PerformanceAndWeatherTilesKeepTheirOwnLayoutFirst()
+    {
+        foreach (var kind in new[] { DesktopComponentKind.Performance, DesktopComponentKind.Weather })
+        {
+            var experience = DesktopExperienceRules.CreateDefault();
+            var component = experience.GetComponent(kind);
+            component.IsVisible = true;
+            component.Tile = CardTile.Standard;
+            component.TileStyle = 0;
+            component.Placement.Left = 80d;
+            component.Placement.Top = 80d;
+            var sampler = new FakeSamplingService();
+            var window = new InformationWidgetWindow(
+                new InformationWidgetState(),
+                sampler,
+                new WeatherService(new StubHttpMessageHandler()),
+                experience,
+                kind);
+            window.ApplyPlacement(component.Placement, false);
+            ShowAndPump(window);
+            try
+            {
+                var tileHost = Require<ContentControl>(window, "TileHost");
+                var panel = Require<Border>(window, kind == DesktopComponentKind.Performance ? "PerformanceCard" : "WeatherCard");
+                var (width, height) = CardTileRules.Size(CardTile.Standard, 1d);
+                Assert(Math.Abs(window.ActualWidth - width) < 1d && Math.Abs(window.ActualHeight - height) < 1d,
+                    $"{kind} 标准档应为 {width:0}×{height:0}");
+                Assert(panel.IsVisible && !tileHost.IsVisible, $"{kind} 标准档样式一沿用原有排版");
+
+                component.TileStyle = 1;
+                window.ApplyDesktopExperience(experience);
+                sampler.Emit(new PerformanceSnapshot(91d, 40d, 2048d, 4096d, DateTimeOffset.Now));
+                Pump();
+                Assert(tileHost.IsVisible && !panel.IsVisible, $"{kind} 标准档新样式由格子排版显示");
+
+                component.Tile = CardTile.Small;
+                component.TileStyle = 0;
+                window.ApplyDesktopExperience(experience);
+                Pump();
+                Assert(tileHost.IsVisible && Math.Abs(window.ActualWidth - CardTileRules.CellSize) < 1d, $"{kind} 小档用格子排版");
+
+                window.ContextMenu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent, window.ContextMenu));
+                var sizes = window.ContextMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "尺寸"));
+                Assert(sizes.Items.Count == 4, $"{kind} 提供自由尺寸、小档、标准档和大档");
+
+                component.Tile = CardTile.Large;
+                component.TileStyle = 1;
+                window.ApplyDesktopExperience(experience);
+                sampler.Emit(new PerformanceSnapshot(42d, 40d, 2048d, 4096d, DateTimeOffset.Now));
+                sampler.Emit(new PerformanceSnapshot(91d, 40d, 2048d, 4096d, DateTimeOffset.Now));
+                Pump();
+                var (largeWidth, largeHeight) = CardTileRules.Size(CardTile.Large, 1d);
+                Assert(tileHost.IsVisible && Math.Abs(window.ActualWidth - largeWidth) < 1d
+                        && Math.Abs(window.ActualHeight - largeHeight) < 1d, $"{kind} 大档为 2×2 格子排版");
+            }
+            finally
+            {
+                window.CanClose = true;
+                window.Close();
+                Pump();
+            }
+        }
+    }
+
     public static void ScaledWeatherMinHeightKeepsDetailsInsideCard()
     {
         var experience = DesktopExperienceRules.CreateDefault();
@@ -655,6 +815,65 @@ internal static class WidgetWindowTests
             lockItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             Pump();
             Assert(window.IsWidgetLocked, "右键菜单应能锁定卡片");
+        }
+        finally
+        {
+            window.CanClose = true;
+            window.Close();
+            Pump();
+        }
+    }
+
+    public static void FocusCardMenuTogglesAlertSwitches()
+    {
+        var focus = new FocusAssistantState();
+        var mutations = 0;
+        var window = new FocusWidgetWindow(focus, _ => mutations++);
+        ShowAndPump(window);
+        try
+        {
+            var menu = window.ContextMenu!;
+            menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
+            var items = menu.Items.OfType<MenuItem>().ToList();
+            var topMost = items.Single(item => Equals(item.Header, "到期临时浮起 8 秒"));
+            var sound = items.Single(item => Equals(item.Header, "到期提示音"));
+            Assert(!topMost.IsChecked && !sound.IsChecked, "两个提醒开关默认都关闭");
+
+            topMost.IsChecked = true;
+            topMost.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            sound.IsChecked = true;
+            sound.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Pump();
+            Assert(focus.AlertTopMost && focus.AlertSound, "右键菜单应能打开到期浮起和提示音");
+            AssertEqual(2, mutations, "每次切换都应通知保存");
+
+            focus.AlertSound = false;
+            menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
+            Assert(topMost.IsChecked && !sound.IsChecked, "菜单打开时应反映设置页里的改动");
+
+            var stop = items.Single(item => Equals(item.Header, "今天不再提醒"));
+            Assert(stop.Visibility == Visibility.Collapsed, "倒计时模式隐藏循环提醒操作");
+            var now = DateTimeOffset.Now;
+            var reminder = new FocusReminder
+            {
+                Name = "喝水", DayKey = FocusAssistantRules.DayKey(now),
+                AwaitingStart = true, PendingAt = now, FiredToday = 1, RepeatTimes = 1
+            };
+            focus.Reminders.Add(reminder);
+            Require<Button>(window, "FocusReminderTab").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var primary = Require<Button>(window, "FocusPrimaryButton");
+            var secondary = Require<Button>(window, "FocusSecondaryButton");
+            Assert(primary.IsEnabled && Equals(primary.Content, "打卡"), "最后一次提醒仍须可以打卡");
+            AssertEqual("撤销打卡", System.Windows.Automation.AutomationProperties.GetName(secondary), "撤销按钮的无障碍名称");
+            primary.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(reminder.TodayCount == 1 && !primary.IsEnabled, "打卡后次数已满，不能重复打卡");
+            menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
+            Assert(stop.Visibility == Visibility.Visible, "循环提醒操作只出现在提醒模式");
+            stop.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            secondary.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(reminder.StoppedForToday && reminder.NextAt is null, "撤销打卡不能恢复今天的提醒");
+            Require<Button>(window, "FocusCountdownTab").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(primary.IsEnabled && Equals(primary.Content, "开始"), "切换回倒计时应恢复开始按钮");
         }
         finally
         {

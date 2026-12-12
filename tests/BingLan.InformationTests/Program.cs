@@ -59,11 +59,14 @@ Run("每日自动备份一天一份", BackupAndUpdateTests.DailyBackupWritesOnce
         Run("字号缩放覆盖日期、性能标签与天气状态", WidgetWindowTests.FontScaleCoversAllText, failures);
         Run("信息组件默认高度完整显示天气内容", WidgetWindowTests.DefaultHeightShowsWeatherDetails, failures);
         Run("字号缩放时天气卡片按最小高度展示且不改写保存高度", WidgetWindowTests.ScaledWeatherMinHeightKeepsDetailsInsideCard, failures);
+        Run("时间卡格子按档位尺寸与卡片大小显示", WidgetWindowTests.TimeTilesTakeGridSizeAndCardScale, failures);
+        Run("性能与天气卡格子：标准档先保留原有排版，另有小档和大档", WidgetWindowTests.PerformanceAndWeatherTilesKeepTheirOwnLayoutFirst, failures);
         Run("独立信息表面显示与保存位置", WidgetWindowTests.IsolatedSurfaceVisibilityAndPlacement, failures);
         Run("越界隐藏信息组件重新显示时收拢进工作区", WidgetWindowTests.OffScreenHiddenComponentRecoversOnShow, failures);
         Run("独立时间、天气、性能卡跟随组件圆角", WidgetWindowTests.IsolatedCardsFollowComponentCornerRadius, failures);
         Run("时间细线选项与右键锁定", WidgetWindowTests.ClockDividerAndLockMenu, failures);
         Run("天气细线开关与卡片水平居中", WidgetWindowTests.CardDisplayOptionsApply, failures);
+        Run("计时卡右键菜单切换到期浮起与提示音", WidgetWindowTests.FocusCardMenuTogglesAlertSwitches, failures);
         Run("时钟四种排版预设保留自定义设置并响应日期与小时制开关", WidgetWindowTests.ClockLayoutPresetsRespectCustomizationsAndToggles, failures);
         Run("裸文字表面白色默认与对比度阴影", WidgetWindowTests.NakedTextContrastDefaults, failures);
         Run("信息组件天气成功管线", WidgetWindowTests.WeatherPipelineUpdatesWindow, failures);
@@ -78,6 +81,8 @@ Run("每日自动备份一天一份", BackupAndUpdateTests.DailyBackupWritesOnce
         Run("三套布局预设与组件开关可应用", SettingsWindowTests.ApplyPresetAndComponents, failures);
         Run("统一设置卡片尺寸应用到已显示窗口", SettingsWindowTests.ComponentSizeAppliesToShownWindow, failures);
         Run("安装版通用页提供安装更新", () => SettingsWindowTests.UpdatePageShowsFoundRelease(isInstalled: true), failures);
+        Run("新版启动完成后确认安装", UpdateStartupConfirmationTests.ConfirmsOnlyAfterStartupTaskCompletes, failures);
+        Run("新版启动失败时保留恢复副本", UpdateStartupConfirmationTests.FailedStartupDoesNotConfirm, failures);
         Run("免安装版通用页提供 ZIP 更新入口", () => SettingsWindowTests.UpdatePageShowsFoundRelease(isInstalled: false), failures);
         Run("自动检查更新尊重限流冷却并在重置后恢复", AppUpdaterTests.AutoCheckRespectsRateLimitCooldownAndRecoversAfterReset, failures);
         Run("检查与下载未预期异常复位忙状态并通知界面", AppUpdaterTests.UnexpectedExceptionsResetBusyAndNotifyChanged, failures);

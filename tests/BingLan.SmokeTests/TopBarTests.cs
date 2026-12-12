@@ -22,7 +22,9 @@ public static class TopBarTests
 
     public static void Run()
     {
+        TestCaptionInteraction();
         TestDefaultsAndNormalize();
+        TestAppMenuButton();
         TestFrostedScrimRule();
         TestPersistenceAndMigration();
         TestDesktopModeOrchestration();
@@ -38,6 +40,21 @@ public static class TopBarTests
         TestTrayAccessibleFilterRules();
     }
 
+    private static void TestAppMenuButton()
+    {
+        var state = new TopBarState();
+        Assert(TopBarRules.ShowsAppMenuButton(state), "新状态的顶栏应显示冰蓝菜单按钮，方便新用户找到设置");
+        var shown = TopBarRules.LayoutSignature(state);
+        state.ShowAppMenuButton = false;
+        Assert(!TopBarRules.ShowsAppMenuButton(state), "关闭后不应显示冰蓝菜单按钮");
+        Assert(TopBarRules.LayoutSignature(state) != shown, "开关冰蓝菜单按钮应触发顶栏重建");
+
+        var app = new AppState();
+        app.TopBar.ShowAppMenuButton = false;
+        var json = System.Text.Json.JsonSerializer.Serialize(
+            BingLan.Core.Themes.ThemeRules.Export(app, "菜单按钮", new BingLan.Core.Themes.ThemeArea(0, 0, 1920, 1040), new Version(1, 2, 0)));
+        Assert(!json.Contains(nameof(TopBarState.ShowAppMenuButton), StringComparison.Ordinal), "冰蓝菜单按钮开关属于本机设置，不进主题包");
+    }
     private static void TestDefaultsAndNormalize()
     {
         var state = new TopBarState();
@@ -75,7 +92,7 @@ public static class TopBarTests
             }
             if (kind == TopBarModuleKind.Lyrics)
             {
-                Assert(!TopBarRules.IsModuleOn(state.Modules, kind), "媒体与歌词模块默认关闭（按需开启）");
+                Assert(!TopBarRules.IsModuleOn(state.Modules, kind), "正在播放模块默认关闭（按需开启）");
                 continue;
             }
             Assert(TopBarRules.IsModuleOn(state.Modules, kind), $"模块 {kind} 默认开启");
@@ -83,7 +100,6 @@ public static class TopBarTests
 
         state.VisibilityMode = (TopBarVisibilityMode)99;
         state.DisplayMode = (TopBarDisplayMode)99;
-        state.PeripheralBatterySource = (PeripheralBatterySource)99;
         state.SurfaceOpacity = 5d;
         state.SurfaceColor = "not-a-color";
         state.Height = 500d;
@@ -92,7 +108,6 @@ public static class TopBarTests
         TopBarRules.Normalize(state);
         Assert(state.VisibilityMode == TopBarVisibilityMode.ReserveTopEdge, "未知显示方式回退预留");
         Assert(state.DisplayMode == TopBarDisplayMode.FullWidth, "未知布局回退整条");
-        Assert(state.PeripheralBatterySource == PeripheralBatterySource.BatteryHub, "未知外设数据源回退 BatteryHub");
         Assert(Math.Abs(state.SurfaceOpacity - 1d) < 0.001d, "不透明度钳制到 1");
         Assert(Math.Abs(state.Height - TopBarState.MaximumHeightDip) < 0.001d, "高度钳制到上限");
         Assert(state.Modules is not null, "模块开关缺失时补默认");
@@ -122,15 +137,12 @@ public static class TopBarTests
             var state = store.Load();
             Assert(state.SchemaVersion == AppState.CurrentSchemaVersion, "新状态为当前版本");
             Assert(state.TopBar is { IsEnabled: false }, "新状态顶栏默认关闭");
-            Assert(state.TopBar.BatteryHubExecutablePath is null, "旧配置缺少外设电量程序路径时保持未配置");
 
             state.TopBar.IsEnabled = true;
             state.TopBar.MonitorDeviceName = "\\\\.\\DISPLAY2";
             state.TopBar.VisibilityMode = TopBarVisibilityMode.SmartHide;
             state.TopBar.ShowAtBottom = true;
             state.TopBar.DisplayMode = TopBarDisplayMode.Capsule;
-            state.TopBar.BatteryHubExecutablePath = @"C:\Tools\BatteryHub\BatteryHub.exe";
-            state.TopBar.PeripheralBatterySource = PeripheralBatterySource.MyFinderCache;
             state.TopBar.HideWhenDesktopIconsVisible = true;
             TopBarRules.SetModule(state.TopBar.Modules, TopBarModuleKind.Network, false);
             TopBarRules.SetModule(state.TopBar.Modules, TopBarModuleKind.Power, true);
@@ -150,10 +162,6 @@ public static class TopBarTests
             Assert(reloaded.TopBar.VisibilityMode == TopBarVisibilityMode.SmartHide, "显示方式持久化");
             Assert(reloaded.TopBar.ShowAtBottom, "底部信息条位置持久化");
             Assert(reloaded.TopBar.DisplayMode == TopBarDisplayMode.Capsule, "胶囊布局持久化");
-            Assert(reloaded.TopBar.BatteryHubExecutablePath == state.TopBar.BatteryHubExecutablePath,
-                "外设电量程序路径可从本机配置恢复");
-            Assert(reloaded.TopBar.PeripheralBatterySource == PeripheralBatterySource.MyFinderCache,
-                "外设电量数据源持久化");
             Assert(reloaded.TopBar.HideWhenDesktopIconsVisible,
                 "显示桌面图标时隐藏顶栏开关持久化");
             Assert(!TopBarRules.IsModuleOn(reloaded.TopBar.Modules, TopBarModuleKind.Network), "模块开关持久化");
@@ -909,8 +917,6 @@ public static class TopBarTests
         state.TopBar.SurfaceOpacity = 0.5d;
         state.TopBar.ShowWifiName = true;
         state.TopBar.NetworkIconOnly = true;
-        state.TopBar.BatteryHubExecutablePath = @"C:\Tools\BatteryHub\BatteryHub.exe";
-        state.TopBar.PeripheralBatterySource = PeripheralBatterySource.MyFinderCache;
         state.TopBar.HideWhenDesktopIconsVisible = true;
         state.Dock.PinnedApps.Clear();
 
@@ -931,21 +937,13 @@ public static class TopBarTests
         Assert(!json.Contains(state.TopBar.MonitorDeviceName ?? "null-marker"), "无显示器名");
         Assert(!json.Contains("ShowWifiName", StringComparison.OrdinalIgnoreCase), "主题不携带 ShowWifiName 本机设置");
         Assert(!json.Contains("NetworkIconOnly", StringComparison.OrdinalIgnoreCase), "主题不携带 NetworkIconOnly 本机设置");
-        Assert(!json.Contains("BatteryHub.exe", StringComparison.OrdinalIgnoreCase)
-            && !json.Contains(nameof(TopBarState.BatteryHubExecutablePath), StringComparison.Ordinal),
-            "主题不携带本机外设电量程序路径");
         Assert(!json.Contains(nameof(TopBarState.HideWhenDesktopIconsVisible), StringComparison.Ordinal),
             "主题不携带显示桌面图标时隐藏顶栏本机设置");
-        Assert(!json.Contains(nameof(TopBarState.PeripheralBatterySource), StringComparison.Ordinal)
-            && !json.Contains(nameof(PeripheralBatterySource.MyFinderCache), StringComparison.Ordinal),
-            "主题不携带外设电量本机数据源设置");
 
         var target = new TopBarState();
         target.MonitorDeviceName = "\\\\.\\DISPLAY7";
         target.ShowWifiName = false;
         target.NetworkIconOnly = false;
-        target.BatteryHubExecutablePath = @"D:\Tools\BatteryHub\BatteryHub.exe";
-        target.PeripheralBatterySource = PeripheralBatterySource.BatteryHub;
         target.HideWhenDesktopIconsVisible = false;
         ThemeRules.ApplyTopBar(package, target);
         Assert(target.IsEnabled, "导入顶栏开关");
@@ -957,8 +955,6 @@ public static class TopBarTests
         Assert(target.MonitorDeviceName == "\\\\.\\DISPLAY7", "导入不动显示器");
         Assert(target.ShowWifiName == false, "导入不动本机 ShowWifiName 设置");
         Assert(target.NetworkIconOnly == false, "导入不动本机 NetworkIconOnly 设置");
-        Assert(target.BatteryHubExecutablePath == @"D:\Tools\BatteryHub\BatteryHub.exe", "导入主题保留本机外设电量程序路径");
-        Assert(target.PeripheralBatterySource == PeripheralBatterySource.BatteryHub, "导入主题保留本机外设电量数据源");
         Assert(!target.HideWhenDesktopIconsVisible, "导入主题保留本机显示桌面图标隐藏设置");
 
         // 旧主题（无顶栏字段）导入：关闭顶栏、保留本机模块开关。
@@ -1578,6 +1574,47 @@ public static class TopBarTests
             singleOverflow, item => item.Bounds, chevronBounds: chevron);
         Assert(filteredWithChevron.Select(item => item.Id).SequenceEqual(["pinned-main"]),
             "仅有单个折叠区图标时，命中已知折叠箭头矩形应被排除，避免点击弹出原生托盘");
+    }
+
+    private static void TestCaptionInteraction()
+    {
+        var state = new TopBarCaptionInteraction();
+        Assert(!state.Update(true, false, false), "中间悬停展开后保持显示");
+        Assert(!state.Update(true, false, false) && !state.IsEngaged, "被动停留不解除窗口标题按钮保护");
+        Assert(state.Update(true, true, false), "悬停后移到浏览器关闭按钮时立即让开");
+        Assert(state.Update(true, true, false), "指针仍在标题按钮区时保持让位");
+        Assert(!state.Update(true, false, false), "沿顶边滑回安全区域后允许正常停留唤出");
+        long? revealSince = null;
+        Assert(!TopBarRevealRules.ShouldTriggerRevealAfterDwell(true, true, false, ref revealSince, false, 1000),
+            "返回安全顶边后从头等待，避免立刻闪现");
+        Assert(!TopBarRevealRules.ShouldTriggerRevealAfterDwell(true, true, false, ref revealSince, false, 1200),
+            "不足正常唤出延迟时保持收起");
+        Assert(TopBarRevealRules.ShouldTriggerRevealAfterDwell(true, true, false, ref revealSince, false, 1350),
+            "正常停留后重新展开");
+        Assert(state.Update(true, true, false), "重新展开后仍保护标题按钮");
+        state.Update(false, false, false);
+        Assert(!state.IsEngaged, "移开后清除本次使用意图");
+        state.Engage();
+        Assert(!state.Update(true, true, false), "主动操作控件后可直接使用右侧模块");
+        state.Reset();
+        Assert(!state.Update(true, true, true), "菜单或浮层打开期间不因右上角避让而中断操作");
+        state.Reset();
+        Assert(state.Update(true, true, false), "新窗口或布局变更后恢复按钮避让");
+
+        var secondaryBar = new PixelRect(-2560, -1440, 0, -1400);
+        var secondaryWindow = new PixelRect(-2560, -1440, -320, 0);
+        var span = TopBarRevealRules.ComputeCaptionButtonExclusion(secondaryWindow, secondaryBar, 240);
+        Assert(span == (-560, -320), "负坐标副屏150%缩放按实际窗口右缘避让");
+        Assert(!TopBarRevealRules.IsInRevealZone(-330, -1440, secondaryBar, 3, span), "副屏关闭按钮不触发顶栏");
+        Assert(TopBarRevealRules.IsInRevealZone(-100, -1440, secondaryBar, 3, span), "副屏窗口右侧未覆盖区域仍可正常唤出");
+        Assert(TopBarRevealRules.CaptionSafeBounds(new PixelRect(0, 0, 1920, 32), (1760, 1920))
+            == new PixelRect(0, 0, 1760, 32), "右端按钮区外的连续区域供完整模块排布");
+        Assert(TopBarRevealRules.CaptionSafeBounds(secondaryBar, span)
+            == new PixelRect(-2560, -1440, -560, -1400), "副屏按窗口实际右缘保留较大的左侧区域");
+        Assert(TopBarRevealRules.CaptionSafeBounds(new PixelRect(0, 0, 1920, 32), (400, 560))
+            == new PixelRect(560, 0, 1920, 32), "窗口标题按钮位于屏幕中部时可使用右侧更大的连续区域");
+        Assert(TopBarRevealRules.CaptionSafeBounds(secondaryBar, null) == secondaryBar,
+            "没有重叠窗口时使用完整顶栏");
     }
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]

@@ -25,7 +25,10 @@ public enum DesktopComponentKind
     PeripheralBattery,
 
     /// <summary>Countdown, pomodoro cycle and repeating reminders, one standalone card.</summary>
-    FocusAssistant
+    FocusAssistant,
+
+    /// <summary>The overview card's apps kept on the desktop as a large icon board.</summary>
+    ResidentLauncher
 }
 
 public enum DesktopInformationDensity
@@ -126,6 +129,9 @@ public sealed class DesktopComponentState
     /// <summary>The resting line of the bar styles; the curve style has none.</summary>
     public bool ShowSpectrumBaseline { get; set; } = true;
 
+    /// <summary>Draws the spectrum in rainbow colours across its width instead of the card's text colour.</summary>
+    public bool SpectrumRainbow { get; set; }
+
     /// <summary>How thick that line is, from 1 to 6 DIPs.</summary>
     public double SpectrumBaselineThickness
     {
@@ -140,16 +146,34 @@ public sealed class DesktopComponentState
         set => _spectrumOpacity = DesktopExperienceRules.CoerceSpectrumOpacity(value);
     }
 
+    /// <summary>The grid size of a tile card; null keeps the free size the card had before tiles.</summary>
+    public CardTile? Tile { get; set; }
+
+    /// <summary>Which layout the card uses at its tile; see <see cref="CardTileRules.StyleCount"/>.</summary>
+    public int TileStyle { get; set; }
+
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 public sealed class DesktopExperienceState
 {
+    private double _cardScale = CardTileRules.DefaultCardScale;
+
     public DesktopLayoutPreset ActivePreset { get; set; } =
         DesktopLayoutPreset.QuietInformation;
     public List<DesktopComponentState> Components { get; set; } =
         DesktopExperienceRules.CreateDefaultComponents();
+
+    /// <summary>
+    /// Size of tile cards on this screen relative to Windows display scaling (0.75–1.5, default 1).
+    /// Machine-local: not part of a theme.
+    /// </summary>
+    public double CardScale
+    {
+        get => _cardScale;
+        set => _cardScale = CardTileRules.CoerceCardScale(value);
+    }
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtensionData { get; set; }
@@ -176,6 +200,12 @@ public static class DesktopExperienceRules
     public const double DefaultPerformanceCardHeight = 86d;
     public const double DefaultPeripheralBatteryCardHeight = 128d;
     public const double DefaultFocusAssistantCardHeight = 196d;
+    /// <summary>Right of the default card column and file box, so turning it on covers neither.</summary>
+    public const double DefaultResidentLauncherLeft = 960d;
+    public const double DefaultResidentLauncherWidth = 760d;
+    public const double DefaultResidentLauncherHeight = 470d;
+    public const double ResidentLauncherMinWidth = 240d;
+    public const double ResidentLauncherMinHeight = 160d;
 
     /// <summary>Ring diameter of the focus card's dial.</summary>
     public const double FocusAssistantRingSize = 96d;
@@ -217,7 +247,8 @@ public static class DesktopExperienceRules
         DesktopComponentKind.AudioVisualizer,
         DesktopComponentKind.QuickLaunch,
         DesktopComponentKind.PeripheralBattery,
-        DesktopComponentKind.FocusAssistant
+        DesktopComponentKind.FocusAssistant,
+        DesktopComponentKind.ResidentLauncher
     ];
 
     public static DesktopExperienceState CreateDefault() => new()
@@ -236,7 +267,8 @@ public static class DesktopExperienceRules
             IsVisible = kind is not DesktopComponentKind.AudioVisualizer and
                 not DesktopComponentKind.QuickLaunch and
                 not DesktopComponentKind.PeripheralBattery and
-                not DesktopComponentKind.FocusAssistant,
+                not DesktopComponentKind.FocusAssistant and
+                not DesktopComponentKind.ResidentLauncher,
             Placement = kind switch
             {
                 DesktopComponentKind.TimeDate => Placement(92, 92, 328, 166),
@@ -250,6 +282,8 @@ public static class DesktopExperienceRules
                     Placement(536, 517, 328, DefaultPeripheralBatteryCardHeight),
                 DesktopComponentKind.FocusAssistant =>
                     Placement(536, 270, 328, DefaultFocusAssistantCardHeight),
+                DesktopComponentKind.ResidentLauncher =>
+                    Placement(DefaultResidentLauncherLeft, 92, DefaultResidentLauncherWidth, DefaultResidentLauncherHeight),
                 _ => new WindowPlacement()
             }
         };
@@ -259,6 +293,14 @@ public static class DesktopExperienceRules
             state.Appearance.HeaderOpacity = 0d;
             state.CornerRadius = 0d;
             state.Appearance.TextColor = "#FFFFFF";
+        }
+        else if (kind == DesktopComponentKind.ResidentLauncher)
+        {
+            var look = DesktopStyleRules.ComponentLook(kind, new DesktopStyleState(), 0d);
+            state.Appearance.BackgroundColor = look.BackgroundColor;
+            state.Appearance.BackgroundOpacity = look.BackgroundOpacity;
+            state.Appearance.TextColor = look.TextColor;
+            state.CornerRadius = 22d;
         }
         return state;
     }
@@ -304,6 +346,7 @@ public static class DesktopExperienceRules
             {
                 component.Density = DesktopInformationDensity.Standard;
             }
+            CardTileRules.Normalize(component);
         }
 
         state.Components = ComponentOrder
@@ -727,6 +770,7 @@ public static class DesktopExperienceRules
         DesktopComponentKind.QuickLaunch => "快捷入口",
         DesktopComponentKind.PeripheralBattery => "外设电量",
         DesktopComponentKind.FocusAssistant => "计时",
+        DesktopComponentKind.ResidentLauncher => "常驻总览卡",
         _ => kind.ToString()
     };
 
