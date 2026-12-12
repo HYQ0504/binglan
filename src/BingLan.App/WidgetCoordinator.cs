@@ -3687,7 +3687,7 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
         return string.Empty;
     }
 
-    private async void OnDesktopDoubleClickDetected(int x, int y)
+    private async void OnDesktopDoubleClickDetected(DesktopDoubleClickEvidence evidence)
     {
         if (_isExiting
             || _exitRequested
@@ -3703,7 +3703,11 @@ RunTeardownStep("WidgetCoordinator.FinalizeSessionEnd", "Dock", _dock.Dispose);
         _isHandlingDesktopDoubleClick = true;
         try
         {
-            if (!await _desktopBlankHitTester.IsDesktopBlankAtAsync(x, y))
+            if (!await _desktopBlankHitTester.IsDesktopBlankAtAsync(
+                    evidence.X,
+                    evidence.Y,
+                    evidence.FirstHitWindow,
+                    evidence.SecondHitWindow))
             {
                 return;
             }

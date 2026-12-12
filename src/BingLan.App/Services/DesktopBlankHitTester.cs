@@ -21,7 +21,11 @@ internal sealed class DesktopBlankHitTester
     // Ensures a frozen Explorer cannot accumulate hung STA probe threads.
     private int _activeProbeCount;
 
-    internal async Task<bool> IsDesktopBlankAtAsync(int x, int y)
+    internal async Task<bool> IsDesktopBlankAtAsync(
+        int x,
+        int y,
+        nint firstClickWindow = 0,
+        nint secondClickWindow = 0)
     {
         // Gate 1: No modifier keys held, no system menu or Win32 popup menu active,
         // and no true full-screen application running.
@@ -58,6 +62,16 @@ internal sealed class DesktopBlankHitTester
 
         var point = new DockNativeMethods.NativePoint { X = x, Y = y };
 
+        // Gate 2b: both presses must have landed on the desktop surface. Doubling the title bar
+        // of a window maximises or restores it on the second press, and the window then slides
+        // out from under the cursor; a live window hit would call that freed-up point a blank
+        // desktop and toggle the icons while the user only resized a window.
+        if (!IsClickTimeDesktopHit(firstClickWindow, shellProcessId)
+            || !IsClickTimeDesktopHit(secondClickWindow, shellProcessId))
+        {
+            return false;
+        }
+
         // Gate 3: Point under cursor must hit Explorer's desktop hierarchy (not BingLan,
         // not another app, not a file-rename Edit box, not a CabinetWClass folder window).
         var hitWindow = DesktopDoubleClickNativeMethods.WindowFromPoint(point);
@@ -92,6 +106,10 @@ internal sealed class DesktopBlankHitTester
         // Visible or undetermined icon lists require an affirmative MSAA blank hit.
         return await ProbeBlankDesktopViaMsaaAsync(point, shellProcessId);
     }
+
+    // 0 means the watcher could not capture the window for that press; the guard is skipped then.
+    private static bool IsClickTimeDesktopHit(nint window, uint shellProcessId) =>
+        window == 0 || TryValidateDesktopWindowHierarchy(window, shellProcessId, out _);
 
     private static bool? ReadIconListVisibility(nint desktopView, uint shellProcessId)
     {

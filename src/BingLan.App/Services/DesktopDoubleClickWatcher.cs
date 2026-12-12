@@ -6,6 +6,18 @@ using BingLan.Core.Desktop;
 namespace BingLan.App.Services;
 
 /// <summary>
+/// The window under the cursor for both presses of a matched double-click, captured on the
+/// raw-input thread at the moment of each press. Windows maximises or restores the clicked
+/// window on the second press, which can move it off the cursor; asking live afterwards then
+/// reports bare desktop, so the click-time answers are the only reliable evidence.
+/// </summary>
+internal readonly record struct DesktopDoubleClickEvidence(
+    int X,
+    int Y,
+    nint FirstHitWindow,
+    nint SecondHitWindow);
+
+/// <summary>
 /// Opt-in Raw Input (<c>RIDEV_INPUTSINK</c>) listener running on a dedicated background
 /// Win32 message thread so high-polling-rate mice never press the WPF UI thread.
 /// Created only when enabled; ignores everything except <c>RI_MOUSE_LEFT_BUTTON_DOWN</c>
@@ -34,6 +46,7 @@ internal sealed class DesktopDoubleClickWatcher : IDisposable
     private nint _hwnd;
     private bool _rawInputRegistered;
     private DesktopClickStamp? _pendingClick;
+    private nint _pendingHitWindow;
     private int _started;
     private int _disposed;
 
@@ -45,7 +58,7 @@ internal sealed class DesktopDoubleClickWatcher : IDisposable
         _windowProc = WndProc;
     }
 
-    internal event Action<int, int>? DoubleClickDetected;
+    internal event Action<DesktopDoubleClickEvidence>? DoubleClickDetected;
 
     internal bool IsRegistered => Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _rawInputRegistered);
 
@@ -304,18 +317,25 @@ internal sealed class DesktopDoubleClickWatcher : IDisposable
             maxInterval,
             cx,
             cy);
+
+        // Capture the window under the cursor while the presses are still current: a title-bar
+        // double-click resizes the window and would otherwise erase this evidence.
+        var firstHitWindow = _pendingHitWindow;
+        var hitWindow = DesktopDoubleClickNativeMethods.WindowFromPoint(point);
         _pendingClick = decision.NextPendingClick;
+        _pendingHitWindow = hitWindow;
 
         if (!decision.IsDoubleClick)
         {
             return;
         }
 
+        var evidence = new DesktopDoubleClickEvidence(point.X, point.Y, firstHitWindow, hitWindow);
         _ = _dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
             if (Volatile.Read(ref _disposed) == 0)
             {
-                DoubleClickDetected?.Invoke(point.X, point.Y);
+                DoubleClickDetected?.Invoke(evidence);
             }
         });
     }
