@@ -17,9 +17,19 @@ public sealed record DockItem(
 {
     public DockPinnedApp? TrayApp { get; init; }
     public bool IsRunningInBackground { get; init; }
+
+    /// <summary>Whether the app owns a notification-area icon, i.e. it stays alive after its window closes.</summary>
+    public bool HasTrayIcon { get; init; }
+
     public bool IsInRunningSection { get; init; } = Pinned is null;
     public bool IsPinned => Pinned is not null;
-    public bool IsRunning => Group is not null || IsRunningInBackground || TrayApp is not null;
+
+    /// <summary>
+    /// The dot means "there is something to come back to": a window, or a tray icon that reopens
+    /// the app. A bare background process (such as a browser extension host started by an updater
+    /// service) offers neither, so it stays a plain pin, matching the Windows taskbar.
+    /// </summary>
+    public bool IsRunning => Group is not null || TrayApp is not null || HasTrayIcon;
     public DockPinnedApp? LaunchTarget => Pinned ?? TrayApp;
     public string RunningOrderKey
     {
@@ -174,7 +184,7 @@ public static class DockItemComposer
                 var item = items[exactOwner];
                 if (item.Group is null)
                 {
-                    items[exactOwner] = item with { IsRunningInBackground = true };
+                    items[exactOwner] = item with { IsRunningInBackground = true, HasTrayIcon = true };
                 }
             }
             else if (hiddenApps?.Any(hidden => hidden.ExecutablePath is { Length: > 0 } hiddenPath
