@@ -48,6 +48,16 @@ public partial class FileBoxWindow
         && (!IsEdgeDocked || IsEdgeDockExpanded);
 
     /// <summary>
+    /// True while a modal confirmation such as "删除到回收站" is open. The dialog is owned by the
+    /// card and sits just above it, so the card must keep the boost even after the pointer leaves:
+    /// otherwise the whole stack drops back to the desktop layer and an ordinary window the user
+    /// only moved the pointer over covers the dialog and its buttons. The unclaimed-desktop box
+    /// needs this most, because it is excluded from the expanded-box rule and is otherwise only
+    /// raised while the pointer is on it.
+    /// </summary>
+    internal bool IsModalInteractionOpen => _modalDialogDepth > 0;
+
+    /// <summary>
     /// Whether the box currently reads as open on screen. The folded state flag flips as soon as
     /// a collapse starts, but the window stays full height for the whole fold animation, and a
     /// rebuild or an interrupted animation can leave it tall even after the flag flipped. Judging

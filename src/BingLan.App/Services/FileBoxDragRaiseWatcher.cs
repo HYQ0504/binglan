@@ -265,7 +265,9 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
                     continue;
                 }
 
-                if (needAll || handle == hovered || box.ShouldRaiseWhileExpanded)
+                // 模态确认框（删除到回收站等）开着时也要守住：确认框挂在盒子窗口上，
+                // 盒子一回落桌面层，确认框就跟着被普通窗口压住，按钮点不到。
+                if (needAll || handle == hovered || box.ShouldRaiseWhileExpanded || box.IsModalInteractionOpen)
                 {
                     desired[handle] = box;
                 }
