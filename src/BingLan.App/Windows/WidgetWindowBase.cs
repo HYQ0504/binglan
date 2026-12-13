@@ -2239,6 +2239,17 @@ public class WidgetWindowBase : Window
         // 置顶摆放必须解除“保持桌面层顺序”，否则后续每个 WM_WINDOWPOSCHANGING 都会被塞
         // SWP_NOZORDER，之后想再抬到 topmost 带就抬不动了。
         _keepRaisedDesktopOrder = topmost ? false : keepDesktopOrder;
+        OnRaisedAboveDesktop();
+    }
+
+    /// <summary>
+    /// Called right after the card was pushed to the front of its band. Popups the card owns (the
+    /// right-click menu) have to be lifted again here: both end up in the topmost band, and whichever
+    /// was placed last wins, so a card that gets re-raised while its menu is open lands on top of the
+    /// menu and hides it until the menu closes.
+    /// </summary>
+    protected virtual void OnRaisedAboveDesktop()
+    {
     }
 
     /// <summary>

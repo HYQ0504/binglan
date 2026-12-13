@@ -4732,13 +4732,29 @@ else if (Equals(item.Tag, "OpenWith"))
     private void OnContextMenuTopmostTick(object? sender, EventArgs e) => RaiseContextMenu();
 
     /// <summary>
-    /// Lifts the open menu into the topmost band while it is not there yet. Once it is there the
-    /// card stops competing for the top of that band, so no per-tick raising is needed.
+    /// The card just moved to the front of the topmost band, which would put it in front of its own
+    /// open menu. Lift the menu again immediately so it never spends even one frame behind the card.
     /// </summary>
-    private void RaiseContextMenu()
+    protected override void OnRaisedAboveDesktop()
+    {
+        base.OnRaisedAboveDesktop();
+        RaiseContextMenu(force: true);
+    }
+
+    /// <summary>
+    /// Lifts the open menu into the topmost band while it is not there yet. Once it is there the
+    /// card stops competing for the top of that band, so no per-tick raising is needed — except
+    /// when the card itself was re-raised in the meantime (see <paramref name="force"/>).
+    /// </summary>
+    private void RaiseContextMenu(bool force = false)
     {
         var handle = _contextMenuHandle;
-        if (handle == 0 || NativeMethods.IsTopmostWindow(handle) || !DockNativeMethods.IsWindowVisible(handle))
+        if (handle == 0 || !DockNativeMethods.IsWindowVisible(handle))
+        {
+            return;
+        }
+
+        if (!force && NativeMethods.IsTopmostWindow(handle))
         {
             return;
         }
