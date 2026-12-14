@@ -115,7 +115,7 @@ public sealed partial class PeripheralBatteryWidgetWindow : WidgetWindowBase
         var rendered = DesktopStyleRules.ResolveRenderedCard(component, CurrentStyle);
         BodySurface.Background = AccessibilityThemeManager.IsHighContrastEnabled
             ? SystemColors.WindowBrush
-            : CreateFrozenBrush(rendered.BackgroundColor, rendered.BackgroundOpacity);
+            : CardBackingBrush(rendered.BackgroundColor, rendered.BackgroundOpacity, component.Appearance.TextColor);
         ApplyRenderedSurfaceOverrides(rendered);
         ApplyEffectiveCardShadow(rendered.EffectiveShadow);
 
@@ -135,9 +135,9 @@ public sealed partial class PeripheralBatteryWidgetWindow : WidgetWindowBase
         PeripheralBatteryUpdatedText.Foreground = secondaryBrush;
 
         PeripheralBatteryCard.Padding = GetCardPadding(component.Density);
-        PeripheralBatteryTitleText.FontSize = 13.5d * component.FontScale;
+        PeripheralBatteryTitleText.FontSize = 13d * component.FontScale;
         PeripheralBatteryUpdatedText.FontSize = 11d * component.FontScale;
-        PeripheralBatteryStatusText.FontSize = 10.5d * component.FontScale;
+        PeripheralBatteryStatusText.FontSize = 11d * component.FontScale;
         PeripheralBatteryHeaderRow.Visibility = component.ShowPeripheralBatteryHeader
             ? Visibility.Visible
             : Visibility.Collapsed;

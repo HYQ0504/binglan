@@ -18,7 +18,13 @@ public partial class SettingsWindow
     private bool _updatingTopBarVisualEditor;
     private Point _topBarDragStartPoint;
     private TopBarModuleKind? _topBarDragCandidate;
-    private int _batteryHubChoiceVersion;
+
+    internal void ShowAppMenuSettings()
+    {
+        SelectTopBarModule(TopBarModuleKind.AppMenu);
+        TopBarAppMenuButtonCheckBox.Focus();
+        TopBarAppMenuRow.BringIntoView();
+    }
 
     public void SelectTopBarModule(TopBarModuleKind kind)
     {
@@ -60,21 +66,10 @@ public partial class SettingsWindow
             TopBarVisualRightHost.Children.Clear();
             TopBarVisualHiddenHost.Children.Clear();
 
-            var (leftOrder, rightOrder) = TopBarRules.ResolveOrder(state);
+            var (leftOrder, rightOrder) = TopBarRules.ArrangeOrder(state);
             var searchCentered = TopBarRules.EffectiveSearchPlacement(state) == TopBarSearchPlacement.CenterBar;
 
-            foreach (var kind in leftOrder.Where(IsTopBarOrderModuleAvailable))
-            {
-                if (TopBarRules.IsModuleOn(state.Modules, kind))
-                {
-                    TopBarVisualLeftHost.Children.Add(BuildVisualModulePill(kind, TopBarModuleSide.Left, enabled: true, out var selectButton));
-                    pillButtons[kind] = selectButton;
-                }
-            }
-            if (TopBarVisualLeftHost.Children.Count == 0)
-            {
-                TopBarVisualLeftHost.Children.Add(BuildZonePlaceholder("左侧（可拖入）"));
-            }
+            FillSide(TopBarVisualLeftHost, TopBarModuleSide.Left, "左侧（可拖入）");
 
             if (searchCentered && TopBarRules.IsModuleOn(state.Modules, TopBarModuleKind.Search))
             {
@@ -86,22 +81,30 @@ public partial class SettingsWindow
                 TopBarVisualCenterHost.Children.Add(BuildZonePlaceholder("居中留白（可拖入搜索）"));
             }
 
-            foreach (var kind in rightOrder.Where(IsTopBarOrderModuleAvailable))
+            FillSide(TopBarVisualRightHost, TopBarModuleSide.Right, "右侧（可拖入）");
+
+            TopBarAppMenuButtonCheckBox.IsChecked = TopBarRules.ShowsAppMenuButton(state);
+            LoadTopBarAppMenuPosition(state);
+
+            void FillSide(System.Windows.Controls.Panel host, TopBarModuleSide side, string placeholder)
             {
-                if (TopBarRules.IsModuleOn(state.Modules, kind))
+                foreach (var kind in side == TopBarModuleSide.Left ? leftOrder : rightOrder)
                 {
-                    TopBarVisualRightHost.Children.Add(BuildVisualModulePill(kind, TopBarModuleSide.Right, enabled: true, out var selectButton));
-                    pillButtons[kind] = selectButton;
+                    if (IsTopBarModuleVisible(state, kind))
+                    {
+                        host.Children.Add(BuildVisualModulePill(kind, side, enabled: true, out var selectButton));
+                        pillButtons[kind] = selectButton;
+                    }
                 }
-            }
-            if (TopBarVisualRightHost.Children.Count == 0)
-            {
-                TopBarVisualRightHost.Children.Add(BuildZonePlaceholder("右侧（可拖入）"));
+                if (host.Children.Count == 0)
+                {
+                    host.Children.Add(BuildZonePlaceholder(placeholder));
+                }
             }
 
             foreach (var kind in TopBarRules.ModuleOrder.Where(IsTopBarOrderModuleAvailable))
             {
-                if (!TopBarRules.IsModuleOn(state.Modules, kind))
+                if (!TopBarRules.IsModuleOn(state, kind))
                 {
                     TopBarVisualHiddenHost.Children.Add(BuildVisualModulePill(kind, side: null, enabled: false, out var selectButton));
                     pillButtons[kind] = selectButton;
@@ -122,7 +125,7 @@ public partial class SettingsWindow
             SetTopBarSearchCustomUrlError(null);
             UpdateTopBarSearchEngineUi(state);
 
-            LoadSelectedTopBarModuleDetails(state);
+            LoadSelectedTopBarModuleDetails(state, leftOrder, rightOrder);
         }
         finally
         {
@@ -133,6 +136,44 @@ public partial class SettingsWindow
         {
             focusTarget.Focus();
         }
+    }
+
+    private void LoadTopBarAppMenuPosition(TopBarState state)
+    {
+        var (leftOrder, rightOrder) = TopBarRules.ResolveOrder(state);
+        var placement = TopBarRules.AppMenuPlacement(state);
+        TopBarAppMenuPositionComboBox.Items.Clear();
+        foreach (var side in new[] { TopBarModuleSide.Left, TopBarModuleSide.Right })
+        {
+            var order = side == TopBarModuleSide.Left ? leftOrder : rightOrder;
+            var sideName = side == TopBarModuleSide.Left ? "左侧" : "右侧";
+            for (var index = 0; index <= order.Count; index++)
+            {
+                var label = index == 0 ? $"{sideName}最前"
+                    : index == order.Count ? $"{sideName}末尾"
+                    : $"{sideName} · {TopBarRules.ModuleLabel(order[index - 1])}之后";
+                var item = new ComboBoxItem { Content = label, Tag = (side, index) };
+                TopBarAppMenuPositionComboBox.Items.Add(item);
+                if (placement == (side, index))
+                {
+                    TopBarAppMenuPositionComboBox.SelectedItem = item;
+                }
+            }
+        }
+        TopBarAppMenuPositionComboBox.IsEnabled = TopBarRules.ShowsAppMenuButton(state);
+    }
+
+    private void TopBarAppMenuPosition_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingTopBar || _updatingTopBarVisualEditor || _topBarState is not { } state
+            || TopBarAppMenuPositionComboBox.SelectedItem is not ComboBoxItem { Tag: ValueTuple<TopBarModuleSide, int> placement })
+        {
+            return;
+        }
+        TopBarRules.PlaceModule(state, TopBarModuleKind.AppMenu, placement.Item1, placement.Item2);
+        _selectedTopBarModule = TopBarModuleKind.AppMenu;
+        LoadTopBarVisualEditor();
+        ApplyTopBarChange("已调整冰蓝菜单按钮位置");
     }
 
     private TextBlock BuildZonePlaceholder(string text)
@@ -165,16 +206,29 @@ public partial class SettingsWindow
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        var icon = new TextBlock
+        if (kind == TopBarModuleKind.AppMenu)
         {
-            Text = PreviewGlyphForModule(kind),
-            FontFamily = TopBarPreviewIconFont,
-            FontSize = 12,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 5, 0)
-        };
-        icon.SetResourceReference(TextBlock.ForegroundProperty, selected ? "SettingsCardSelectedTextBrush" : "IceInkBrush");
-        labelContent.Children.Add(icon);
+            labelContent.Children.Add(new Image
+            {
+                Source = SettingsBrandIcon.Source,
+                Width = 16,
+                Height = 16,
+                Margin = new Thickness(0, 0, 5, 0)
+            });
+        }
+        else
+        {
+            var icon = new TextBlock
+            {
+                Text = PreviewGlyphForModule(kind),
+                FontFamily = TopBarPreviewIconFont,
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 5, 0)
+            };
+            icon.SetResourceReference(TextBlock.ForegroundProperty, selected ? "SettingsCardSelectedTextBrush" : "IceInkBrush");
+            labelContent.Children.Add(icon);
+        }
 
         var title = new TextBlock
         {
@@ -258,7 +312,7 @@ public partial class SettingsWindow
             Tag = (Kind: kind, Side: side),
             Child = content,
             ToolTip = enabled
-                ? $"{label}（点击调整样式，拖动可排序或移到另一侧）"
+                ? $"{label}（点击设置，拖动可排序或移到另一侧）"
                 : $"{label}（点击或拖回上方顶栏即可启用）"
         };
         pill.SetResourceReference(Border.BackgroundProperty, selected ? "SettingsCardSelectedBrush" : "SettingsSurfaceBrush");
@@ -338,7 +392,7 @@ public partial class SettingsWindow
                 pill.SetResourceReference(Border.BorderBrushProperty, selected ? "SettingsCardSelectedBorderBrush" : "SettingsSurfaceBorderBrush");
                 if (TryReadDraggedModule(args, out var dragged) && dragged != kind)
                 {
-                    DropTopBarModuleBefore(dragged, targetSide, kind);
+                    DropTopBarModule(dragged, targetSide, kind);
                 }
             };
         }
@@ -433,7 +487,7 @@ public partial class SettingsWindow
         ResetZoneBorder(sender);
         if (TryReadDraggedModule(e, out var kind))
         {
-            DropTopBarModuleToSideEnd(kind, TopBarModuleSide.Left);
+            DropTopBarModule(kind, TopBarModuleSide.Left);
         }
     }
 
@@ -443,7 +497,7 @@ public partial class SettingsWindow
         ResetZoneBorder(sender);
         if (TryReadDraggedModule(e, out var kind))
         {
-            DropTopBarModuleToSideEnd(kind, TopBarModuleSide.Right);
+            DropTopBarModule(kind, TopBarModuleSide.Right);
         }
     }
 
@@ -458,7 +512,7 @@ public partial class SettingsWindow
 
         _selectedTopBarModule = TopBarModuleKind.Search;
         state.Modules.Search = true;
-        state.SearchPlacement = TopBarSearchPlacement.CenterBar;
+        TopBarRules.SetSearchPlacement(state, TopBarSearchPlacement.CenterBar);
         TopBarRules.Normalize(state);
         LoadTopBarVisualEditor();
         ApplyTopBarChange("已将“搜索”设回居中搜索条");
@@ -474,7 +528,7 @@ public partial class SettingsWindow
         }
     }
 
-    private void DropTopBarModuleBefore(TopBarModuleKind dragged, TopBarModuleSide targetSide, TopBarModuleKind anchor)
+    private void DropTopBarModule(TopBarModuleKind dragged, TopBarModuleSide targetSide, TopBarModuleKind? before = null)
     {
         if (_topBarState is not { } state)
         {
@@ -482,36 +536,14 @@ public partial class SettingsWindow
         }
 
         _selectedTopBarModule = dragged;
-        TopBarRules.SetModule(state.Modules, dragged, true);
-        if (dragged == TopBarModuleKind.Search)
-        {
-            state.SearchPlacement = TopBarSearchPlacement.SideIcon;
-        }
-
-        var (left, right) = TopBarRules.ResolveOrder(state);
-        var list = (targetSide == TopBarModuleSide.Left ? left : right).ToList();
-        list.Remove(dragged);
-        var anchorIndex = list.IndexOf(anchor);
-        var insertIndex = anchorIndex >= 0 ? anchorIndex : list.Count;
-
-        TopBarRules.PlaceModule(state, dragged, targetSide, insertIndex);
+        TopBarRules.SetModule(state, dragged, true);
+        var (left, right) = TopBarRules.ArrangeOrder(state);
+        var order = targetSide == TopBarModuleSide.Left ? left : right;
+        order.Remove(dragged);
+        var index = before is { } anchor ? order.IndexOf(anchor) : -1;
+        TopBarRules.PlaceModule(state, dragged, targetSide, index < 0 ? order.Count : index);
         LoadTopBarVisualEditor();
         ApplyTopBarChange($"已调整“{TopBarRules.ModuleLabel(dragged)}”位置");
-    }
-
-    private void DropTopBarModuleToSideEnd(TopBarModuleKind dragged, TopBarModuleSide targetSide)
-    {
-        if (_topBarState is not { } state)
-        {
-            return;
-        }
-
-        _selectedTopBarModule = dragged;
-        TopBarRules.SetModule(state.Modules, dragged, true);
-        TopBarRules.PlaceModule(state, dragged, targetSide, int.MaxValue);
-        LoadTopBarVisualEditor();
-        var sideText = targetSide == TopBarModuleSide.Left ? "左侧" : "右侧";
-        ApplyTopBarChange($"已将“{TopBarRules.ModuleLabel(dragged)}”放到{sideText}");
     }
 
     private void SetTopBarModuleEnabled(TopBarModuleKind kind, bool enabled, bool restoreFocus = false)
@@ -522,18 +554,20 @@ public partial class SettingsWindow
         }
 
         _selectedTopBarModule = kind;
-        TopBarRules.SetModule(state.Modules, kind, enabled);
+        TopBarRules.SetModule(state, kind, enabled);
         LoadTopBarVisualEditor(focusModule: restoreFocus ? kind : null);
         ApplyTopBarChange(enabled
             ? $"已显示“{TopBarRules.ModuleLabel(kind)}”"
             : $"已隐藏“{TopBarRules.ModuleLabel(kind)}”");
     }
 
-    private void LoadSelectedTopBarModuleDetails(TopBarState state)
+    private void LoadSelectedTopBarModuleDetails(
+        TopBarState state, IReadOnlyList<TopBarModuleKind> left, IReadOnlyList<TopBarModuleKind> right)
     {
         var kind = _selectedTopBarModule;
         var label = TopBarRules.ModuleLabel(kind);
-        var enabled = TopBarRules.IsModuleOn(state.Modules, kind);
+        var enabled = TopBarRules.IsModuleOn(state, kind);
+        var onLeft = left.Contains(kind);
         var searchCentered = kind == TopBarModuleKind.Search
             && TopBarRules.EffectiveSearchPlacement(state) == TopBarSearchPlacement.CenterBar;
 
@@ -542,15 +576,13 @@ public partial class SettingsWindow
             ? "当前已隐藏；开启开关或拖回上方顶栏即可显示"
             : searchCentered
                 ? "当前位于顶栏居中位置"
-                : BuildLocationSummary(state, kind);
+                : onLeft ? "当前位于左侧区域（可拖拽调整顺序）" : "当前位于右侧区域（可拖拽调整顺序）";
         TopBarSelectedModuleEnabledCheckBox.IsChecked = enabled;
 
         var orderable = enabled && !searchCentered;
         if (orderable)
         {
-            var (left, right) = TopBarRules.ResolveOrder(state);
-            var onLeft = left.Contains(kind);
-            var sideList = (onLeft ? left : right).Where(IsTopBarOrderModuleAvailable).ToArray();
+            var sideList = (onLeft ? left : right).Where(item => IsTopBarModuleVisible(state, item)).ToArray();
             var idx = Array.IndexOf(sideList, kind);
             TopBarSelectedMoveLeftButton.Visibility = Visibility.Visible;
             TopBarSelectedMoveRightButton.Visibility = Visibility.Visible;
@@ -575,6 +607,10 @@ public partial class SettingsWindow
 
         switch (kind)
         {
+            case TopBarModuleKind.AppMenu:
+                TopBarSelectedModuleNote.Text = "点击顶栏的冰蓝图标可打开设置或退出冰蓝。隐藏后可双击通知区域的冰蓝图标打开设置。";
+                TopBarSelectedModuleNote.Visibility = Visibility.Visible;
+                break;
             case TopBarModuleKind.Volume:
                 PopulateStyleCombo(
                     "音量显示方式",
@@ -666,7 +702,7 @@ public partial class SettingsWindow
             case TopBarModuleKind.Clock:
                 PopulateStyleCombo(
                     "时钟显示方式",
-                    "12/24 小时制与日期/农历开关跟随桌面时间卡片（关闭桌面“显示日期”时仅显示时间）；点击顶栏时钟可打开月历",
+                    "在「桌面模块 → 时间日期」设置小时制、秒数、日期和农历。关闭「显示日期」后仅显示时间。点击顶栏时钟可打开月历。",
                     [
                         ("极简（周几 + 时间，Mac 风格）", "Compact"),
                         ("标准（日期 + 周几 + 时间）", "DateAndTime"),
@@ -859,9 +895,9 @@ public partial class SettingsWindow
 
         if (TopBarSearchPlacementComboBox.SelectedItem is ComboBoxItem { Tag: string placementTag })
         {
-            state.SearchPlacement = placementTag == "SideIcon"
+            TopBarRules.SetSearchPlacement(state, placementTag == "SideIcon"
                 ? TopBarSearchPlacement.SideIcon
-                : TopBarSearchPlacement.CenterBar;
+                : TopBarSearchPlacement.CenterBar);
         }
         state.SearchInline = TopBarSearchInlineCheckBox.IsChecked == true;
         if (TopBarSearchEngineComboBox.SelectedItem is ComboBoxItem { Tag: string engineKey })
@@ -874,14 +910,9 @@ public partial class SettingsWindow
         ApplyTopBarChange("已更新搜索入口设置");
     }
 
-    private static string BuildLocationSummary(TopBarState state, TopBarModuleKind kind)
-    {
-        var (left, _) = TopBarRules.ResolveOrder(state);
-        return left.Contains(kind) ? "当前位于左侧区域（可拖拽调整顺序）" : "当前位于右侧区域（可拖拽调整顺序）";
-    }
-
     private static string ShortModuleName(TopBarModuleKind kind) => kind switch
     {
+        TopBarModuleKind.AppMenu => "冰蓝菜单",
         TopBarModuleKind.TodoSummary => "待办",
         TopBarModuleKind.Weather => "天气",
         TopBarModuleKind.Performance => "性能",

@@ -65,6 +65,15 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         }
         _ambientTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
         _ambientTimer.Tick += OnAmbientTick;
+        if (componentKind is null or DesktopComponentKind.TimeDate)
+        {
+            IsVisibleChanged += (_, _) =>
+            {
+                if (!IsLoaded || !State.ShowSeconds) return;
+                if (IsVisible) UpdateClock();
+                ArmAmbientTimer();
+            };
+        }
         Closed += (_, _) =>
         {
             if (_subscribesSampler)
@@ -112,7 +121,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
 
         Loaded += (_, _) =>
         {
-            // 采样服务由宿主共享拥有；需要性能数据的卡片在尚未启动时启动，纯时间/问候/天气卡片使用分钟对齐低频刷新。
+            // 时钟、问候和天气卡片无需启动性能采样。
             if (_componentKind is null or DesktopComponentKind.Performance && !_sampler.IsRunning)
             {
                 _sampler.Start();
@@ -267,9 +276,9 @@ public partial class InformationWidgetWindow : WidgetWindowBase
             isolatedRender = DesktopStyleRules.ResolveRenderedCard(isolatedComponent, CurrentStyle);
             BodySurface.Background = AccessibilityThemeManager.IsHighContrastEnabled
                 ? SystemColors.WindowBrush
-                : isolatedFadesBottom
+: isolatedFadesBottom
                     ? CreateFadingBrush(isolatedRender.BackgroundColor, isolatedRender.BackgroundOpacity)
-                    : CreateBrush(isolatedRender.BackgroundColor, isolatedRender.BackgroundOpacity);
+                    : CardBackingBrush(isolatedRender.BackgroundColor, isolatedRender.BackgroundOpacity, isolatedComponent.Appearance.TextColor);
             ApplyRenderedSurfaceOverrides(isolatedRender);
             // 渐隐到底的卡片底下没有边，投影会把那块“不存在”的矩形描出来。
             ApplyEffectiveCardShadow(
@@ -390,6 +399,10 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         ApplyWeatherTypography(weather);
         ApplyTileLayout(showTimeDate || showPerformance || showWeather);
         UpdateClock();
+        if (IsLoaded && _componentKind is null or DesktopComponentKind.TimeDate)
+        {
+            ArmAmbientTimer();
+        }
         RefreshMinimumSizeFloor();
     }
 
@@ -516,7 +529,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
                 continue;
             }
 
-            if (!DockNativeMethods.IsWindowVisible(candidate)
+            if (!NativeMethods.IsWindowVisible(candidate)
                 || NativeMethods.IsWindowCloaked(candidate)
                 || !DockNativeMethods.GetWindowRect(candidate, out var rect)
                 || screenX < rect.Left || screenX >= rect.Right
@@ -654,13 +667,15 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         ApplyClockElementFont(DateText, spec.EffectiveDateFontFamily, hasCustomFont, spec.DateFontWeightOpenType, allowUiFallback: !hasCustomFont);
         ApplyClockElementFont(TimePeriodText, spec.EffectiveDateFontFamily, hasCustomFont, spec.DateFontWeightOpenType, allowUiFallback: !hasCustomFont);
 
-        TimeText.FontSize = spec.TimeFontSize;
+        // Fit three stacked lines into the same height as the two-line layout.
+        var digitScale = State.ShowSeconds && preset == ClockLayoutPreset.VerticalDigits ? 2d / 3d : 1d;
+        TimeText.FontSize = spec.TimeFontSize * digitScale;
         DateText.FontSize = spec.DateFontSize;
         TimePeriodText.FontSize = spec.PeriodFontSize;
         if (spec.TimeLineHeight is { } timeLineHeight)
         {
             TimeText.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-            TimeText.LineHeight = timeLineHeight;
+            TimeText.LineHeight = timeLineHeight * digitScale;
         }
         else
         {
@@ -681,11 +696,13 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         var horizontalAlignment = spec.CenterHorizontally
             ? System.Windows.HorizontalAlignment.Center
             : System.Windows.HorizontalAlignment.Left;
+        TimeFitBox.HorizontalAlignment = horizontalAlignment;
+        TimeFitBox.Stretch = State.ShowSeconds ? Stretch.Uniform : Stretch.None;
         switch (spec.Arrangement)
         {
             case ClockDateArrangement.MinimalCentered:
                 ClockLayoutGrid.HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch;
-                SetClockGridCell(TimeText, row: 0, rowSpan: 1, column: 0, columnSpan: 2);
+                SetClockGridCell(TimeFitBox, row: 0, rowSpan: 1, column: 0, columnSpan: 2);
                 TimeText.TextAlignment = textAlignment;
                 TimeText.VerticalAlignment = System.Windows.VerticalAlignment.Top;
 
@@ -706,7 +723,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
                 DateMetaPanel.VerticalAlignment = System.Windows.VerticalAlignment.Top;
                 DateMetaPanel.Margin = new Thickness(0d, 0d, 0d, 2d);
 
-                SetClockGridCell(TimeText, row: 1, rowSpan: 1, column: 0, columnSpan: 2);
+                SetClockGridCell(TimeFitBox, row: 1, rowSpan: 1, column: 0, columnSpan: 2);
                 TimeText.TextAlignment = textAlignment;
                 TimeText.VerticalAlignment = System.Windows.VerticalAlignment.Top;
                 DateText.TextAlignment = textAlignment;
@@ -715,7 +732,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
 
             case ClockDateArrangement.VerticalSideBySide:
                 ClockLayoutGrid.HorizontalAlignment = horizontalAlignment;
-                SetClockGridCell(TimeText, row: 0, rowSpan: 2, column: 0, columnSpan: 1);
+                SetClockGridCell(TimeFitBox, row: 0, rowSpan: 2, column: 0, columnSpan: 1);
                 TimeText.TextAlignment = TextAlignment.Center;
                 TimeText.VerticalAlignment = System.Windows.VerticalAlignment.Center;
 
@@ -730,7 +747,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
 
             default:
                 ClockLayoutGrid.HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch;
-                SetClockGridCell(TimeText, row: 0, rowSpan: 1, column: 0, columnSpan: 2);
+                SetClockGridCell(TimeFitBox, row: 0, rowSpan: 1, column: 0, columnSpan: 2);
                 TimeText.TextAlignment = textAlignment;
                 TimeText.VerticalAlignment = System.Windows.VerticalAlignment.Top;
 
@@ -960,9 +977,9 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         var tempScale = weather.FontScale * (1d + ((fit - 1d) * 0.7d));
         WeatherCityText.FontSize = 15d * scale;
         WeatherTempText.FontSize = 46d * tempScale;
-        WeatherIconPath.Width = 24d * scale;
-        WeatherIconPath.Height = 24d * scale;
-        WeatherIconPath.Margin = new Thickness(0d, 0d, 8d * scale, 0d);
+WeatherIcon.Width = 24d * scale;
+        WeatherIcon.Height = 24d * scale;
+        WeatherIcon.Margin = new Thickness(0d, 0d, 8d * scale, 0d);
         WeatherConditionText.FontSize =
             (_componentKind == DesktopComponentKind.Weather ? 15d : 19d) * scale;
         WeatherTempConditionGap.Margin = new Thickness(10d * scale, 0d, 0d, 0d);
@@ -1051,9 +1068,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
             {
                 return;
             }
-            // A single-component card only refreshes what it shows; isolated TimeDate/Greeting/Weather
-            // cards do not subscribe to 1 Hz sampling and refresh on minute-aligned ticks instead.
-            if (_componentKind is null)
+            if (_componentKind is null && !ShowsSeconds)
             {
                 UpdateClock(force: false);
             }
@@ -1074,24 +1089,29 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         {
             return;
         }
-        if (_componentKind is DesktopComponentKind.TimeDate or DesktopComponentKind.Greeting
+        var previousMinute = _lastClockMinuteKey;
+        if (ShowsSeconds || _componentKind is DesktopComponentKind.TimeDate or DesktopComponentKind.Greeting
             || (_componentKind is null && !_sampler.IsRunning))
         {
             UpdateClock(force: false);
         }
         if (_componentKind == DesktopComponentKind.Weather
-            || (_componentKind is null && !_sampler.IsRunning))
+            || (_componentKind is null && !_sampler.IsRunning
+                && (!ShowsSeconds || previousMinute != _lastClockMinuteKey || _weather.NextRetryAt <= DateTimeOffset.Now)))
         {
             MaybeRefreshWeather(false);
         }
         ArmAmbientTimer();
     }
 
+    private bool ShowsSeconds => State.ShowSeconds && IsVisible
+        && (_timeTile?.ShowsSeconds ?? TimeText.Visibility == Visibility.Visible);
+
     private void ArmAmbientTimer()
     {
         var now = DateTime.Now;
         var nowOffset = DateTimeOffset.Now;
-        var delayMs = Math.Clamp(60_000d - ((now.Second * 1000) + now.Millisecond) + 50d, 250d, 60_050d);
+        var delayMs = ClockLayoutRules.NextTickDelay(now, ShowsSeconds).TotalMilliseconds;
         if ((_componentKind is null or DesktopComponentKind.Weather)
             && State.HasWeatherLocation
             && !_weatherInFlight
@@ -1140,6 +1160,18 @@ public partial class InformationWidgetWindow : WidgetWindowBase
         var minuteKey = now.Ticks / TimeSpan.TicksPerMinute;
         if (!force && minuteKey == _lastClockMinuteKey)
         {
+            if (ShowsSeconds)
+            {
+                if (_timeTile is not null)
+                {
+                    _timeTile.Update(now);
+                }
+                else
+                {
+                    TimeText.Text = ClockLayoutRules.FormatClockParts(
+                        now, State.ClockLayout, State.Use24HourClock, showDate: false, showSeconds: true).TimeText;
+                }
+            }
             return;
         }
         _lastClockMinuteKey = minuteKey;
@@ -1150,7 +1182,8 @@ public partial class InformationWidgetWindow : WidgetWindowBase
             State.ClockLayout,
             State.Use24HourClock,
             State.ShowDate,
-            State.ShowLunarDate);
+            State.ShowLunarDate,
+            State.ShowSeconds);
 
         TimeText.Text = parts.TimeText;
         TimeText.Visibility = showTimeDate ? Visibility.Visible : Visibility.Collapsed;
@@ -1355,12 +1388,13 @@ public partial class InformationWidgetWindow : WidgetWindowBase
 
     private void UpdateWeatherView(WeatherSnapshot snapshot)
     {
-        var isIsolatedWeather = _componentKind == DesktopComponentKind.Weather;
+var isIsolatedWeather = _componentKind == DesktopComponentKind.Weather;
+        OnTileWeather(snapshot);
+        WeatherIcon.Kind = WeatherIconRules.FromCondition(snapshot.Condition, snapshot.IsDay);
         if (snapshot.Status == WeatherStatus.NoCity)
         {
             WeatherCityText.Text = "未设置城市";
             WeatherTempText.Text = "--";
-            WeatherIconPath.Data = Geometry.Parse(WeatherIconRules.GetPathData(WeatherIconKind.Unset));
             WeatherConditionText.Text = "";
             WeatherHighText.Text = "";
             WeatherLowText.Text = "";
@@ -1387,8 +1421,7 @@ public partial class InformationWidgetWindow : WidgetWindowBase
                 ? $"{Math.Round(temperature, MidpointRounding.AwayFromZero):0}°"
                 : $"{temperature:0.#}°"
             : "--";
-        WeatherIconPath.Data = Geometry.Parse(WeatherIconRules.GetPathData(snapshot.Condition));
-        var airQuality = WeatherService.DescribeAirQuality(snapshot.AirQualityIndex);
+var airQuality = WeatherService.DescribeAirQuality(snapshot.AirQualityIndex);
         WeatherConditionText.Text = airQuality is null
             ? snapshot.Condition
             : $"{snapshot.Condition} · 空气{airQuality}";
@@ -1421,7 +1454,6 @@ public partial class InformationWidgetWindow : WidgetWindowBase
             WeatherStatus.Failed => $"刷新失败：{snapshot.ErrorMessage}",
             _ => ""
         });
-        OnTileWeather(snapshot);
     }
 
     /// <summary>

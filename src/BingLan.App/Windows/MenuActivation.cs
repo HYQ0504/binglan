@@ -132,7 +132,7 @@ internal sealed class NonActivatingPopupMenu
             Background = surfaceBrush,
             BorderBrush = borderBrush,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
+            CornerRadius = new CornerRadius(12),
             Padding = new Thickness(6),
             MinWidth = 188,
             SnapsToDevicePixels = true,
@@ -502,8 +502,7 @@ internal sealed class NonActivatingPopupMenu
             && DockNativeMethods.GetCursorPos(out var cursor)
             && DockNativeMethods.GetWindowRect(handle, out var rect))
         {
-            return cursor.X >= rect.Left && cursor.X < rect.Right
-                && cursor.Y >= rect.Top && cursor.Y < rect.Bottom;
+            return rect.ContainsPoint(cursor.X, cursor.Y);
         }
         return false;
     }

@@ -45,26 +45,56 @@ internal static class MultiScreenUiTests
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
 
+    // The fake monitors never match the machine's own, so a coordinator closed by one test
+    // leaves the shared display state waiting for an arrangement that will not arrive.
+    private static void ForgetDisplayState()
+    {
+        MonitorIdentityResolver.ResolveOverrideForTests = null;
+        WindowScreenRecovery.SettleLayout();
+        foreach (var name in new[] { "_settledLayout", "_profile" })
+            typeof(WindowScreenRecovery).GetField(name, BindingFlags.Static | BindingFlags.NonPublic)!.SetValue(null, null);
+    }
+
     internal static void Run(Action<Window> show, Action pump)
     {
         var previousOverride = MonitorIdentityResolver.ResolveOverrideForTests;
         try
         {
             MonitorIdentityTests.Run();
+            ForgetDisplayState();
             TestMonitorIdentityStability();
+            ForgetDisplayState();
             TestSingleScreenZeroOverheadSettingsUi(show, pump);
+            ForgetDisplayState();
             TestDisabledDualMonitorAndDisconnectedCardsStayOffScreen(show, pump);
+            ForgetDisplayState();
             TestDualMonitorLifecycleSettingsAndHotUnplug(show, pump);
+            ForgetDisplayState();
             TestMultiScreenHostLifecycleAndHotUnplug(show, pump);
+            ForgetDisplayState();
             TestRealCoordinatorToggleAndPrimaryOrganizeIsolation(pump);
+            ForgetDisplayState();
+            TestAppearanceAfterDisplayChange(pump, null);
+            ForgetDisplayState();
+            TestAppearanceAfterDisplayChange(pump, SecondaryHardwareKey);
+            ForgetDisplayState();
             TestDualScreenWeatherDedupWithRunningSampler(show, pump);
+            ForgetDisplayState();
             TestDisconnectRebootAndReconnectTodoMemory(pump);
+            ForgetDisplayState();
             TestUserDragCompletedCrossScreenOwnership(pump);
+            ForgetDisplayState();
             TestQueuedDisplayLayoutAfterDisposeDoesNotResurrectMultiScreenHost(pump);
+            ForgetDisplayState();
             TestBucket1EdgeCasesIntegration(pump);
+            ForgetDisplayState();
             TestSecondaryGroupedFileBoxLifecycleAndCrossScreenDrag(pump);
+            ForgetDisplayState();
             TestThreePhysicalScreensKeepOwnership(pump);
+            ForgetDisplayState();
             TestLegacyRootRequiresExplicitBinding(pump);
+            ForgetDisplayState();
+            TestWindows10NoticeShowsOnce(pump);
         }
         finally
         {
@@ -360,6 +390,7 @@ internal static class MultiScreenUiTests
                 RefreshSettingsUi = () => { },
                 IsDesktopHidden = () => false,
                 EnsureDesktopVisible = () => { },
+                ApplyCardSettings = (apply, _) => apply(),
                 RunSuppressingExperienceChanges = action => action()
             });
 
@@ -658,6 +689,7 @@ internal static class MultiScreenUiTests
                 RefreshSettingsUi = () => { },
                 IsDesktopHidden = () => false,
                 EnsureDesktopVisible = () => { },
+                ApplyCardSettings = (apply, _) => apply(),
                 RunSuppressingExperienceChanges = action => action()
             });
 
@@ -866,6 +898,93 @@ internal static class MultiScreenUiTests
             coordinator.Dispose();
             pump();
             try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    private static void TestAppearanceAfterDisplayChange(Action pump, string? screenKey)
+    {
+        // Keep the native geometry so SettleLayout can compare it to the real HWNDs.
+        // The Windows primary can own either the root or an independent desktop.
+        var monitors = MonitorCatalog.GetAll().Select((m, i) =>
+        {
+            var key = m.IsPrimary ? screenKey ?? PrimaryHardwareKey : $"DISPLAY#OTHER#{i}";
+            return new ResolvedMonitor(key, key, m.DeviceName, key, key, i + 1, m.MonitorHandle,
+                m.Bounds, m.WorkingArea, m.IsPrimary, m.Dpi) { IdentityKind = MonitorIdentityKind.DeviceInterfacePath };
+        }).ToArray();
+        MonitorIdentityResolver.ResolveOverrideForTests = () => monitors;
+        var monitor = monitors.Single(m => m.IsPrimary);
+        var temp = Directory.CreateTempSubdirectory("binglan-ms-style-").FullName;
+        var coordinator = new WidgetCoordinator(interactiveQa: true, dataDirectory: temp);
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        try
+        {
+            var state = (AppState)typeof(WidgetCoordinator).GetField("_state", flags)!.GetValue(coordinator)!;
+            state.MultiScreen = new MultiScreenState { IsEnabled = false, RootMonitorKey = PrimaryHardwareKey };
+            // Cards only open once the desktop runs; as in a full start, the first sync then restores them.
+            typeof(WidgetCoordinator).GetField("_cardRuntimeStarted", flags)!.SetValue(coordinator, true);
+            coordinator.SetMultiScreenEnabled(true);
+            var host = coordinator.ActiveMultiScreenHost!;
+            var experience = screenKey is null ? state.DesktopExperience
+                : ScreenProfileAccessor.EnsureScreenProfile(state, screenKey).Experience;
+            foreach (var component in experience.Components)
+                component.IsVisible = component.Kind is DesktopComponentKind.Weather or DesktopComponentKind.Performance;
+            var wide = new DisplayProfile(monitors.Select(m => new LayoutScreen(m.MonitorKey,
+                m.IsPrimary ? m.Bounds with { Right = m.Bounds.Right + 2 * m.Bounds.Width } : m.Bounds,
+                m.IsPrimary ? m.WorkingArea with { Right = m.WorkingArea.Right + 2 * m.Bounds.Width } : m.WorkingArea,
+                m.Dpi, m.IsPrimary)), true, false);
+            var weather = experience.GetComponent(DesktopComponentKind.Weather);
+            var performance = experience.GetComponent(DesktopComponentKind.Performance);
+            foreach (var (card, x) in new[] { (weather, 20), (performance, 360) })
+            {
+                card.Tile = null;
+                card.KeepHorizontallyCentered = false;
+                card.Placement = new WindowPlacement { Width = 320, Height = 220 };
+                var spot = ScreenProfileAccessor.LocalDipToPhysicalBounds(x, 40, 320, 220, monitor.WorkingArea, monitor.Dpi);
+                DisplayLayoutRules.Remember(card.Placement, wide.LayoutKey, spot, wide);
+            }
+            var layout = MultiScreenHost.CurrentLayoutKey(monitors);
+            Check(!WindowScreenRecovery.IsLayoutTransitioning() &&
+                MultiScreenHost.ResolveTargetPixelBounds(weather.Placement, monitor, layout)
+                    .Intersects(MultiScreenHost.ResolveTargetPixelBounds(performance.Placement, monitor, layout)),
+                "测试前提是两张卡片在较窄的屏幕上投影重叠");
+
+            void ApplyAppearance(double radius)
+            {
+                weather.CornerRadius = radius;
+                if (screenKey is null)
+                    typeof(WidgetCoordinator).GetMethod("ApplyDesktopExperience", flags)!.Invoke(coordinator, [experience]);
+                else
+                    host.ApplyExperienceForScreen(screenKey, experience, saveImmediate: true);
+                pump();
+                var saved = ScreenProfileAccessor.GetExperience(new LocalStateStore(temp).Load(), screenKey);
+                Check(saved.GetComponent(DesktopComponentKind.Weather).CornerRadius == radius,
+                    "旧窗口不能把刚修改的圆角覆盖到磁盘上");
+                if (!weather.IsVisible) return;
+                var windows = coordinator.GetWindowsForScreen(screenKey).OfType<InformationWidgetWindow>()
+                    .Where(w => w.IsVisible).ToList();
+                var first = windows.Single(w => w.ComponentKind == DesktopComponentKind.Weather);
+                var second = windows.Single(w => w.ComponentKind == DesktopComponentKind.Performance);
+                Check(MultiScreenHost.TryReadWindowPixelBounds(first) is { } a
+                    && MultiScreenHost.TryReadWindowPixelBounds(second) is { } b && !a.Intersects(b),
+                    "应用外观后两张信息卡仍应分开");
+                Check(first.WidgetCornerRadius == radius, "恢复显示后应使用设置页刚写入的圆角");
+            }
+
+            ApplyAppearance(14);
+            typeof(WidgetCoordinator).GetMethod("ToggleDesktop", flags)!.Invoke(coordinator, null);
+            Check(!coordinator.GetWindowsForScreen(screenKey).Any(w => w.IsVisible), "托盘隐藏应收起组件");
+            ApplyAppearance(26);
+            ApplyAppearance(18);
+            weather.IsVisible = false;
+            ApplyAppearance(18);
+            ApplyAppearance(22);
+        }
+        finally
+        {
+            DisposeCoordinatorWindows(coordinator);
+            coordinator.Dispose();
+            pump();
+            Directory.Delete(temp, recursive: true);
         }
     }
 
@@ -1388,6 +1507,14 @@ internal static class MultiScreenUiTests
             toggleDesktop.Invoke(coordinator, null);
             pump();
             Check(!secTodo.IsVisible, "隐藏桌面组件后副屏待办应隐藏");
+            var originalPlacement = secTodo.State.Placement;
+            secTodo.State.Placement = new WindowPlacement { Left = -1, Top = -1 };
+            Check(hostRef.TryCaptureSecondaryWindow(secTodo)
+                && secTodo.State.Placement.MonitorLocal is null
+                && secTodo.State.Placement.DisplayLayouts.Count == 0
+                && (secTodo.State.Placement.Left, secTodo.State.Placement.Top) == (-1d, -1d),
+                "隐藏副屏卡片仍可保存内容，但不能用旧窗口建立本屏相对位置或布局记录");
+            secTodo.State.Placement = originalPlacement;
 
             activeMonitors = CreatePrimaryOnlyMonitors();
             coordinator.HandleMultiScreenDisplayLayoutChanged();
@@ -1460,8 +1587,8 @@ internal static class MultiScreenUiTests
             var layoutKey = MultiScreenHost.CurrentLayoutKey(activeMonitors);
             var targetA = ScreenProfileAccessor.LocalDipToPhysicalBounds(120, 120, 286, 336, owner.WorkingArea, owner.Dpi);
             var targetB = ScreenProfileAccessor.LocalDipToPhysicalBounds(640, 360, 286, 336, owner.WorkingArea, owner.Dpi);
-            MultiScreenHost.ApplyPhysicalBounds(todoAWin, targetA, owner.Dpi, todoA.Placement, layoutKey, owner.WorkingArea);
-            MultiScreenHost.ApplyPhysicalBounds(todoBWin, targetB, owner.Dpi, todoB.Placement, layoutKey, owner.WorkingArea);
+            MultiScreenHost.ApplyPhysicalBounds(todoAWin, targetA, owner.Dpi, todoA.Placement, layoutKey, owner.WorkingArea, userInitiated: true);
+            MultiScreenHost.ApplyPhysicalBounds(todoBWin, targetB, owner.Dpi, todoB.Placement, layoutKey, owner.WorkingArea, userInitiated: true);
             pump();
 
             Check(coordinator.ActiveMultiScreenHost!.MoveWindowToScreen(todoAWin, SecondaryHardwareKey, activeMonitors).Succeeded, "主待办 A 移去副屏应成功");
@@ -1700,6 +1827,7 @@ internal static class MultiScreenUiTests
                   && BarTargets().Select(target => target.Key).SequenceEqual([thirdKey]),
                 "更换主屏只改变跟随全局的用途，显式关闭持续生效");
             coordinator.HandleMultiScreenDisplayLayoutChanged();
+            Check(WindowScreenRecovery.SettleLayout(), "切屏完成后应恢复记录位置");
             pump();
             Check(bridge.GetScreens().Single(m => m.MonitorKey == SecondaryHardwareKey).ScreenKey == SecondaryHardwareKey
                 && bridge.GetScreens().Single(m => m.MonitorKey == PrimaryHardwareKey).ScreenKey is null,
@@ -1763,6 +1891,7 @@ internal static class MultiScreenUiTests
             var rootNoteId = rootNote.State.Id;
             activeMonitors = activeMonitors.Where(m => m.MonitorKey != PrimaryHardwareKey).ToArray();
             coordinator.HandleMultiScreenDisplayLayoutChanged();
+            Check(WindowScreenRecovery.SettleLayout(), "切屏完成后应恢复记录位置");
             pump();
             Check(coordinator.HasActiveMultiScreenHost && coordinator.GetWindowsForScreen(null).Count == 0
                 && !rootNote.IsLoaded && !rootNote.IsVisible
@@ -1772,6 +1901,7 @@ internal static class MultiScreenUiTests
 
             activeMonitors = activeMonitors.Where(m => m.MonitorKey == SecondaryHardwareKey).ToArray();
             coordinator.HandleMultiScreenDisplayLayoutChanged();
+            Check(WindowScreenRecovery.SettleLayout(), "切屏完成后应恢复记录位置");
             pump();
             Check(coordinator.HasActiveMultiScreenHost
                 && coordinator.GetWindowsForScreen(SecondaryHardwareKey).Contains(secondTodo)
@@ -1781,6 +1911,7 @@ internal static class MultiScreenUiTests
 
             activeMonitors = original;
             coordinator.HandleMultiScreenDisplayLayoutChanged();
+            Check(WindowScreenRecovery.SettleLayout(), "切屏完成后应恢复记录位置");
             pump();
             var restoredRoot = coordinator.GetWindowsForScreen(null).OfType<NoteWidgetWindow>()
                 .Single(w => w.State.Id == rootNoteId);
@@ -1798,6 +1929,64 @@ internal static class MultiScreenUiTests
             coordinator.Dispose();
             pump();
             try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    private static void TestWindows10NoticeShowsOnce(Action pump)
+    {
+        const int windows10 = 19045;
+        var temp = Path.Combine(Path.GetTempPath(), "binglan-win10-notice-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        var seed = LocalStateStore.CreateDefault();
+        seed.OnboardingCompleted = true;
+        new LocalStateStore(temp).Save(seed);
+        try
+        {
+            RunCoordinator(coordinator =>
+            {
+                coordinator.ShowWindows10NoticeIfNeeded(26100);
+                Check(coordinator.OpenWindows10NoticeWindow is null, "Windows 11 不应弹出 Windows 10 提示");
+                coordinator.ShowWindows10NoticeIfNeeded(windows10);
+                pump();
+                Check(coordinator.OpenWindows10NoticeWindow is { IsVisible: true, Topmost: false, ActualHeight: > 100 },
+                    "Windows 10 应弹出不置顶的提示窗口");
+            });
+            Check(!new LocalStateStore(temp).Load().Windows10NoticeAcknowledged, "未点击就退出时不应记为已确认");
+
+            RunCoordinator(coordinator =>
+            {
+                coordinator.ShowWindows10NoticeIfNeeded(windows10);
+                pump();
+                var window = coordinator.OpenWindows10NoticeWindow;
+                Check(window is not null, "未确认的提示下次启动应再次出现");
+                ((System.Windows.Controls.Button)window!.FindName("AcknowledgeButton"))
+                    .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                pump();
+                coordinator.ShowWindows10NoticeIfNeeded(windows10);
+                Check(!window.IsVisible && coordinator.OpenWindows10NoticeWindow is null, "点击“知道了”后不应再次弹出");
+            });
+            Check(new LocalStateStore(temp).Load().Windows10NoticeAcknowledged, "点击“知道了”后应保存确认状态");
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+
+        void RunCoordinator(Action<WidgetCoordinator> test)
+        {
+            var coordinator = new WidgetCoordinator(interactiveQa: true, dataDirectory: temp);
+            try
+            {
+                coordinator.Start();
+                pump();
+                test(coordinator);
+            }
+            finally
+            {
+                DisposeCoordinatorWindows(coordinator);
+                coordinator.Dispose();
+                pump();
+            }
         }
     }
 

@@ -1,12 +1,10 @@
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using BingLan.App.Dock;
@@ -20,16 +18,10 @@ using BingLan.Core.Services;
 using BingLan.Core.TopBar;
 using System.Windows.Input;
 using Button = System.Windows.Controls.Button;
-using Cursors = System.Windows.Input.Cursors;
-using Image = System.Windows.Controls.Image;
-using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using Panel = System.Windows.Controls.Panel;
-using TextBox = System.Windows.Controls.TextBox;
 using Brushes = System.Windows.Media.Brushes;
 using Color = System.Windows.Media.Color;
 using ColorConverter = System.Windows.Media.ColorConverter;
-using ContextMenu = System.Windows.Controls.ContextMenu;
-using MenuItem = System.Windows.Controls.MenuItem;
 using ToolTip = System.Windows.Controls.ToolTip;
 
 namespace BingLan.App.Windows;
@@ -51,6 +43,8 @@ internal enum NativeTrayOverflowOpenResult
 internal interface ITopBarEnvironment
 {
     bool Use24HourClock { get; }
+
+    bool ShowSeconds => false;
 
     bool ShowDate => true;
 
@@ -96,6 +90,8 @@ internal interface ITopBarEnvironment
 
     void OpenTopBarSettings();
 
+    void OpenAppMenuSettings() => OpenTopBarSettings();
+
     /// <summary>Opens the settings window on its home page.</summary>
     void OpenAppSettings() => OpenTopBarSettings();
 
@@ -119,15 +115,6 @@ internal interface ITopBarEnvironment
 
     Task<ScheduledShutdownResult> CancelScheduledShutdownAsync() =>
         Task.FromResult(new ScheduledShutdownResult(false, "定时关机暂不可用。"));
-
-    /// <summary>Puts the machine to sleep (S3/S0ix as configured by Windows).</summary>
-    Task<bool> SleepSystemAsync() => Task.FromResult(false);
-
-    /// <summary>Restarts the machine after closing apps politely.</summary>
-    Task<bool> RestartSystemAsync() => Task.FromResult(false);
-
-    /// <summary>Powers the machine off after closing apps politely.</summary>
-    Task<bool> ShutdownSystemAsync() => Task.FromResult(false);
 
     PowerCapabilities ReadPowerCapabilities() =>
         new(CanSleep: false, SleepIsModernStandby: false, CanShutdown: true);
@@ -180,7 +167,7 @@ internal interface ITopBarEnvironment
     bool ActivateInputMethod(TopBarInputMethodOption option, nint foregroundWindow);
 
     Task<(Tray.TrayPanelEntry[]? Entries, bool NeedsRetry)> LoadHiddenTrayIconsAsync(
-        nint panel, Tray.TraySnapshot snapshot, bool manualRetry, CancellationToken cancellationToken) =>
+        nint panel, Tray.TraySnapshot snapshot, bool manualRetry, Func<bool> beginLoading, CancellationToken cancellationToken) =>
         Task.FromResult<(Tray.TrayPanelEntry[]?, bool)>((null, false));
 
     void OpenTrayOverflow();
@@ -282,7 +269,9 @@ public sealed partial class TopBarWindow : Window
     private readonly MaximizeStateWatcher _maximizeWatcher;
     private readonly DispatcherTimer _foregroundTimer;
     private readonly DispatcherTimer _ambientTimer;
-    private readonly DispatcherTimer _minuteTimer;
+    private readonly DispatcherTimer _clockTimer;
+    private long _lastModuleMinute = -1;
+    private bool _capsuleShowsTime;
     private readonly DispatcherTimer _backdropTimer;
     private int _backdropSampleInFlight;
     private int _backdropUnchangedStreak;
@@ -301,22 +290,8 @@ public sealed partial class TopBarWindow : Window
         previousUseDarkInk: null);
     private readonly Dictionary<TopBarModuleKind, FrameworkElement> _modules = [];
     private double _performanceReservedTextWidth;
-    // 性能模块右侧边缘的拖动调宽：命中的是边缘热区，拖动改变读数固定宽度，松手写入配置。
-    private const double PerformanceResizeEdgeDip = 7d;
-    private bool _performanceResizing;
-    private bool _performanceResizeMoved;
-    private Point _performanceResizeOrigin;
-    private double _performanceResizeStartWidth;
-    // 右侧分组里模块靠右对齐，变宽是从右往左长，拖动方向要取反。
-    private bool _performanceGrowsLeft;
-    // 拖动调宽后紧跟的那次 Click 要吞掉，否则松手会把任务管理器打开。
-    private DateTime _performanceClickSuppressUntil;
     private TopBarAppBarController? _appBar;
-    // 顶栏会因为主题、显示器、显隐等原因整个重建，新实例的实例字段是空的，
-    // 第一帧就只剩占位符「…」，看着像"性能模块坏了"。快照跟着采样器走，
-    // 存成静态的，重建出来的新窗口直接接上上一份读数，不再闪那一下。
-    private static PerformanceSnapshot? s_lastSnapshot;
-    private PerformanceSnapshot? _lastSnapshot = s_lastSnapshot;
+    private PerformanceSnapshot? _lastSnapshot;
     private TopBarSystemFacts? _facts;
     private Popup? _todoFlyout;
     private Popup? _clockFlyout;
@@ -324,11 +299,9 @@ public sealed partial class TopBarWindow : Window
     private long? _flyoutPointerLeftSinceTick;
     private nint _flyoutOpenedForegroundWindow;
     private Popup? _peripheralFlyout;
-    private Popup? _powerFlyout;
     private PeripheralBatterySnapshot? _peripheralFlyoutSnapshot;
     private StackPanel? _peripheralRoot;
     private string? _peripheralSignature;
-    private DateTime _clockMonth;
     private MonitorSnapshot? _monitor;
     private TaskbarEdgeGuard.NativeTaskbarLayout? _nativeTaskbar;
     private nint _handle;
@@ -450,8 +423,8 @@ public sealed partial class TopBarWindow : Window
             DispatcherPriority.Background,
             (_, _) => OnAmbientTick(),
             Dispatcher);
-        _minuteTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
-        _minuteTimer.Tick += (_, _) => OnMinuteTick();
+        _clockTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
+        _clockTimer.Tick += (_, _) => OnClockTick();
         _backdropTimer = new DispatcherTimer(
             BackdropSampleInterval,
             DispatcherPriority.Background,
@@ -461,6 +434,8 @@ public sealed partial class TopBarWindow : Window
         IsVisibleChanged += (_, _) =>
         {
             if (!IsVisible) CloseTrayPanel();
+            if (IsVisible && !_closing) RefreshClock();
+            else _clockTimer.Stop();
             OnLyricsWindowVisibilityChanged(IsVisible);
             UpdateBackdropSampling(immediate: IsVisible);
         };
@@ -531,9 +506,10 @@ public sealed partial class TopBarWindow : Window
             {
                 var enabled = kind == TopBarModuleKind.Search
                     ? IsSearchEntryEnabled
-                    : TopBarRules.IsModuleOn(_state.Modules, kind);
+                    : TopBarRules.IsModuleOn(_state, kind);
                 return mask | (enabled ? 1 << (int)kind : 0);
             });
+        Resources["TopBarModuleHeight"] = BarHeight;
         var layoutSignature = TopBarRules.LayoutSignature(_state);
         if (_moduleMask != moduleMask || _appliedDisplayMode != DisplayMode || _orderSignature != layoutSignature)
         {
@@ -564,7 +540,7 @@ public sealed partial class TopBarWindow : Window
             requestsReservation,
             _appBar is { IsReserved: true, Edge: DockEdge.Top },
             _monitor.Bounds,
-            DockAppBarController.GetLiveWorkingArea(_monitor),
+            MonitorCatalog.GetLiveWorkingArea(_monitor),
             nativeTopEdgeOccupied: _nativeTaskbar?.Edge == DockEdge.Top);
         if (reserve || wasReserved)
         {
@@ -593,7 +569,7 @@ public sealed partial class TopBarWindow : Window
         UpdateForegroundTimerInterval();
         _foregroundTimer.Start();
         _ambientTimer.Start();
-        ArmMinuteTimer();
+        ArmClockTimer();
         SyncSearchHotkey();
         RenderModules();
         RefreshSystemFacts();
@@ -614,7 +590,7 @@ public sealed partial class TopBarWindow : Window
         !_closing && _appBar is { IsReserved: true, Edge: DockEdge.Top } bar
             && bar.Monitor?.MonitorHandle == monitor.MonitorHandle
             && bar.Bounds.Bottom > monitor.Bounds.Top
-            && TopBarReserveRules.IsWorkAreaReserved(DockAppBarController.GetLiveWorkingArea(monitor), bar.Bounds)
+            && TopBarReserveRules.IsWorkAreaReserved(MonitorCatalog.GetLiveWorkingArea(monitor), bar.Bounds)
             ? bar.Bounds.Bottom
             : null;
 
@@ -932,64 +908,6 @@ public sealed partial class TopBarWindow : Window
         }
     }
 
-    private bool MarkFlashed(nint window)
-    {
-        if (window == 0 || !DockNativeMethods.IsWindow(window))
-        {
-            return false;
-        }
-
-        // A flash often names a hidden message window; the process lets the bar show
-        // the app's name, coalesce duplicate flashes, and clear once the app activates.
-        DockNativeMethods.GetWindowThreadProcessId(window, out var rawProcessId);
-        var executablePath = rawProcessId != 0 ? WindowCatalog.ExecutablePathOf(rawProcessId) : null;
-        var className = new StringBuilder(64);
-        DockNativeMethods.GetClassNameW(window, className, className.Capacity);
-        var foreground = DockNativeMethods.GetForegroundWindow();
-        if (foreground != 0
-            && (DockNativeMethods.IsIconic(foreground) || !DockNativeMethods.IsWindowVisible(foreground)))
-        {
-            foreground = 0;
-        }
-        var foregroundMinimized = foreground != 0 && DockNativeMethods.IsIconic(foreground);
-        if (!AttentionFlashRules.ShouldRecordFlash(
-                window,
-                isLiveWindow: true,
-                rawProcessId,
-                (uint)Environment.ProcessId,
-                executablePath,
-                className.ToString(),
-                foreground,
-                EffectiveAttentionProcessId(foreground),
-                foregroundMinimized,
-                DockNativeMethods.IsWindowVisible(window)))
-        {
-            return false;
-        }
-
-        return _attention.Flashed(
-            window,
-            AttentionFlashRules.EffectiveProcessId(rawProcessId, executablePath));
-    }
-
-    private bool ClearActivatedAttention(nint window)
-    {
-        var active = window != 0 ? window : DockNativeMethods.GetForegroundWindow();
-        return active != 0 && _attention.Cleared(active, EffectiveAttentionProcessId(active));
-    }
-
-    private static uint EffectiveAttentionProcessId(nint window)
-    {
-        if (window == 0)
-        {
-            return 0;
-        }
-        DockNativeMethods.GetWindowThreadProcessId(window, out var processId);
-        return processId == 0
-            ? 0
-            : AttentionFlashRules.EffectiveProcessId(processId, WindowCatalog.ExecutablePathOf(processId));
-    }
-
     private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         _closing = true;
@@ -1011,7 +929,7 @@ public sealed partial class TopBarWindow : Window
         _foregroundTimer.Stop();
         CleanupLyricsModule();
         _ambientTimer.Stop();
-        _minuteTimer.Stop();
+        _clockTimer.Stop();
         _backdropTimer.Stop();
         _nudgeRecheckTimer.Stop();
         _maximizeWatcher.Dispose();
@@ -1021,13 +939,17 @@ public sealed partial class TopBarWindow : Window
         _appBar = null;
     }
 
-    private void OnNetworkAddressChanged(object? sender, EventArgs e) => RefreshSystemFacts();
+    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    {
+        TopBarSystemInfo.ForgetActiveAdapter();
+        RefreshSystemFacts();
+    }
 
     private void OnSystemTimeChanged(object? sender, EventArgs e) =>
         Dispatcher.BeginInvoke(() =>
         {
             if (_closing) return;
-            ArmMinuteTimer();
+            ArmClockTimer();
             if (IsLoaded && IsVisible) RenderModules();
         });
 
@@ -1037,7 +959,7 @@ public sealed partial class TopBarWindow : Window
         Dispatcher.BeginInvoke(() =>
         {
             if (_closing) return;
-            ArmMinuteTimer();
+            ArmClockTimer();
             RefreshSystemFacts();
             _environment.RefreshWeatherIfDue();
             if (IsVisible && _peripheralRoot is not null)
@@ -1048,22 +970,29 @@ public sealed partial class TopBarWindow : Window
         });
     }
 
-    private void ArmMinuteTimer()
+    private bool ShowsSeconds => _environment.ShowSeconds
+        && (_capsuleShowsTime || _modules.ContainsKey(TopBarModuleKind.Clock));
+
+    private void ArmClockTimer()
     {
-        var now = DateTime.Now;
-        var msToNextMinute = Math.Clamp(60_000 - ((now.Second * 1000) + now.Millisecond) + 50, 250, 60_050);
-        _minuteTimer.Interval = TimeSpan.FromMilliseconds(msToNextMinute);
-        _minuteTimer.Start();
+        if (_closing || _sessionLocked || !IsVisible) return;
+        _clockTimer.Interval = ClockLayoutRules.NextTickDelay(DateTime.Now, ShowsSeconds);
+        _clockTimer.Start();
     }
 
-    private void OnMinuteTick()
+    private void OnClockTick()
     {
-        if (_closing) return;
-        ArmMinuteTimer();
-        if (!_sampler.IsRunning && IsLoaded && IsVisible)
+        if (_closing || _sessionLocked || !IsVisible) return;
+        var now = DateTime.Now;
+        if (!_sampler.IsRunning && now.Ticks / TimeSpan.TicksPerMinute != _lastModuleMinute)
         {
             RenderModules();
         }
+        else if (ShowsSeconds)
+        {
+            RenderClock(now);
+        }
+        ArmClockTimer();
     }
 
     private void OnAmbientTick()
@@ -1093,7 +1022,6 @@ public sealed partial class TopBarWindow : Window
 
     private void OnSampled(PerformanceSnapshot snapshot)
     {
-        s_lastSnapshot = snapshot;
         _lastSnapshot = snapshot;
         if (_sessionLocked)
         {
@@ -1201,35 +1129,6 @@ public sealed partial class TopBarWindow : Window
     private static readonly System.Windows.Media.FontFamily StatusIconFont =
         new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
-    /// <summary>
-    /// WPF 解析字体族是惰性的。顶栏如果在字体缓存建起来之前就画完第一帧，glyph 会落到
-    /// 默认字体上，显示成一个小方框，直到下一次重绘才恢复——这正是“性能模块只剩个方框”
-    /// 的来源。先量一遍常用图标，把缓存提前建好。
-    /// </summary>
-    private void PrewarmStatusIconFont()
-    {
-        try
-        {
-            var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-            foreach (var glyph in new[] { GlyphDiagnostic, GlyphPower, GlyphVolume, GlyphWifi })
-            {
-                var measured = new FormattedText(
-                    glyph,
-                    System.Globalization.CultureInfo.CurrentCulture,
-                    System.Windows.FlowDirection.LeftToRight,
-                    new Typeface(StatusIconFont, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
-                    12d,
-                    System.Windows.Media.Brushes.White,
-                    dpi);
-                _ = measured.Width;
-            }
-        }
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
-        {
-            // 预热只是兜底，失败不影响顶栏绘制。
-        }
-    }
-
     // Marks the glyph TextBlock inside a module's content so the value text can be
     // told apart when reading a module's state back.
     private const string IconTag = "topbar-icon";
@@ -1250,7 +1149,6 @@ public sealed partial class TopBarWindow : Window
     private const string GlyphVolume2 = "\uE994";
     private const string GlyphVolume3 = "\uE995";
     private const string GlyphBatteryUnknown = "\uE996";
-    // Segoe MDL2 "PowerButton"
     private const string GlyphPower = "\uE7E8";
 
     // Battery0..Battery10 sit at E850..E859 plus E83F; the charging variants follow the
@@ -1267,7 +1165,6 @@ public sealed partial class TopBarWindow : Window
 
     private void BuildModules()
     {
-        PrewarmStatusIconFont();
         if (_attentionPanel.Parent is Panel attentionParent)
         {
             attentionParent.Children.Remove(_attentionPanel);
@@ -1291,6 +1188,7 @@ public sealed partial class TopBarWindow : Window
         CapsuleHeader.Visibility = IsCapsule ? Visibility.Visible : Visibility.Collapsed;
         ModuleHeader.Visibility = IsCapsule ? Visibility.Collapsed : Visibility.Visible;
         _capsuleSummary = null;
+        _capsuleShowsTime = false;
         _capsuleStatus = null;
         _capsuleChevron = null;
 
@@ -1360,21 +1258,10 @@ public sealed partial class TopBarWindow : Window
             _environment.CloseTrayOverflow();
         }
 
-        if (TopBarRules.ShowsAppMenuButton(_state))
-        {
-            AddAppMenuButton(LeftModules);
-        }
-
-        var (leftOrder, rightOrder) = TopBarRules.ResolveOrder(_state);
-        foreach (var kind in leftOrder)
-        {
-            AddOrderedModule(kind, LeftModules);
-        }
-
-        foreach (var kind in rightOrder)
-        {
-            AddOrderedModule(kind, RightModules);
-        }
+        var (left, right) = TopBarRules.ArrangeOrder(_state);
+        foreach (var kind in left) AddOrderedModule(kind, LeftModules);
+        foreach (var kind in right) AddOrderedModule(kind, RightModules);
+        ApplyInkShadow(InkShadow);
 
         RefreshAttention();
     }
@@ -1383,6 +1270,12 @@ public sealed partial class TopBarWindow : Window
     {
         switch (kind)
         {
+            case TopBarModuleKind.AppMenu:
+                if (TopBarRules.ShowsAppMenuButton(_state))
+                {
+                    AddAppMenuButton(panel);
+                }
+                break;
             case TopBarModuleKind.TodoSummary:
                 // The to-do module shows its own flyout instead of opening settings.
                 AddTodoModule(panel);
@@ -1404,17 +1297,6 @@ public sealed partial class TopBarWindow : Window
                         ToggleBatteryFlyout(batteryBtn);
                     }
                 }, GlyphBatteryUnknown);
-                break;
-            case TopBarModuleKind.Power:
-                // 电源：点击弹出 睡眠 / 重启 / 关机，行为与 Windows 电源菜单一致。
-                AddModule(TopBarModuleKind.Power, panel, "电源", () =>
-                {
-                    if (_modules.TryGetValue(TopBarModuleKind.Power, out var powerEl)
-                        && powerEl is Button powerBtn)
-                    {
-                        TogglePowerFlyout(powerBtn);
-                    }
-                }, GlyphPower);
                 break;
             case TopBarModuleKind.PeripheralBattery:
                 // 点击显示外设电量明细。
@@ -1497,10 +1379,47 @@ public sealed partial class TopBarWindow : Window
             case TopBarModuleKind.Clock:
                 AddClockModule(panel);
                 break;
-case TopBarModuleKind.Lyrics:
+            case TopBarModuleKind.Power:
+                AddPowerModule(panel);
+                break;
+            case TopBarModuleKind.Lyrics:
                 AddLyricsModule(panel);
                 break;
         }
+    }
+
+    private void AddPowerModule(StackPanel panel)
+    {
+        if (!TopBarRules.IsModuleOn(_state.Modules, TopBarModuleKind.Power))
+        {
+            return;
+        }
+
+        var icon = new TextBlock
+        {
+            FontFamily = StatusIconFont,
+            FontSize = 14,
+            Text = GlyphPower,
+            Tag = IconTag,
+            Opacity = 0.92,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 1)
+        };
+        icon.SetResourceReference(TextBlock.ForegroundProperty, "TopBarInkBrush");
+        var button = new Button
+        {
+            Style = (Style)Resources["BarModuleButton"],
+            Content = icon,
+            Focusable = true
+        };
+        AutomationProperties.SetName(button, "电源模块，点击打开电源菜单");
+        var toolTip = CreateGlassToolTip();
+        AttachHoverToolTip(button, toolTip);
+        button.ToolTip = toolTip;
+        SetModuleGlassToolTip(button, "电源（睡眠、重启、关机）");
+        button.Click += (_, _) => TogglePowerFlyout(button);
+        _modules[TopBarModuleKind.Power] = button;
+        panel.Children.Add(button);
     }
 
     private void AddModule(TopBarModuleKind kind, StackPanel panel, string label, Action? click, string? glyph = null)
@@ -1530,24 +1449,12 @@ case TopBarModuleKind.Lyrics:
             // sized to its current readout (no empty trailing tail). Worst-case width headroom
             // is reserved only in UpdateSearchHostWidth so the centered search box stays put.
             System.Windows.Documents.Typography.SetNumeralAlignment(text, FontNumeralAlignment.Tabular);
-            if (TopBarRules.EffectivePerformanceWidth(_state) is { } pinnedWidth)
+            _performanceReservedTextWidth = perfStyle switch
             {
-                // 用户钉住宽度后，读数不再随位数伸缩：网速从 9.9 涨到 1024.9 时顶栏也不动。
-                // 但以前这里把 Width 也写死，读数一变长就被 TextTrimming 裁成“CPU 10% ↓11…”，
-                // 看着就像性能模块的数字/网速没了。钉宽只当最小宽度用，超长时按上面的样式上限放宽。
-                text.MinWidth = pinnedWidth;
-                text.TextAlignment = TextAlignment.Left;
-                _performanceReservedTextWidth = pinnedWidth;
-            }
-            else
-            {
-                _performanceReservedTextWidth = perfStyle switch
-                {
-                    TopBarPerformanceStyle.CpuOnly => Math.Min(96d, MeasureTextWidth("CPU 888%")),
-                    TopBarPerformanceStyle.Compact => Math.Min(200d, MeasureTextWidth("CPU 888%  ↓8888.8 MB/s")),
-                    _ => Math.Min(360d, MeasureTextWidth("CPU 888%  内存 888%  ↑8888.8 MB/s ↓8888.8 MB/s"))
-                };
-            }
+                TopBarPerformanceStyle.CpuOnly => Math.Min(96d, MeasureTextWidth("CPU 888%")),
+                TopBarPerformanceStyle.Compact => Math.Min(200d, MeasureTextWidth("CPU 888%  ↓8888.8 MB/s")),
+                _ => Math.Min(360d, MeasureTextWidth("CPU 888%  内存 888%  ↑8888.8 MB/s ↓8888.8 MB/s"))
+            };
         }
 
         FrameworkElement content = glyph is null ? text : CreateIconContent(glyph, text);
@@ -1559,9 +1466,9 @@ case TopBarModuleKind.Lyrics:
             var block = new Border
             {
                 Padding = new Thickness(8, 0, 8, 0),
-                MinHeight = BarHeight,
                 Child = content
             };
+            block.SetResourceReference(MinHeightProperty, "TopBarModuleHeight");
             System.Windows.Automation.AutomationProperties.SetName(block, $"{label}模块");
             if (kind == TopBarModuleKind.Weather)
             {
@@ -1580,7 +1487,7 @@ case TopBarModuleKind.Lyrics:
 
         var button = new Button
         {
-            Style = (Style)Resources["ModuleButton"],
+            Style = (Style)Resources["BarModuleButton"],
             Content = content,
             Focusable = true
         };
@@ -1592,173 +1499,9 @@ case TopBarModuleKind.Lyrics:
             AttachHoverToolTip(button, toolTip);
             button.ToolTip = toolTip;
         }
-        button.Click += (_, _) =>
-        {
-            if (kind == TopBarModuleKind.Performance && DateTime.UtcNow < _performanceClickSuppressUntil)
-            {
-                return;
-            }
-
-            click();
-        };
-        if (kind == TopBarModuleKind.Performance)
-        {
-            // 右边缘热区可拖动：拖动即把性能读数钉成固定宽度，松手写进配置。
-            button.PreviewMouseMove += PerformanceModule_PreviewMouseMove;
-            button.PreviewMouseLeftButtonDown += PerformanceModule_PreviewMouseLeftButtonDown;
-            button.PreviewMouseLeftButtonUp += PerformanceModule_PreviewMouseLeftButtonUp;
-            button.MouseLeave += (_, _) =>
-            {
-                if (!_performanceResizing)
-                {
-                    button.Cursor = Cursors.Arrow;
-                }
-            };
-        }
-
+        button.Click += (_, _) => click();
         _modules[kind] = button;
         panel.Children.Add(button);
-    }
-
-    /// <summary>
-    /// True when the pointer is on the performance module's resize grip. The grip sits on the
-    /// edge that actually moves: the right bar group is right-aligned, so widening it grows
-    /// leftwards and the grab handle belongs on the left edge.
-    /// </summary>
-    /// <summary>
-    /// 按步长微调固定宽度：拖拽不好停在某个值时，用菜单一下一下加/减更稳。
-    /// 还没钉住时先钉在当前宽度，再在此基础上调整。
-    /// </summary>
-    private void AdjustPerformanceWidth(double delta)
-    {
-        var current = TopBarRules.EffectivePerformanceWidth(_state)
-            ?? ModuleText(TopBarModuleKind.Performance)?.ActualWidth
-            ?? 0d;
-        if (current <= 0d)
-        {
-            return;
-        }
-
-        if (TopBarRules.SetPerformanceWidth(_state, current + delta))
-        {
-            ApplyTopBarQuickEdit();
-        }
-    }
-
-    private static bool IsOnPerformanceResizeEdge(Button button, Point position, bool gripOnLeftEdge) =>
-        button.ActualWidth > 0d
-        && position.Y >= 0d
-        && position.Y <= button.ActualHeight
-        && (gripOnLeftEdge
-            ? position.X >= 0d && position.X <= PerformanceResizeEdgeDip
-            : position.X >= button.ActualWidth - PerformanceResizeEdgeDip && position.X <= button.ActualWidth);
-
-    /// <summary>
-    /// 把性能读数钉成指定宽度。网速从 9.9 MB/s 涨到 1024.9 MB/s 时位数变多，
-    /// 自适应宽度会带着整个顶栏抖；钉住后读数只在自己的格子里变。
-    /// </summary>
-    private void ApplyPerformanceTextWidth(double width)
-    {
-        if (ModuleText(TopBarModuleKind.Performance) is not { } text)
-        {
-            return;
-        }
-
-        text.MaxWidth = width;
-        text.Width = width;
-        text.TextAlignment = TextAlignment.Left;
-        _performanceReservedTextWidth = width;
-        UpdateSearchHostWidth();
-    }
-
-    private void PerformanceModule_PreviewMouseMove(object sender, MouseEventArgs e)
-    {
-        if (sender is not Button button)
-        {
-            return;
-        }
-
-        if (_performanceResizing)
-        {
-            // 位移一律按窗口坐标算：模块自己变宽会移动它的左边缘，用按钮内坐标会把这段
-            // 位移再计一次，拖一下就冲到上下限。
-            var delta = e.GetPosition(this).X - _performanceResizeOrigin.X;
-            var target = Math.Clamp(
-                _performanceResizeStartWidth + (_performanceGrowsLeft ? -delta : delta),
-                TopBarState.MinimumPerformanceWidthDip,
-                TopBarState.MaximumPerformanceWidthDip);
-            if (Math.Abs(target - _performanceResizeStartWidth) >= 2d)
-            {
-                _performanceResizeMoved = true;
-            }
-
-            ApplyPerformanceTextWidth(target);
-            e.Handled = true;
-            return;
-        }
-
-        button.Cursor = IsOnPerformanceResizeEdge(
-            button,
-            e.GetPosition(button),
-            ReferenceEquals(button.Parent, RightModules))
-            ? Cursors.SizeWE
-            : Cursors.Arrow;
-    }
-
-    private void PerformanceModule_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (sender is not Button button)
-        {
-            return;
-        }
-
-        _performanceGrowsLeft = ReferenceEquals(button.Parent, RightModules);
-        if (!IsOnPerformanceResizeEdge(button, e.GetPosition(button), _performanceGrowsLeft))
-        {
-            return;
-        }
-
-        if (ModuleText(TopBarModuleKind.Performance) is not { } text)
-        {
-            return;
-        }
-
-        _performanceResizing = true;
-        _performanceResizeMoved = false;
-        _performanceResizeOrigin = e.GetPosition(this);
-        // 未钉住时从当前实际宽度起拖，第一下拖动顺带完成「固定」。
-        _performanceResizeStartWidth = text.ActualWidth > 0d ? text.ActualWidth : _performanceReservedTextWidth;
-        button.CaptureMouse();
-        e.Handled = true;
-    }
-
-    private void PerformanceModule_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
-    {
-        if (!_performanceResizing || sender is not Button button)
-        {
-            return;
-        }
-
-        _performanceResizing = false;
-        if (button.IsMouseCaptured)
-        {
-            button.ReleaseMouseCapture();
-        }
-
-        button.Cursor = Cursors.Arrow;
-        e.Handled = true;
-        if (!_performanceResizeMoved)
-        {
-            return;
-        }
-
-        _performanceClickSuppressUntil = DateTime.UtcNow.AddMilliseconds(300);
-        var width = ModuleText(TopBarModuleKind.Performance)?.Width ?? _performanceReservedTextWidth;
-        if (TopBarRules.SetPerformanceWidth(_state, width))
-        {
-            // 重建顶栏，让固定宽度进入布局，并让居中搜索条按新宽度让位。
-            ApplyTopBarQuickEdit();
-        }
     }
 
     /// <summary>The bar's value text, bound to the adaptive ink brush so contrast flips
@@ -1810,919 +1553,6 @@ case TopBarModuleKind.Lyrics:
         };
     }
 
-    /// <summary>
-    /// The input method module is a display-only element wearing the taskbar indicator's
-    /// shape: the mode badge in a rounded tile, followed by the input method's own name
-    /// ("微信输入法"). The name collapses for plain keyboard layouts; the full layout
-    /// name lives on the tooltip.
-    /// </summary>
-    private void StyleInputMethodModule()
-    {
-        if (!_modules.TryGetValue(TopBarModuleKind.InputMethod, out var module)
-            || module is not Button { Content: TextBlock badgeText } block)
-        {
-            return;
-        }
-
-        block.Padding = new Thickness(2, 0, 2, 0);
-        // Detach the existing content before placing the badge inside its layout panel.
-        block.Content = null;
-        var nameText = new TextBlock
-        {
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxWidth = 120,
-            Margin = new Thickness(4, 0, 6, 0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        nameText.SetResourceReference(TextBlock.ForegroundProperty, "TopBarInkBrush");
-        var badgeBorder = new Border
-        {
-            CornerRadius = new CornerRadius(5),
-            Padding = new Thickness(6, 1, 6, 1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = badgeText
-        };
-        badgeBorder.SetResourceReference(Border.BackgroundProperty, "TopBarBadgeBackgroundBrush");
-        block.Content = new StackPanel
-        {
-            Orientation = System.Windows.Controls.Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { badgeBorder, nameText }
-        };
-        _inputMethodBadgeText = badgeText;
-        _inputMethodNameText = nameText;
-        var toolTip = CreateGlassToolTip();
-        AttachHoverToolTip(block, toolTip);
-        block.ToolTip = toolTip;
-        ApplyInputMethodSnapshot(TopBarSystemInfo.ReadInputMethod(TopBarNativeMethods.IsCapsLockOn()));
-    }
-
-    private const long InputProfileRefreshIntervalMs = 1000;
-
-    /// <summary>
-    /// Re-reads the input method on the fast focus tick off the UI thread so a busy or
-    /// hung foreground IME window cannot stall the bar; Caps Lock is read on the UI thread
-    /// before dispatching so GetKeyState queries a thread with a message queue.
-    /// </summary>
-    private void PollInputMethod(bool forceProfileRefresh = false)
-    {
-        if (Interlocked.CompareExchange(ref _imeReadInFlight, 1, 0) != 0)
-        {
-            return;
-        }
-
-        var capsLock = TopBarNativeMethods.IsCapsLockOn();
-        var previousState = _inputMethodState;
-        var lastForeground = _lastInputForeground;
-
-        Task.Run(() =>
-        {
-            try
-            {
-                if (_closing) return;
-                var snapshot = TopBarSystemInfo.ReadInputMethod(capsLock);
-                if (_closing) return;
-                var foreground = DockNativeMethods.GetForegroundWindow();
-                var now = Environment.TickCount64;
-                var shouldRefreshProfile = forceProfileRefresh
-                    || snapshot.Layout != previousState.Layout
-                    || foreground != lastForeground
-                    || now - Interlocked.Read(ref _lastInputProfileCheckAt) >= InputProfileRefreshIntervalMs;
-                var nextState = TopBarModuleRules.ResolveInputMethodState(
-                    previousState,
-                    snapshot.Layout,
-                    snapshot.ConversionMode,
-                    snapshot.CapsLock);
-                if (!shouldRefreshProfile && nextState == previousState)
-                {
-                    return;
-                }
-                Dispatcher.BeginInvoke(() =>
-                {
-                    if (!_closing) ApplyInputMethodSnapshot(snapshot, refreshProfile: shouldRefreshProfile, foreground);
-                });
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _imeReadInFlight, 0);
-            }
-        });
-    }
-
-    private void RefreshActiveInputMethodName()
-    {
-        Interlocked.Exchange(ref _lastInputProfileCheckAt, Environment.TickCount64);
-        var active = TopBarSystemInfo.ReadActiveInputMethod();
-        var displayName = TopBarModuleRules.ResolveInputMethodDisplayName(
-            active.Name,
-            _inputMethodState.Layout != 0 ? _inputMethodState.Layout : active.Layout,
-            _inputMethodFullName,
-            active.IsInputProcessor ? active.LanguageId : null);
-        var tooltip = displayName ?? (_inputMethodFullName.Length > 0 ? _inputMethodFullName : _inputMethodToolTip);
-        if (displayName == _inputMethodName && tooltip == _inputMethodToolTip)
-        {
-            return;
-        }
-        _inputMethodName = displayName;
-        _inputMethodToolTip = tooltip;
-        UpdateInputMethodVisuals();
-    }
-
-    private void ApplyInputMethodSnapshot(
-        TopBarSystemInfo.InputMethodSnapshot snapshot,
-        bool refreshProfile = false,
-        nint foreground = 0)
-    {
-        var layoutChanged = snapshot.Layout != _inputMethodState.Layout;
-        if (foreground != 0)
-        {
-            _lastInputForeground = foreground;
-        }
-        _inputMethodFullName = snapshot.FullName;
-        _inputMethodState = TopBarModuleRules.ResolveInputMethodState(
-            _inputMethodState,
-            snapshot.Layout,
-            snapshot.ConversionMode,
-            snapshot.CapsLock);
-
-        if (layoutChanged || refreshProfile)
-        {
-            Interlocked.Exchange(ref _lastInputProfileCheckAt, Environment.TickCount64);
-            var active = TopBarSystemInfo.ReadActiveInputMethod();
-            _inputMethodName = TopBarModuleRules.ResolveInputMethodDisplayName(
-                active.Name,
-                snapshot.Layout,
-                snapshot.FullName,
-                active.IsInputProcessor ? active.LanguageId : null);
-            _inputMethodToolTip = _inputMethodName ?? snapshot.FullName;
-        }
-
-        UpdateInputMethodVisuals();
-    }
-
-    private void UpdateInputMethodVisuals()
-    {
-        if (_inputMethodBadgeText is { } badge)
-        {
-            badge.Text = _inputMethodState.Label ?? string.Empty;
-        }
-        if (_inputMethodNameText is { } name)
-        {
-            var badgeOnly = TopBarRules.EffectiveInputMethodStyle(_state) == TopBarInputMethodStyle.BadgeOnly;
-            name.Text = _inputMethodName ?? string.Empty;
-            name.Visibility = badgeOnly || _inputMethodName is null
-                ? Visibility.Collapsed
-                : Visibility.Visible;
-        }
-        if (_modules.TryGetValue(TopBarModuleKind.InputMethod, out var module)
-            && module.ToolTip is ToolTip toolTip
-            && (toolTip.Content as TextBlock)?.Text != _inputMethodToolTip)
-        {
-            toolTip.Content = new TextBlock
-            {
-                Text = _inputMethodToolTip
-            };
-        }
-    }
-
-    // ---------------------------------------------------------------- 输入法切换浮层
-
-    private void ToggleInputMethodFlyout(Button button)
-    {
-        if (_inputMethodFlyout?.IsOpen == true)
-        {
-            CloseInputMethodFlyout();
-            return;
-        }
-
-        CloseFlyoutsBeforeOpening();
-        _inputMethodTargetForeground = DockNativeMethods.GetForegroundWindow();
-
-        var highContrast = AccessibilityThemeManager.IsHighContrastEnabled || SystemParameters.HighContrast;
-        var look = ResolveSystemFlyoutLook(highContrast);
-        var flyoutPalette = look.Palette;
-        var card = new FlyoutCard(look)
-        {
-            Background = highContrast ? SystemColors.WindowBrush : FrozenBrush(flyoutPalette.Background),
-            BorderBrush = highContrast ? SystemColors.WindowTextBrush : FrozenBrush(flyoutPalette.Border),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(10, 10, 10, 10),
-            Child = BuildInputMethodCard(highContrast, flyoutPalette)
-        };
-        var onRight = ReferenceEquals(button.Parent, RightModules);
-        var hostPanel = button.Parent as Panel ?? RightModules;
-        var flyout = new Popup
-        {
-            PlacementTarget = button,
-            Placement = InwardPlacement,
-            HorizontalOffset = onRight ? -110 : -6,
-            VerticalOffset = InwardFlyoutOffset,
-            StaysOpen = true,
-            AllowsTransparency = true,
-            Child = card
-        };
-        PopupGlassBackdrop? glass = look.AllowBackdropBlur ? new PopupGlassBackdrop(flyout, card, ToBackdropSpec(look)) : null;
-        flyout.Closed += (_, _) =>
-        {
-            glass?.Dispose();
-            glass = null;
-            if (ReferenceEquals(_inputMethodFlyout, flyout))
-            {
-                _inputMethodFlyout = null;
-            }
-            if (flyout.Parent is Panel parent)
-            {
-                parent.Children.Remove(flyout);
-            }
-            UpdateForegroundTimerInterval();
-        };
-        hostPanel.Children.Add(flyout);
-        _inputMethodFlyout = flyout;
-        flyout.IsOpen = true;
-        OnFlyoutOpened();
-    }
-
-    private FrameworkElement BuildInputMethodCard(bool highContrast, TopBarFlyoutPalette flyoutPalette)
-    {
-        var inkBrush = highContrast ? SystemColors.WindowTextBrush : FrozenBrush(flyoutPalette.Foreground);
-        var mutedOpacity = highContrast ? 1.0 : 0.68;
-        var panel = new StackPanel { MinWidth = 228, MaxWidth = 280 };
-
-        var header = new DockPanel { Margin = new Thickness(6, 0, 6, 8) };
-        var title = new TextBlock
-        {
-            Text = "切换输入法",
-            Foreground = inkBrush,
-            FontWeight = FontWeights.SemiBold,
-            FontSize = 13,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var hint = new TextBlock
-        {
-            Text = "Win+Space",
-            Foreground = inkBrush,
-            Opacity = mutedOpacity,
-            FontSize = 11,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        DockPanel.SetDock(hint, System.Windows.Controls.Dock.Right);
-        header.Children.Add(hint);
-        header.Children.Add(title);
-        panel.Children.Add(header);
-
-        var options = _environment.ReadInputMethodOptions();
-        if (options.Count == 0)
-        {
-            panel.Children.Add(new TextBlock
-            {
-                Text = "未检测到可切换的输入法",
-                Foreground = inkBrush,
-                Opacity = mutedOpacity,
-                Margin = new Thickness(6, 4, 6, 8)
-            });
-        }
-        else
-        {
-            foreach (var option in options)
-            {
-                panel.Children.Add(CreateInputMethodRow(option, highContrast, inkBrush, flyoutPalette));
-            }
-        }
-
-        panel.Children.Add(new Border
-        {
-            Height = 1,
-            Margin = new Thickness(4, 6, 4, 6),
-            Background = highContrast ? SystemColors.WindowTextBrush : FrozenBrush(flyoutPalette.Divider)
-        });
-
-        var settingsButton = CreateInputMethodActionButton(
-            highContrast,
-            isActive: false,
-            flyoutPalette,
-            content: new TextBlock
-            {
-                Text = "键盘与语言设置…",
-                Foreground = inkBrush,
-                Opacity = highContrast ? 1.0 : 0.85,
-                FontSize = 12,
-                VerticalAlignment = VerticalAlignment.Center
-            },
-            automationName: "打开 Windows 键盘与语言设置");
-        settingsButton.Click += (_, _) =>
-        {
-            CloseInputMethodFlyout();
-            _environment.OpenInputMethod();
-        };
-        panel.Children.Add(settingsButton);
-        return panel;
-    }
-
-    private Button CreateInputMethodRow(
-        TopBarInputMethodOption option,
-        bool highContrast,
-        Brush inkBrush,
-        TopBarFlyoutPalette flyoutPalette)
-    {
-        var rowInk = highContrast && option.IsActive ? SystemColors.HighlightTextBrush : inkBrush;
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
-
-        var tagBorder = new Border
-        {
-            CornerRadius = new CornerRadius(5),
-            Background = highContrast
-                ? SystemColors.ControlBrush
-                : FrozenBrush(option.IsActive ? flyoutPalette.ActiveBadgeBackground : flyoutPalette.BadgeBackground),
-            Padding = new Thickness(4, 1, 4, 1),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock
-            {
-                Text = option.LanguageTag,
-                Foreground = highContrast ? SystemColors.ControlTextBrush : inkBrush,
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold
-            }
-        };
-        Grid.SetColumn(tagBorder, 0);
-        grid.Children.Add(tagBorder);
-
-        var nameText = new TextBlock
-        {
-            Text = option.DisplayName,
-            Foreground = rowInk,
-            FontSize = 13,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(6, 0, 6, 0)
-        };
-        Grid.SetColumn(nameText, 1);
-        grid.Children.Add(nameText);
-
-        if (option.IsActive)
-        {
-            var check = new TextBlock
-            {
-                Text = "\uE73E",
-                FontFamily = StatusIconFont,
-                FontSize = 12,
-                Foreground = rowInk,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetColumn(check, 2);
-            grid.Children.Add(check);
-        }
-
-        var button = CreateInputMethodActionButton(
-            highContrast,
-            option.IsActive,
-            flyoutPalette,
-            grid,
-            automationName: option.DisplayName);
-        button.Click += (_, _) => SelectInputMethod(option);
-        return button;
-    }
-
-    private static Button CreateInputMethodActionButton(
-        bool highContrast,
-        bool isActive,
-        TopBarFlyoutPalette flyoutPalette,
-        object content,
-        string automationName)
-    {
-        var normalBg = isActive
-            ? (highContrast ? SystemColors.HighlightBrush : FrozenBrush(flyoutPalette.ActiveRowBackground))
-            : Brushes.Transparent;
-        var hoverBg = highContrast ? SystemColors.HighlightBrush : FrozenBrush(flyoutPalette.HoverRowBackground);
-
-        var shellFactory = new FrameworkElementFactory(typeof(Border));
-        shellFactory.Name = "Shell";
-        shellFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
-        shellFactory.SetValue(Border.PaddingProperty, new Thickness(8, 6, 8, 6));
-        shellFactory.SetValue(Border.BackgroundProperty, normalBg);
-        shellFactory.SetValue(Border.SnapsToDevicePixelsProperty, true);
-
-        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
-        presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-        presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
-        shellFactory.AppendChild(presenter);
-
-        var template = new ControlTemplate(typeof(Button)) { VisualTree = shellFactory };
-        var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, hoverBg, "Shell"));
-        if (highContrast)
-        {
-            hoverTrigger.Setters.Add(new Setter(System.Windows.Documents.TextElement.ForegroundProperty, SystemColors.HighlightTextBrush));
-        }
-        template.Triggers.Add(hoverTrigger);
-
-        var button = new Button
-        {
-            Template = template,
-            MinHeight = 32,
-            Margin = new Thickness(0, 1, 0, 1),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Cursor = Cursors.Hand,
-            Content = content
-        };
-        AutomationProperties.SetName(button, automationName);
-        return button;
-    }
-
-    private void SelectInputMethod(TopBarInputMethodOption option)
-    {
-        var targetForeground = _inputMethodTargetForeground;
-        CloseInputMethodFlyout();
-        if (_environment.ActivateInputMethod(option, targetForeground))
-        {
-            _inputMethodName = option.IsInputProcessor || TopBarModuleRules.IsLegacyImeLayout(option.KeyboardLayout)
-                ? option.DisplayName
-                : null;
-            _inputMethodToolTip = option.DisplayName;
-            var capsLock = TopBarNativeMethods.IsCapsLockOn();
-            var isChineseIme = TopBarModuleRules.IsChineseImeLayout(option.KeyboardLayout);
-            var label = isChineseIme && capsLock ? "英" : option.LanguageTag;
-            _inputMethodState = new InputMethodBadgeState(
-                option.KeyboardLayout != 0 ? option.KeyboardLayout : _inputMethodState.Layout,
-                label,
-                option.LanguageTag,
-                capsLock);
-            UpdateInputMethodVisuals();
-            PollInputMethod(forceProfileRefresh: true);
-        }
-    }
-
-    private void CloseInputMethodFlyout()
-    {
-        _inputMethodFlyout?.SetCurrentValue(Popup.IsOpenProperty, false);
-        _inputMethodFlyout = null;
-        UpdateForegroundTimerInterval();
-    }
-
-    // ---------------------------------------------------------------- 外设电量浮层
-
-    internal Popup? PeripheralBatteryFlyout => _peripheralFlyout;
-
-    /// <summary>外设电量显示设备图标和百分比，数据不变时复用现有内容。</summary>
-    internal void RenderPeripheralModule()
-    {
-        if (_peripheralRoot is null)
-        {
-            return;
-        }
-
-        var snapshot = _environment.ReadPeripheralBattery();
-        if (_peripheralFlyout is { IsOpen: true, Child: Border flyoutCard }
-            && !ReferenceEquals(_peripheralFlyoutSnapshot, snapshot))
-        {
-            var highContrast = AccessibilityThemeManager.IsHighContrastEnabled || SystemParameters.HighContrast;
-            flyoutCard.Child = BuildPeripheralBatteryCard(highContrast, ResolveSystemFlyoutLook(highContrast).Palette, snapshot);
-        }
-        var shown = TopBarModuleRules.ShownPeripherals(snapshot);
-        if (_modules.TryGetValue(TopBarModuleKind.PeripheralBattery, out var element))
-        {
-            SetModuleGlassToolTip(element, TopBarModuleRules.FormatPeripheralBatteryTooltip(snapshot));
-        }
-
-        var signature = shown.Count == 0
-            ? $"empty:{snapshot.Status}"
-            : $"{snapshot.Status}|" + string.Join(";", shown.Select(d =>
-                $"{d.Key}:{d.Kind}:{d.Percent}:{d.Charging}:{d.Asleep}"));
-        if (signature == _peripheralSignature)
-        {
-            return;
-        }
-        _peripheralSignature = signature;
-
-        _peripheralRoot.Children.Clear();
-        if (shown.Count == 0)
-        {
-            _peripheralRoot.Children.Add(new TextBlock
-            {
-                Text = GlyphBatteryUnknown,
-                FontFamily = StatusIconFont,
-                FontSize = 16,
-                Opacity = 0.92,
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            return;
-        }
-
-        var first = true;
-        foreach (var device in shown)
-        {
-            var group = new StackPanel
-            {
-                Orientation = System.Windows.Controls.Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = first ? new Thickness(0) : new Thickness(10, 0, 0, 0),
-                Opacity = device.Asleep ? 0.55 : 1.0
-            };
-            first = false;
-            var kindIcon = new TextBlock
-            {
-                Text = PeripheralKindGlyph(device.Kind),
-                FontFamily = StatusIconFont,
-                FontSize = 14,
-                Opacity = 0.92,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 4, 1)
-            };
-            kindIcon.SetResourceReference(TextBlock.ForegroundProperty, "TopBarInkBrush");
-            group.Children.Add(kindIcon);
-            var value = CreateValueText();
-            value.Text = TopBarModuleRules.FormatPeripheralPercent(device.Percent);
-            value.Margin = new Thickness(0, 0, 0, 1);
-            group.Children.Add(value);
-            _peripheralRoot.Children.Add(group);
-        }
-    }
-
-    private void TogglePeripheralBatteryFlyout(Button button)
-    {
-        if (_peripheralFlyout?.IsOpen == true)
-        {
-            ClosePeripheralBatteryFlyout();
-            return;
-        }
-
-        CloseFlyoutsBeforeOpening();
-        _environment.RefreshPeripheralBatteryIfDue();
-
-        var highContrast = AccessibilityThemeManager.IsHighContrastEnabled || SystemParameters.HighContrast;
-        var look = ResolveSystemFlyoutLook(highContrast);
-        const double width = 286;
-        var card = CreateSystemFlyoutCard(highContrast, look, width);
-        card.Child = BuildPeripheralBatteryCard(highContrast, look.Palette, _environment.ReadPeripheralBattery());
-        var flyout = CreateSystemFlyoutPopup(button, card, look, width, closed =>
-        {
-            if (ReferenceEquals(_peripheralFlyout, closed))
-            {
-                _peripheralFlyout = null;
-                _peripheralFlyoutSnapshot = null;
-            }
-        });
-        _peripheralFlyout = flyout;
-        flyout.IsOpen = true;
-        OnFlyoutOpened();
-    }
-
-    private FrameworkElement BuildPeripheralBatteryCard(
-        bool highContrast, TopBarFlyoutPalette flyoutPalette, PeripheralBatterySnapshot snapshot)
-    {
-        var inkBrush = highContrast ? SystemColors.WindowTextBrush : FrozenBrush(flyoutPalette.Foreground);
-        var mutedOpacity = highContrast ? 1.0 : 0.68;
-        var panel = new StackPanel();
-
-        _peripheralFlyoutSnapshot = snapshot;
-        var header = new DockPanel { Margin = new Thickness(6, 0, 6, 8) };
-        var title = new TextBlock
-        {
-            Text = "外设电量",
-            Foreground = inkBrush,
-            FontWeight = FontWeights.SemiBold,
-            FontSize = 13,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var hint = new TextBlock
-        {
-            Text = snapshot.Status switch
-            {
-                PeripheralBatteryStatus.SourceUnavailable => "暂不可用",
-                PeripheralBatteryStatus.Stale => "显示上次数据",
-                _ => snapshot.UpdatedAt is { } updated ? $"{updated.LocalDateTime:HH:mm} 更新" : string.Empty
-            },
-            Foreground = inkBrush,
-            Opacity = mutedOpacity,
-            FontSize = 11,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        DockPanel.SetDock(hint, System.Windows.Controls.Dock.Right);
-        header.Children.Add(hint);
-        header.Children.Add(title);
-        panel.Children.Add(header);
-
-        if (snapshot.Status is PeripheralBatteryStatus.SourceUnavailable)
-        {
-            var unavailableMessage = !string.IsNullOrWhiteSpace(snapshot.ErrorMessage)
-                ? snapshot.ErrorMessage
-                : "暂时读不到系统设备电量，稍后会自动重试。";
-            panel.Children.Add(new TextBlock
-            {
-                Text = unavailableMessage,
-                Foreground = inkBrush,
-                Opacity = mutedOpacity,
-                FontSize = 12,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(6, 0, 6, 6)
-            });
-        }
-        else
-        {
-            if (snapshot.Status == PeripheralBatteryStatus.Stale && !string.IsNullOrWhiteSpace(snapshot.ErrorMessage))
-            {
-                panel.Children.Add(new TextBlock
-                {
-                    Text = snapshot.ErrorMessage,
-                    Foreground = highContrast ? SystemColors.WindowTextBrush : FreezeColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B)),
-                    FontSize = 11.5,
-                    TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(6, 0, 6, 6)
-                });
-            }
-
-            if (snapshot.Devices.Count == 0)
-            {
-                panel.Children.Add(new TextBlock
-                {
-                    Text = !string.IsNullOrWhiteSpace(snapshot.ErrorMessage) && snapshot.Status != PeripheralBatteryStatus.Stale
-                        ? snapshot.ErrorMessage
-                        : snapshot.Status == PeripheralBatteryStatus.NoData
-                            ? "正在读取外设电量…"
-                            : "暂未检测到 Windows 能读到电量的蓝牙设备",
-                    Foreground = inkBrush,
-                    Opacity = mutedOpacity,
-                    FontSize = 12,
-                    TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(6, 0, 6, 6)
-                });
-            }
-            else
-            {
-                foreach (var device in snapshot.Devices)
-                {
-                    panel.Children.Add(BuildPeripheralBatteryRow(device, inkBrush, mutedOpacity));
-                }
-            }
-        }
-
-        panel.Children.Add(new Border
-        {
-            Height = 1,
-            Margin = new Thickness(4, 6, 4, 6),
-            Background = highContrast ? SystemColors.WindowTextBrush : FrozenBrush(flyoutPalette.Divider)
-        });
-
-        var refreshButton = CreateInputMethodActionButton(
-            highContrast,
-            isActive: false,
-            flyoutPalette,
-            content: new TextBlock
-            {
-                Text = "立即刷新",
-                Foreground = inkBrush,
-                Opacity = highContrast ? 1.0 : 0.85,
-                FontSize = 12,
-                VerticalAlignment = VerticalAlignment.Center
-            },
-            automationName: "立即刷新外设电量");
-        refreshButton.Click += (_, _) =>
-        {
-            _environment.ForceRefreshPeripheralBattery();
-            RenderPeripheralModule();
-        };
-        panel.Children.Add(refreshButton);
-
-        var settingsButton = CreateInputMethodActionButton(
-            highContrast,
-            isActive: false,
-            flyoutPalette,
-            content: new TextBlock
-            {
-                Text = "外设电量设置…",
-                Foreground = inkBrush,
-                Opacity = highContrast ? 1.0 : 0.85,
-                FontSize = 12,
-                VerticalAlignment = VerticalAlignment.Center
-            },
-            automationName: "打开外设电量设置");
-        settingsButton.Click += (_, _) =>
-        {
-            ClosePeripheralBatteryFlyout();
-            _environment.OpenTopBarSettings(TopBarModuleKind.PeripheralBattery);
-        };
-        panel.Children.Add(settingsButton);
-        return panel;
-    }
-
-    private FrameworkElement BuildPeripheralBatteryRow(
-        PeripheralDevice device, Brush inkBrush, double mutedOpacity)
-    {
-        var grid = new Grid { Margin = new Thickness(6, 3, 6, 3), Opacity = device.Asleep ? 0.55 : 1.0 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(new TextBlock
-        {
-            Text = PeripheralKindGlyph(device.Kind),
-            FontFamily = StatusIconFont,
-            Foreground = inkBrush,
-            FontSize = 16,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 0)
-        });
-
-        var left = new StackPanel();
-        left.Children.Add(new TextBlock
-        {
-            Text = device.Name,
-            Foreground = inkBrush,
-            FontSize = 12.5,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
-        left.Children.Add(new TextBlock
-        {
-            Text = string.IsNullOrWhiteSpace(device.Via)
-                ? TopBarModuleRules.PeripheralConnectionLabel(device)
-                : $"{device.Via} · {TopBarModuleRules.PeripheralConnectionLabel(device)}",
-            Foreground = inkBrush,
-            Opacity = mutedOpacity,
-            FontSize = 11,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
-        Grid.SetColumn(left, 1);
-        grid.Children.Add(left);
-
-        var right = new TextBlock
-        {
-            Text = TopBarModuleRules.FormatPeripheralPercent(device.Percent),
-            Foreground = inkBrush,
-            FontSize = 12.5,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(10, 0, 0, 0)
-        };
-        Grid.SetColumn(right, 2);
-        grid.Children.Add(right);
-        return grid;
-    }
-
-    private static string PeripheralKindGlyph(PeripheralDeviceKind kind) => kind switch
-    {
-        PeripheralDeviceKind.Mouse => "\uE962",
-        PeripheralDeviceKind.Headset => "\uE95B",
-        PeripheralDeviceKind.Keyboard => "\uE765",
-        PeripheralDeviceKind.Gamepad => "\uE7FC",
-        PeripheralDeviceKind.Phone => "\uE694",
-        _ => GlyphBatteryUnknown
-    };
-
-    private void ClosePeripheralBatteryFlyout()
-    {
-        _peripheralFlyout?.SetCurrentValue(Popup.IsOpenProperty, false);
-        _peripheralFlyout = null;
-        _peripheralFlyoutSnapshot = null;
-        UpdateForegroundTimerInterval();
-    }
-
-    /// <summary>电源浮层：睡眠 / 重启 / 关机，与 Windows 电源菜单同样的三项。</summary>
-    private void TogglePowerFlyout(Button button)
-    {
-        if (_powerFlyout?.IsOpen == true)
-        {
-            ClosePowerFlyout();
-            return;
-        }
-
-        CloseFlyoutsBeforeOpening();
-
-        var highContrast = AccessibilityThemeManager.IsHighContrastEnabled || SystemParameters.HighContrast;
-        var look = ResolveSystemFlyoutLook(highContrast);
-        const double width = 236;
-        var card = CreateSystemFlyoutCard(highContrast, look, width);
-        card.Child = BuildPowerCard(highContrast, look.Palette);
-        var flyout = CreateSystemFlyoutPopup(button, card, look, width, closed =>
-        {
-            if (ReferenceEquals(_powerFlyout, closed))
-            {
-                _powerFlyout = null;
-            }
-        });
-        _powerFlyout = flyout;
-        flyout.IsOpen = true;
-        OnFlyoutOpened();
-    }
-
-    private FrameworkElement BuildPowerCard(bool highContrast, TopBarFlyoutPalette flyoutPalette)
-    {
-        var inkBrush = highContrast ? SystemColors.WindowTextBrush : FrozenBrush(flyoutPalette.Foreground);
-        var mutedOpacity = highContrast ? 1.0 : 0.68;
-        var panel = new StackPanel();
-
-        panel.Children.Add(new TextBlock
-        {
-            Text = "电源",
-            Foreground = inkBrush,
-            FontWeight = FontWeights.SemiBold,
-            FontSize = 13,
-            Margin = new Thickness(6, 0, 6, 8)
-        });
-
-        panel.Children.Add(CreatePowerActionRow(
-            "\uE708", "睡眠", "让电脑进入睡眠，唤醒后继续", highContrast, flyoutPalette, inkBrush, mutedOpacity,
-            () => _ = RunPowerActionAsync(() => _environment.SleepSystemAsync(), "睡眠")));
-
-        panel.Children.Add(CreatePowerActionRow(
-            "\uE777", "重启", "重启电脑（会先请应用保存）", highContrast, flyoutPalette, inkBrush, mutedOpacity,
-            () => _ = RunPowerActionAsync(() => _environment.RestartSystemAsync(), "重启")));
-
-        panel.Children.Add(CreatePowerActionRow(
-            "\uE7E8", "关机", "关闭电脑（会先请应用保存）", highContrast, flyoutPalette, inkBrush, mutedOpacity,
-            () => _ = RunPowerActionAsync(() => _environment.ShutdownSystemAsync(), "关机")));
-
-        panel.Children.Add(new Border
-        {
-            Height = 1,
-            Margin = new Thickness(4, 6, 4, 6),
-            Background = highContrast ? SystemColors.WindowTextBrush : FrozenBrush(flyoutPalette.Divider)
-        });
-
-        panel.Children.Add(CreatePowerActionRow(
-            "\uE713", "更多电源选项…", "打开 Windows 电源与电池设置", highContrast, flyoutPalette, inkBrush, mutedOpacity,
-            () =>
-            {
-                ClosePowerFlyout();
-                _environment.OpenSystemSettings("ms-settings:powersleep");
-            }));
-
-        return panel;
-    }
-
-    private Button CreatePowerActionRow(
-        string glyph,
-        string title,
-        string description,
-        bool highContrast,
-        TopBarFlyoutPalette flyoutPalette,
-        Brush inkBrush,
-        double mutedOpacity,
-        Action onClick)
-    {
-        var row = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
-        row.Children.Add(new TextBlock
-        {
-            Text = glyph,
-            FontFamily = StatusIconFont,
-            FontSize = 14,
-            Width = 22,
-            Foreground = inkBrush,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        row.Children.Add(new TextBlock
-        {
-            Text = title,
-            Foreground = inkBrush,
-            FontSize = 12.5,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-
-        var button = CreateInputMethodActionButton(
-            highContrast,
-            isActive: false,
-            flyoutPalette,
-            content: row,
-            automationName: $"{title}：{description}");
-        SetModuleGlassToolTip(button, description);
-        button.Click += (_, _) => onClick();
-        return button;
-    }
-
-    private async Task RunPowerActionAsync(Func<Task<bool>> action, string actionName)
-    {
-        ClosePowerFlyout();
-        bool ok;
-        try
-        {
-            ok = await action().ConfigureAwait(true);
-        }
-        catch (Exception)
-        {
-            ok = false;
-        }
-
-        if (!ok && !_closing)
-        {
-            MessageBox.Show(
-                Window.GetWindow(this),
-                $"{actionName}未能执行，系统拒绝了本次请求。",
-                "冰蓝桌面",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-        }
-    }
-
-    private void ClosePowerFlyout()
-    {
-        _powerFlyout?.SetCurrentValue(Popup.IsOpenProperty, false);
-        _powerFlyout = null;
-        UpdateForegroundTimerInterval();
-    }
-
     private void UpdateForegroundTimerInterval()
     {
         if (_appBar is null || _closing)
@@ -2735,7 +1565,6 @@ case TopBarModuleKind.Lyrics:
             && _inputMethodFlyout is null
             && _searchPopup is null
             && _peripheralFlyout is null
-            && _powerFlyout is null
             && !HasAnySystemFlyoutRef
             ? FullScreenCheckInterval
             : SmartHideCheckInterval;
@@ -2819,7 +1648,7 @@ case TopBarModuleKind.Lyrics:
         var text = CreateValueText();
         var button = new Button
         {
-            Style = (Style)Resources["ModuleButton"],
+            Style = (Style)Resources["BarModuleButton"],
             Content = CreateIconContent(GlyphCheckMark, text),
             Focusable = true
         };
@@ -2839,7 +1668,7 @@ case TopBarModuleKind.Lyrics:
         var text = CreateValueText();
         var button = new Button
         {
-            Style = (Style)Resources["ModuleButton"],
+            Style = (Style)Resources["BarModuleButton"],
             Content = text,
             Focusable = true
         };
@@ -2847,472 +1676,6 @@ case TopBarModuleKind.Lyrics:
         button.Click += (_, _) => ToggleClockFlyout(button);
         _modules[TopBarModuleKind.Clock] = button;
         panel.Children.Add(button);
-    }
-
-    // ---------------------------------------------------------------- 日历信息栏
-
-    /// <summary>
-    /// The calendar flyout under the clock module: the current time, today's date and a
-    /// read-only month view. The system's calendar panel only anchors to the taskbar, so
-    /// the bar shows its own month the same way it shows the to-do list.
-    /// </summary>
-    private void ToggleClockFlyout(Button button)
-    {
-        if (_clockFlyout?.IsOpen == true)
-        {
-            CloseClockFlyout();
-            return;
-        }
-
-        CloseFlyoutsBeforeOpening();
-
-        _clockMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
-        var highContrast = AccessibilityThemeManager.IsHighContrastEnabled || SystemParameters.HighContrast;
-        var look = ResolveSystemFlyoutLook(highContrast);
-        var flyoutPalette = look.Palette;
-        var inkBrush = highContrast ? SystemColors.WindowTextBrush : FrozenBrush(flyoutPalette.Foreground);
-        var card = new FlyoutCard(look)
-        {
-            Background = highContrast ? SystemColors.WindowBrush : FrozenBrush(flyoutPalette.Background),
-            BorderBrush = highContrast ? SystemColors.WindowTextBrush : FrozenBrush(flyoutPalette.Border),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(16, 12, 16, 14),
-            Child = BuildClockCard(inkBrush)
-        };
-        var onRight = ReferenceEquals(button.Parent, RightModules);
-        var flyout = new Popup
-        {
-            PlacementTarget = button,
-            Placement = InwardPlacement,
-            HorizontalOffset = onRight ? -156 : -6,
-            VerticalOffset = InwardFlyoutOffset,
-            StaysOpen = true,
-            AllowsTransparency = true,
-            Child = card
-        };
-        PopupGlassBackdrop? glass = look.AllowBackdropBlur ? new PopupGlassBackdrop(flyout, card, ToBackdropSpec(look)) : null;
-        flyout.Closed += (_, _) =>
-        {
-            glass?.Dispose();
-            glass = null;
-            if (ReferenceEquals(_clockFlyout, flyout))
-            {
-                _clockFlyout = null;
-            }
-            if (flyout.Parent is Panel parent)
-            {
-                parent.Children.Remove(flyout);
-            }
-            UpdateForegroundTimerInterval();
-        };
-        (button.Parent as Panel ?? RightModules).Children.Add(flyout);
-        _clockFlyout = flyout;
-        flyout.IsOpen = true;
-        OnFlyoutOpened();
-    }
-
-    private FrameworkElement BuildClockCard(Brush inkBrush)
-    {
-        var panel = new StackPanel { Width = 268 };
-        var now = DateTime.Now;
-        panel.Children.Add(new TextBlock
-        {
-            Text = now.ToString(_environment.Use24HourClock ? "HH:mm" : "hh:mm tt"),
-            Foreground = inkBrush,
-            FontSize = 30
-        });
-        var lunarToday = LunarDayText.FullDate(now);
-        var dateLine = $"{now.Year}年{now.Month}月{now.Day}日 星期{"日一二三四五六"[(int)now.DayOfWeek]}";
-        if (!string.IsNullOrEmpty(lunarToday))
-        {
-            dateLine += $" · {lunarToday}";
-        }
-        panel.Children.Add(new TextBlock
-        {
-            Text = dateLine,
-            Foreground = inkBrush,
-            Opacity = 0.82,
-            FontSize = 12,
-            Margin = new Thickness(0, 2, 0, 10)
-        });
-        panel.Children.Add(BuildMonthView(inkBrush));
-        return panel;
-    }
-
-    private FrameworkElement BuildMonthView(Brush inkBrush)
-    {
-        var panel = new StackPanel();
-
-        // Month title row with previous/next navigation.
-        var title = new TextBlock
-        {
-            Text = MonthTitle(_clockMonth),
-            Foreground = inkBrush,
-            FontSize = 13,
-            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var previous = CreateMonthNavButton("‹", "上一月", -1, inkBrush);
-        var next = CreateMonthNavButton("›", "下一月", 1, inkBrush);
-        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-        DockPanel.SetDock(previous, System.Windows.Controls.Dock.Left);
-        DockPanel.SetDock(next, System.Windows.Controls.Dock.Right);
-        header.Children.Add(previous);
-        header.Children.Add(next);
-        header.Children.Add(title);
-        panel.Children.Add(header);
-
-        var grid = new Grid();
-        for (var column = 0; column < 7; column++)
-        {
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-        }
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(22) });
-        for (var row = 1; row < 7; row++)
-        {
-            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) });
-        }
-
-        // Monday-first weeks, the calendar convention in Chinese layouts.
-        var weekdayNames = WeeklyCalendarRules.WeekdayHeaders(weekStartsOnSunday: false, shortForm: true);
-        for (var column = 0; column < 7; column++)
-        {
-            var headerCell = new TextBlock
-            {
-                Text = weekdayNames[column],
-                Foreground = inkBrush,
-                Opacity = 0.65,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetRow(headerCell, 0);
-            Grid.SetColumn(headerCell, column);
-            grid.Children.Add(headerCell);
-        }
-
-        var daysInMonth = DateTime.DaysInMonth(_clockMonth.Year, _clockMonth.Month);
-        var leading = WeeklyCalendarRules.LeadingDaysForMonth(_clockMonth, weekStartsOnSunday: false);
-        for (var day = 1; day <= daysInMonth; day++)
-        {
-            var index = leading + day - 1;
-            var row = index / 7 + 1;
-            var column = index % 7;
-            var date = new DateTime(_clockMonth.Year, _clockMonth.Month, day);
-            var isToday = date == DateTime.Today;
-            var cellInk = isToday ? Brushes.White : inkBrush;
-            var lunar = LunarDayText.For(date);
-            var dayContent = new StackPanel
-            {
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            dayContent.Children.Add(new TextBlock
-            {
-                Text = day.ToString(),
-                Foreground = cellInk,
-                Opacity = isToday ? 1.0 : 0.9,
-                FontSize = 12.5,
-                FontWeight = isToday ? FontWeights.SemiBold : FontWeights.Normal,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Center
-            });
-            if (!string.IsNullOrEmpty(lunar))
-            {
-                dayContent.Children.Add(new TextBlock
-                {
-                    Text = lunar,
-                    Foreground = cellInk,
-                    Opacity = isToday ? 0.92 : (lunar.EndsWith('月') ? 0.8 : 0.62),
-                    FontSize = 9.5,
-                    Margin = new Thickness(0, -1, 0, 0),
-                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center
-                });
-            }
-            FrameworkElement cell = isToday
-                ? new Border
-                {
-                    Background = TodayBrush,
-                    CornerRadius = new CornerRadius(8),
-                    Margin = new Thickness(1),
-                    Child = dayContent
-                }
-                : dayContent;
-            Grid.SetRow(cell, row);
-            Grid.SetColumn(cell, column);
-            grid.Children.Add(cell);
-        }
-        panel.Children.Add(grid);
-        return panel;
-    }
-
-    private static readonly SolidColorBrush TodayBrush = CreateTodayBrush();
-
-    private static SolidColorBrush CreateTodayBrush()
-    {
-        var brush = new SolidColorBrush(Color.FromArgb(216, 37, 116, 200));
-        brush.Freeze();
-        return brush;
-    }
-
-    private Button CreateMonthNavButton(string glyph, string automationName, int months, Brush inkBrush)
-    {
-        var button = new Button
-        {
-            Content = new TextBlock
-            {
-                Text = glyph,
-                Foreground = inkBrush,
-                FontSize = 16
-            },
-            Style = (Style)Resources["ModuleButton"],
-            MinWidth = 28,
-            Padding = new Thickness(4, 0, 4, 0)
-        };
-        System.Windows.Automation.AutomationProperties.SetName(button, automationName);
-        button.Click += (_, _) => ShiftMonth(months, inkBrush);
-        return button;
-    }
-
-    private void ShiftMonth(int months, Brush inkBrush)
-    {
-        _clockMonth = _clockMonth.AddMonths(months);
-        if (_clockFlyout?.Child is Border card)
-        {
-            card.Child = BuildClockCard(inkBrush);
-        }
-    }
-
-    private static string MonthTitle(DateTime month) =>
-        month.Year + "年" + month.Month + "月";
-
-    private void CloseClockFlyout()
-    {
-        _clockFlyout?.SetCurrentValue(Popup.IsOpenProperty, false);
-        _clockFlyout = null;
-        UpdateForegroundTimerInterval();
-    }
-
-    /// <summary>The open calendar flyout, for tests; popups sit outside the visual tree.</summary>
-    internal Popup? ClockFlyout => _clockFlyout;
-
-    // ---------------------------------------------------------------- 待办信息栏
-
-    /// <summary>
-    /// Shows the first to-do card's items under the module. A row click toggles that
-    /// item's completion, exactly like the card's checkbox, and the card follows along
-    /// because both share the same state object; clicking elsewhere closes the flyout.
-    /// </summary>
-    private void ToggleTodoFlyout(Button button)
-    {
-        if (IsCapsule)
-        {
-            ToggleCapsuleDetails();
-            return;
-        }
-        if (_todoFlyout?.IsOpen == true)
-        {
-            CloseTodoFlyout(animate: false);
-            return;
-        }
-
-        CloseFlyoutsBeforeOpening();
-
-        var highContrast = AccessibilityThemeManager.IsHighContrastEnabled || SystemParameters.HighContrast;
-        var look = ResolveSystemFlyoutLook(highContrast);
-        var flyoutPalette = look.Palette;
-        var inkBrush = highContrast ? SystemColors.WindowTextBrush : FrozenBrush(flyoutPalette.Foreground);
-        var list = _environment.ReadTodoList();
-        var items = list?.Items ?? [];
-        var panel = new StackPanel { MaxWidth = 300 };
-
-        panel.Children.Add(new TextBlock
-        {
-            Text = string.IsNullOrWhiteSpace(list?.Title) ? "待办" : list!.Title,
-            Foreground = inkBrush,
-            FontSize = 13,
-            Margin = new Thickness(0, 0, 0, 6)
-        });
-        if (items.Count == 0)
-        {
-            panel.Children.Add(new TextBlock
-            {
-                Text = "暂无待办",
-                Foreground = inkBrush,
-                Opacity = 0.7
-            });
-        }
-        else
-        {
-            foreach (var item in items)
-            {
-                panel.Children.Add(CreateTodoRow(item, inkBrush));
-            }
-        }
-
-        var card = new FlyoutCard(look)
-        {
-            Background = highContrast ? SystemColors.WindowBrush : FrozenBrush(flyoutPalette.Background),
-            BorderBrush = highContrast ? SystemColors.WindowTextBrush : FrozenBrush(flyoutPalette.Border),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(14, 10, 14, 12),
-            Child = panel
-        };
-        // The flyout owns its closing: a StaysOpen popup drops cross-process clicks
-        // silently and swallows in-thread ones through capture, so the bar closes it
-        // from its own poll instead.
-        var onRight = ReferenceEquals(button.Parent, RightModules);
-        var flyout = new Popup
-        {
-            PlacementTarget = button,
-            Placement = InwardPlacement,
-            HorizontalOffset = onRight ? -140 : -6,
-            VerticalOffset = InwardFlyoutOffset,
-            StaysOpen = true,
-            AllowsTransparency = true,
-            Child = card
-        };
-        PopupGlassBackdrop? glass = look.AllowBackdropBlur ? new PopupGlassBackdrop(flyout, card, ToBackdropSpec(look)) : null;
-        flyout.Closed += (_, _) =>
-        {
-            glass?.Dispose();
-            glass = null;
-            if (ReferenceEquals(_todoFlyout, flyout))
-            {
-                _todoFlyout = null;
-            }
-            if (flyout.Parent is Panel parent)
-            {
-                parent.Children.Remove(flyout);
-            }
-            UpdateForegroundTimerInterval();
-        };
-        // A popup outside the visual tree never hears outside clicks at all, so it
-        // lives in the module panel; it takes no layout space while closed.
-        (button.Parent as Panel ?? LeftModules).Children.Add(flyout);
-        _todoFlyout = flyout;
-        flyout.IsOpen = true;
-        OnFlyoutOpened();
-    }
-
-    private FrameworkElement CreateTodoRow(TodoItemState item, Brush? inkBrush = null)
-    {
-        var foreground = inkBrush ?? FrozenBrush(_palette.Flyout.Foreground);
-        var glyph = new TextBlock
-        {
-            Width = 18,
-            Foreground = foreground,
-            Opacity = 0.7
-        };
-        if (IsCapsule) glyph.SetResourceReference(TextBlock.ForegroundProperty, "FloatingGlassMutedBrush");
-        if (item.Kind == TodoItemKind.Event)
-        {
-            // Events are not checkable: a dot and the optional time, and no click action.
-            glyph.Text = "•";
-            glyph.Width = item.Time is null ? 18 : double.NaN;
-            if (item.Time is { } time)
-            {
-                glyph.Text = $"•  {time:HH:mm}  ";
-            }
-            var eventRow = new StackPanel
-            {
-                Orientation = System.Windows.Controls.Orientation.Horizontal,
-                Margin = new Thickness(0, 3, 0, 3),
-                DataContext = item
-            };
-            eventRow.Children.Add(glyph);
-            var eventText = new TextBlock
-            {
-                Text = item.Text,
-                TextWrapping = TextWrapping.Wrap,
-                MaxWidth = 270,
-                Foreground = foreground
-            };
-            if (IsCapsule) eventText.SetResourceReference(TextBlock.ForegroundProperty, "FloatingGlassInkBrush");
-            eventRow.Children.Add(eventText);
-            return eventRow;
-        }
-
-        var glyphStyle = new Style(typeof(TextBlock));
-        glyphStyle.Setters.Add(new Setter(TextBlock.TextProperty, item.Kind == TodoItemKind.Countdown ? "•" : "○"));
-        glyphStyle.Triggers.Add(TodoCompletedTrigger(
-            new Setter(TextBlock.TextProperty, "✓"),
-            new Setter(TextBlock.OpacityProperty, 0.9)));
-        glyph.Style = glyphStyle;
-
-        var text = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            MaxWidth = 270,
-            Foreground = foreground
-        };
-        if (IsCapsule) text.SetResourceReference(TextBlock.ForegroundProperty, "FloatingGlassInkBrush");
-        text.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(TodoItemState.Text)));
-        var textStyle = new Style(typeof(TextBlock));
-        textStyle.Triggers.Add(TodoCompletedTrigger(
-            new Setter(TextBlock.TextDecorationsProperty, TextDecorations.Strikethrough),
-            new Setter(TextBlock.OpacityProperty, 0.55)));
-        text.Style = textStyle;
-
-        var content = new StackPanel();
-        content.Children.Add(text);
-        var deadline = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap, Foreground = foreground, Opacity = 0.7, FontSize = 11,
-            Margin = new Thickness(0, 2, 0, 0)
-        };
-        if (IsCapsule) deadline.SetResourceReference(TextBlock.ForegroundProperty, "FloatingGlassMutedBrush");
-        deadline.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(TodoItemState.CountdownLabel)));
-        deadline.SetBinding(ToolTipProperty, new System.Windows.Data.Binding(nameof(TodoItemState.DeadlineDescription)));
-        var deadlineStyle = new Style(typeof(TextBlock));
-        deadlineStyle.Triggers.Add(new DataTrigger
-        {
-            Binding = new System.Windows.Data.Binding(nameof(TodoItemState.CountdownLabel)), Value = null,
-            Setters = { new Setter(VisibilityProperty, Visibility.Collapsed) }
-        });
-        deadline.Style = deadlineStyle;
-        content.Children.Add(deadline);
-        var row = new Grid
-        {
-            Width = 270,
-            Margin = new Thickness(0, 3, 0, 3),
-            Cursor = item.Kind == TodoItemKind.Todo ? Cursors.Hand : Cursors.Arrow,
-            DataContext = item
-        };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
-        row.ColumnDefinitions.Add(new ColumnDefinition());
-        row.Children.Add(glyph);
-        Grid.SetColumn(content, 1);
-        row.Children.Add(content);
-        row.MouseLeftButtonUp += (_, _) =>
-        {
-            if (item.Kind != TodoItemKind.Todo) return;
-            // One behaviour, like the card's checkbox: the row toggles completion.
-            item.IsCompleted = !item.IsCompleted;
-            TodoService.StampCompletion(item);
-            _environment.TodoItemToggled();
-            var carryOver = _environment.ReadTodoList()?.CarryOverIncomplete == true;
-            if (!TodoService.BelongsToTodayList(item, DateTime.Today, carryOver))
-            {
-                row.Visibility = Visibility.Collapsed;
-            }
-            RenderModules();
-        };
-        return row;
-    }
-
-    private static DataTrigger TodoCompletedTrigger(params Setter[] setters)
-    {
-        var trigger = new DataTrigger
-        {
-            Binding = new System.Windows.Data.Binding(nameof(TodoItemState.IsCompleted)),
-            Value = true
-        };
-        foreach (var setter in setters)
-        {
-            trigger.Setters.Add(setter);
-        }
-        return trigger;
     }
 
     /// <summary>
@@ -3395,789 +1758,6 @@ case TopBarModuleKind.Lyrics:
         }
     }
 
-    private void ToggleCapsuleDetails()
-    {
-        if (_capsuleExpanded)
-        {
-            CloseTodoFlyout();
-            return;
-        }
-        CloseFlyoutsBeforeOpening();
-        var now = DateTime.Now;
-        var todoList = _environment.ReadTodoList();
-        var carryOver = todoList?.CarryOverIncomplete == true;
-        var items = (todoList?.Items ?? [])
-            .Where(item => !string.IsNullOrWhiteSpace(item.Text) && TodoService.BelongsToTodayList(item, now, carryOver))
-            .ToList();
-        var panel = new StackPanel();
-        var heading = new DockPanel { Margin = new Thickness(0, 4, 0, 8) };
-        var date = new TextBlock
-        {
-            Text = now.ToString("M月d日"), FontSize = 11,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        date.SetResourceReference(TextBlock.ForegroundProperty, "FloatingGlassMutedBrush");
-        DockPanel.SetDock(date, System.Windows.Controls.Dock.Right);
-        heading.Children.Add(date);
-        var title = new TextBlock
-        {
-            Text = "今日待办", FontSize = 16, FontWeight = FontWeights.SemiBold
-        };
-        title.SetResourceReference(TextBlock.ForegroundProperty, "FloatingGlassInkBrush");
-        heading.Children.Add(title);
-        panel.Children.Add(heading);
-        _capsuleStatus = new TextBlock
-        {
-            FontSize = 11, Margin = new Thickness(0, 0, 0, 12)
-        };
-        _capsuleStatus.SetResourceReference(TextBlock.ForegroundProperty, "FloatingGlassMutedBrush");
-        panel.Children.Add(_capsuleStatus);
-        if (items.Count == 0)
-        {
-            var empty = new TextBlock
-            {
-                Text = "今天没有待办，享受片刻轻松。", FontSize = 12,
-                Margin = new Thickness(0, 12, 0, 18)
-            };
-            empty.SetResourceReference(TextBlock.ForegroundProperty, "FloatingGlassInkBrush");
-            panel.Children.Add(empty);
-        }
-        else
-        {
-            var rows = new StackPanel();
-            foreach (var item in items)
-            {
-                var row = CreateTodoRow(item);
-                row.Margin = new Thickness(2, 7, 2, 7);
-                rows.Children.Add(row);
-            }
-            var availableHeight = _monitor is { } monitor
-                ? DockAppBarController.GetLiveWorkingArea(monitor).Height / (monitor.Dpi / 96d) - 140d : 300d;
-            panel.Children.Add(new ScrollViewer
-            {
-                MaxHeight = Math.Clamp(availableHeight, 48d, 300d),
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Content = rows
-            });
-        }
-        CapsuleBody.Child = panel;
-        CapsuleBody.Visibility = Visibility.Visible;
-        _capsuleExpanded = true;
-        if (_capsuleChevron is { } chevron) chevron.Text = "\uE70E";
-        RenderModules();
-        CapsuleBody.Measure(new Size(CapsuleExpandedWidth - 2d, double.PositiveInfinity));
-        _capsuleExpandedHeight = CapsuleHeight + CapsuleBody.DesiredSize.Height + 18d;
-        MorphCapsule(expanding: true, animate: true);
-        TopBarNativeMethods.ConsumeMouseButtonDown(TopBarNativeMethods.LeftMouseButton);
-        TopBarNativeMethods.ConsumeMouseButtonDown(TopBarNativeMethods.EscapeKey);
-    }
-
-    private void MorphCapsule(bool expanding, bool animate)
-    {
-        var generation = ++_capsuleMorphGeneration;
-        var fromWidth = double.IsNaN(Surface.Width) ? Surface.ActualWidth : Surface.Width;
-        var fromHeight = double.IsNaN(Surface.Height) ? Surface.ActualHeight : Surface.Height;
-        Surface.BeginAnimation(WidthProperty, null);
-        Surface.BeginAnimation(HeightProperty, null);
-        var targetWidth = expanding ? CapsuleExpandedWidth : _capsuleCompactWidth;
-        var targetHeight = expanding ? _capsuleExpandedHeight : CapsuleHeight;
-        Surface.Width = targetWidth;
-        Surface.Height = targetHeight;
-        if (expanding) ApplyCapsuleBounds(targetWidth, targetHeight);
-
-        void Finish()
-        {
-            if (generation != _capsuleMorphGeneration) return;
-            Surface.BeginAnimation(WidthProperty, null);
-            Surface.BeginAnimation(HeightProperty, null);
-            if (!expanding)
-            {
-                CapsuleBody.Visibility = Visibility.Collapsed;
-                CapsuleBody.Child = null;
-                _capsuleStatus = null;
-                ApplyCapsuleBounds(targetWidth, targetHeight);
-            }
-        }
-
-        if (!animate || _closing || !IsVisible || !SystemParameters.ClientAreaAnimation
-            || IceBlueDockWindow.Motion != MotionLevel.Standard)
-        {
-            Finish();
-            return;
-        }
-        var duration = new Duration(TimeSpan.FromMilliseconds(220));
-        var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
-        Surface.BeginAnimation(WidthProperty, new DoubleAnimation(fromWidth, targetWidth, duration)
-        {
-            EasingFunction = easing, FillBehavior = FillBehavior.Stop
-        });
-        var height = new DoubleAnimation(fromHeight, targetHeight, duration)
-        {
-            EasingFunction = easing, FillBehavior = FillBehavior.Stop
-        };
-        height.Completed += (_, _) => Finish();
-        Surface.BeginAnimation(HeightProperty, height);
-    }
-
-    private void ApplyCapsuleBounds(double width, double height)
-    {
-        if (IsCapsule && !_closing && _monitor is { } monitor)
-            _appBar?.Apply(monitor, reserveWorkArea: false, height, width);
-    }
-
-    internal bool CapsuleDetailsExpanded => _capsuleExpanded;
-    internal FrameworkElement? CapsuleDetailsElement => CapsuleBody.Child as FrameworkElement;
-
-    private void CloseTodoFlyout(bool animate = true)
-    {
-        _todoFlyout?.SetCurrentValue(Popup.IsOpenProperty, false);
-        _todoFlyout = null;
-        if (_capsuleExpanded)
-        {
-            _capsuleExpanded = false;
-            if (_capsuleChevron is { } chevron) chevron.Text = "\uE70D";
-            MorphCapsule(expanding: false, animate);
-        }
-        UpdateForegroundTimerInterval();
-    }
-
-    private void OnFlyoutOpened()
-    {
-        _flyoutPointerLeftSinceTick = null;
-        _flyoutOpenedForegroundWindow = DockNativeMethods.GetForegroundWindow();
-        UpdateForegroundTimerInterval();
-        TopBarNativeMethods.ConsumeMouseButtonDown(TopBarNativeMethods.LeftMouseButton);
-        TopBarNativeMethods.ConsumeMouseButtonDown(TopBarNativeMethods.RightMouseButton);
-        TopBarNativeMethods.ConsumeMouseButtonDown(TopBarNativeMethods.EscapeKey);
-    }
-
-    private void CloseFlyoutsBeforeOpening()
-    {
-        CloseAllOpenFlyouts(animateTodo: false);
-        CloseSearchPopup();
-        CloseAllHoverToolTips();
-    }
-
-    private void CloseAllOpenFlyouts(bool animateTodo = true)
-    {
-        if (_capsuleExpanded || _todoFlyout?.IsOpen == true) CloseTodoFlyout(animateTodo);
-        if (_clockFlyout?.IsOpen == true) CloseClockFlyout();
-        if (_inputMethodFlyout?.IsOpen == true) CloseInputMethodFlyout();
-        if (HasOpenSystemFlyout) CloseSystemFlyouts();
-        if (_peripheralFlyout?.IsOpen == true) ClosePeripheralBatteryFlyout();
-if (_powerFlyout?.IsOpen == true) ClosePowerFlyout();
-        if (_lyricsFlyout?.IsOpen == true) CloseLyricsFlyout();
-        _flyoutPointerLeftSinceTick = null;
-        _flyoutOpenedForegroundWindow = 0;
-    }
-
-    private Popup? ActiveOpenPopup() =>
-        _volumeFlyout is { IsOpen: true } v ? v
-        : _batteryFlyout is { IsOpen: true } b ? b
-        : _powerFlyout is { IsOpen: true } p ? p
-        : _networkFlyout is { IsOpen: true } n ? n
-        : _inputMethodFlyout is { IsOpen: true } im ? im
-        : _peripheralFlyout is { IsOpen: true } peripheral ? peripheral
-: _lyricsFlyout is { IsOpen: true } lyrics ? lyrics
-        : _clockFlyout is { IsOpen: true } c ? c
-        : _todoFlyout is { IsOpen: true } t ? t
-        : null;
-
-    /// <summary>
-    /// A StaysOpen=false popup never hears clicks that land in other processes: the
-    /// system drops the capture instead of telling the popup. While the flyout is open
-    /// the bar polls the button state and closes it when a click lands outside it,
-    /// when the foreground window changes, or after the pointer stays outside for a grace period.
-    /// </summary>
-    private void CloseFlyoutOnOutsideClick()
-    {
-        CheckSearchPopupAutoDismiss();
-        CheckTrayPanelDismissal();
-        if (HasOpenTrayPanel)
-        {
-            return;
-        }
-        if (!HasAnyOpenFlyout && !_capsuleExpanded)
-        {
-            _flyoutPointerLeftSinceTick = null;
-            _flyoutOpenedForegroundWindow = 0;
-            return;
-        }
-
-        if (TopBarNativeMethods.IsMouseButtonDown(TopBarNativeMethods.EscapeKey))
-        {
-            CloseAllOpenFlyouts();
-            return;
-        }
-
-        var activePopup = ActiveOpenPopup();
-        var sliderCaptured = activePopup?.Child is FrameworkElement activeChild
-            && Mouse.Captured is DependencyObject capturedObj
-            && IsDescendantOfVisual(capturedObj, activeChild);
-
-        var fg = DockNativeMethods.GetForegroundWindow();
-        if (!sliderCaptured
-            && fg != 0
-            && _flyoutOpenedForegroundWindow != 0
-            && fg != _flyoutOpenedForegroundWindow
-            && fg != _handle)
-        {
-            CloseAllOpenFlyouts();
-            return;
-        }
-
-        DockNativeMethods.GetCursorPos(out var cursor);
-        if (TopBarNativeMethods.IsMouseButtonDown(TopBarNativeMethods.LeftMouseButton)
-            || TopBarNativeMethods.IsMouseButtonDown(TopBarNativeMethods.RightMouseButton))
-        {
-            if (_capsuleExpanded && _appBar is { } appBar
-                && !(cursor.X >= appBar.Bounds.Left && cursor.X < appBar.Bounds.Right
-                    && cursor.Y >= appBar.Bounds.Top && cursor.Y < appBar.Bounds.Bottom))
-            {
-                CloseTodoFlyout();
-            }
-            TryCloseOnOutsideClick(_todoFlyout, cursor);
-            TryCloseOnOutsideClick(_clockFlyout, cursor);
-            TryCloseOnOutsideClick(_inputMethodFlyout, cursor);
-            TryCloseOnOutsideClick(_peripheralFlyout, cursor);
-TryCloseOnOutsideClick(_powerFlyout, cursor);
-            TryCloseOnOutsideClick(_lyricsFlyout, cursor);
-            TryCloseSystemFlyoutsOnOutsideClick(cursor);
-            return;
-        }
-
-        // Auto-close after the pointer leaves both the open popup and its bar button
-        // (with a short grace delay and vertical bridge so moving into the popup never flickers).
-        if (activePopup is null)
-        {
-            _flyoutPointerLeftSinceTick = null;
-            return;
-        }
-
-        var inside = IsPointerInsideFlyoutOrAnchor(activePopup, cursor);
-        var busy = sliderCaptured || IsSystemFlyoutBusy;
-        if (inside || busy)
-        {
-            _flyoutPointerLeftSinceTick = null;
-            return;
-        }
-
-        var now = Environment.TickCount64;
-        _flyoutPointerLeftSinceTick ??= now;
-        if (TopBarControlRules.ShouldAutoCloseFlyoutOnLeave(_flyoutPointerLeftSinceTick, now, pointerInsideFlyoutOrAnchor: false, interactionBusy: false))
-        {
-            CloseAllOpenFlyouts();
-        }
-    }
-
-    private bool IsPointerInsideFlyoutOrAnchor(Popup flyout, DockNativeMethods.NativePoint cursor)
-    {
-        if (flyout.Child is not FrameworkElement child
-            || System.Windows.PresentationSource.FromVisual(child) is not HwndSource source
-            || source.Handle == 0)
-        {
-            return true;
-        }
-
-        DockNativeMethods.GetWindowRect(source.Handle, out var rect);
-        const int margin = 6;
-        if (cursor.X >= rect.Left - margin && cursor.X < rect.Right + margin
-            && cursor.Y >= rect.Top - margin && cursor.Y < rect.Bottom + margin)
-        {
-            return true;
-        }
-
-        TopBarModuleKind? owner = flyout == _todoFlyout
-            ? TopBarModuleKind.TodoSummary
-            : flyout == _clockFlyout ? TopBarModuleKind.Clock
-            : flyout == _inputMethodFlyout ? TopBarModuleKind.InputMethod
-            : flyout == _peripheralFlyout ? TopBarModuleKind.PeripheralBattery
-            : flyout == _lyricsFlyout ? TopBarModuleKind.Lyrics
-            : ResolveSystemFlyoutOwner(flyout);
-        if (owner is { } kind
-            && _modules.TryGetValue(kind, out var element)
-            && element is Button button
-            && button.IsLoaded)
-        {
-            var topLeft = button.PointToScreen(new System.Windows.Point(0, 0));
-            var bottomRight = button.PointToScreen(new System.Windows.Point(button.ActualWidth, button.ActualHeight));
-            var bridgeTop = Math.Min(topLeft.Y, rect.Bottom);
-            var bridgeBottom = Math.Max(bottomRight.Y, rect.Top);
-            if (cursor.X >= topLeft.X - margin && cursor.X < bottomRight.X + margin
-                && cursor.Y >= bridgeTop - margin && cursor.Y <= bridgeBottom + margin)
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private void TryCloseOnOutsideClick(Popup? flyout, DockNativeMethods.NativePoint cursor)
-    {
-        if (flyout is not { IsOpen: true } || flyout.Child is not FrameworkElement child)
-        {
-            return;
-        }
-
-        if (Mouse.Captured is DependencyObject captured && IsDescendantOfVisual(captured, child))
-        {
-            return;
-        }
-
-        if (System.Windows.PresentationSource.FromVisual(child) is not HwndSource source || source.Handle == 0)
-        {
-            return;
-        }
-        DockNativeMethods.GetWindowRect(source.Handle, out var rect);
-        if (cursor.X >= rect.Left && cursor.X < rect.Right && cursor.Y >= rect.Top && cursor.Y < rect.Bottom)
-        {
-            return;
-        }
-
-        // A click on a module that owns an open flyout toggles it; letting the poll
-        // close it here would only make the same click re-open it.
-        TopBarModuleKind? owner = flyout == _todoFlyout
-            ? TopBarModuleKind.TodoSummary
-            : flyout == _clockFlyout ? TopBarModuleKind.Clock
-            : flyout == _inputMethodFlyout ? TopBarModuleKind.InputMethod
-            : flyout == _peripheralFlyout ? TopBarModuleKind.PeripheralBattery
-            : flyout == _lyricsFlyout ? TopBarModuleKind.Lyrics
-            : ResolveSystemFlyoutOwner(flyout);
-        if (owner is { } kind
-            && _modules.TryGetValue(kind, out var element)
-            && element is Button button)
-        {
-            var topLeft = button.PointToScreen(new System.Windows.Point(0, 0));
-            var bottomRight = button.PointToScreen(new System.Windows.Point(button.ActualWidth, button.ActualHeight));
-            if (cursor.X >= topLeft.X && cursor.X < bottomRight.X
-                && cursor.Y >= topLeft.Y && cursor.Y < bottomRight.Y)
-            {
-                return;
-            }
-        }
-
-        flyout.IsOpen = false;
-    }
-
-    private static bool IsDescendantOfVisual(DependencyObject node, DependencyObject ancestor)
-    {
-        var current = node;
-        while (current is not null)
-        {
-            if (ReferenceEquals(current, ancestor))
-            {
-                return true;
-            }
-            current = current is Visual or System.Windows.Media.Media3D.Visual3D
-                ? VisualTreeHelper.GetParent(current)
-                : LogicalTreeHelper.GetParent(current);
-        }
-        return false;
-    }
-
-    /// <summary>The open to-do flyout, for tests; popups sit outside the visual tree.</summary>
-    internal Popup? TodoFlyout => _todoFlyout;
-
-    // ---------------------------------------------------------------- 搜索
-
-    /// <summary>
-    /// The centre search entry button: clicking it or pressing the global search hotkey
-    /// opens the Ice Blue Overview Card and focuses its search box.
-    /// </summary>
-    private void AddSearchModule()
-    {
-        if (IsCapsule || !IsSearchEntryEnabled)
-        {
-            return;
-        }
-
-        var searchIcon = new TextBlock
-        {
-            Text = GlyphSearch,
-            FontFamily = StatusIconFont,
-            FontSize = 12,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 1)
-        };
-        searchIcon.SetResourceReference(TextBlock.ForegroundProperty, "TopBarMutedInkBrush");
-        var searchPlaceholder = new TextBlock
-        {
-            Text = "搜索应用、文件…",
-            FontSize = 12,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        searchPlaceholder.SetResourceReference(TextBlock.ForegroundProperty, "TopBarMutedInkBrush");
-        var content = new StackPanel
-        {
-            Orientation = System.Windows.Controls.Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { searchIcon, searchPlaceholder }
-        };
-
-        var button = new Button
-        {
-            Style = (Style)Resources["SearchEntryButton"],
-            Width = SearchBoxWidth,
-            MinWidth = TopBarSearchRules.MinCenteredEntryWidth,
-            Height = Math.Clamp(BarHeight - 10d, 18d, 30d),
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalContentAlignment = System.Windows.HorizontalAlignment.Center,
-            Focusable = true,
-            Content = content
-        };
-        SetModuleGlassToolTip(
-            button,
-            string.IsNullOrWhiteSpace(_state.SearchHotkey)
-                ? "搜索应用、文件"
-                : $"搜索应用、文件（{_state.SearchHotkey}）");
-        AutomationProperties.SetName(button, "搜索入口");
-        button.Click += (_, _) => Dispatcher.BeginInvoke(TriggerSearch, DispatcherPriority.Input);
-
-        _searchButton = button;
-        _modules[TopBarModuleKind.Search] = button;
-        CenterHost.Children.Add(button);
-        UpdateSearchHostWidth();
-    }
-
-    private void AddSideSearchModule(StackPanel panel)
-    {
-        var searchIcon = new TextBlock
-        {
-            Text = GlyphSearch,
-            FontFamily = StatusIconFont,
-            FontSize = 13.5,
-            Opacity = 0.92,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 1)
-        };
-        searchIcon.SetResourceReference(TextBlock.ForegroundProperty, "TopBarInkBrush");
-        var button = new Button
-        {
-            Style = (Style)Resources["ModuleButton"],
-            Padding = new Thickness(6, 0, 6, 0),
-            MinWidth = 32,
-            Focusable = true,
-            Content = searchIcon
-        };
-        SetModuleGlassToolTip(
-            button,
-            string.IsNullOrWhiteSpace(_state.SearchHotkey)
-                ? "搜索应用、文件"
-                : $"搜索应用、文件（{_state.SearchHotkey}）");
-        AutomationProperties.SetName(button, "搜索入口");
-        button.Click += (_, _) => Dispatcher.BeginInvoke(TriggerSearch, DispatcherPriority.Input);
-        _searchButton = button;
-        _modules[TopBarModuleKind.Search] = button;
-        panel.Children.Add(button);
-    }
-
-    /// <summary>
-    /// Clamps the centered entry button to the symmetric clear room left by the wider
-    /// side module so it never overlaps either side; collapses the button only when even
-    /// the compact minimum width would collide (the global hotkey remains active).
-    /// </summary>
-    private void UpdateSearchHostWidth()
-    {
-        if (IsCapsule
-            || TopBarRules.EffectiveSearchPlacement(_state) != TopBarSearchPlacement.CenterBar
-            || _searchButton is not { } button
-            || Surface.ActualWidth <= 0)
-        {
-            return;
-        }
-
-        var width = TopBarSearchRules.ComputeCenteredEntryWidth(
-            Surface.ActualWidth,
-            EffectiveSideWidthForCenteredSearch(LeftModules),
-            EffectiveSideWidthForCenteredSearch(RightModules));
-        if (width <= 0d)
-        {
-            button.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        button.Visibility = Visibility.Visible;
-        button.Width = width;
-    }
-
-    private double EffectiveSideWidthForCenteredSearch(StackPanel side)
-    {
-        if (_performanceReservedTextWidth <= 0d
-            || !_modules.TryGetValue(TopBarModuleKind.Performance, out var perfElement)
-            || !ReferenceEquals(perfElement.Parent, side)
-            || perfElement.Visibility != Visibility.Visible
-            || ModuleText(TopBarModuleKind.Performance) is not { ActualWidth: > 0d } perfText)
-        {
-            return side.ActualWidth;
-        }
-
-        return TopBarSearchRules.ComputeReservedSideWidth(
-            side.ActualWidth,
-            perfText.ActualWidth,
-            _performanceReservedTextWidth);
-    }
-
-    internal void TriggerSearch()
-    {
-        if (SearchRequested is { } requested) requested();
-        else TriggerOwnedSearch();
-    }
-
-    internal void TriggerOwnedSearch()
-    {
-        if (_closing || !IsSearchEntryEnabled)
-        {
-            return;
-        }
-        if (IsCapsule)
-        {
-            UpdateForForeground();
-            if (_trueFullScreenForeground) return;
-        }
-        if (_state.SearchInline == true && _searchPopup is not null)
-        {
-            CloseSearchPopup();
-            return;
-        }
-        CloseFlyoutsBeforeOpening();
-        if (_state.SearchInline == true)
-        {
-            OpenSearchPopup();
-            return;
-        }
-        _environment.ToggleLauncherPanel();
-    }
-
-    /// <summary>
-    /// Opens the search popup on the work-area side of the entry.
-    /// </summary>
-    private void OpenSearchPopup()
-    {
-        System.Windows.Point anchorPixels;
-        if (_searchButton is { ActualWidth: > 0d } button)
-        {
-            anchorPixels = button.PointToScreen(
-                new System.Windows.Point(button.ActualWidth / 2d, _state.ShowAtBottom ? 0d : button.ActualHeight));
-        }
-        else if (ActualWidth > 0d && ActualHeight > 0d)
-        {
-            anchorPixels = PointToScreen(new System.Windows.Point(ActualWidth / 2d, _state.ShowAtBottom ? 0d : ActualHeight));
-        }
-        else
-        {
-            return;
-        }
-
-        var look = ResolveSearchLook();
-        var engine = TopBarSearchRowRules.ResolveEngine(_state.SearchEngine, _state.SearchCustomUrl);
-        var monitor = _appBar?.Monitor ?? _monitor;
-        var popup = new TopBarSearchWindow(
-            look,
-            engine,
-            (int)Math.Round(anchorPixels.X),
-            (int)Math.Round(anchorPixels.Y),
-            monitor,
-            _environment.IsEverythingSearchEnabled,
-            _environment.ReadSearchSnapshotAsync,
-            _environment.OpenSearchEntry,
-            opensUpward: _state.ShowAtBottom);
-        popup.Closed += (_, _) =>
-        {
-            if (ReferenceEquals(_searchPopup, popup))
-            {
-                _searchPopup = null;
-                _searchPopupPointerLeftSinceTick = null;
-                _searchPopupOpenedForegroundWindow = 0;
-                _searchPopupObservedForeground = false;
-                UpdateForegroundTimerInterval();
-            }
-        };
-        _searchPopup = popup;
-        _searchPopupOpenedTick = Environment.TickCount64;
-        _searchPopupPointerLeftSinceTick = null;
-        _searchPopupOpenedForegroundWindow = DockNativeMethods.GetForegroundWindow();
-        _searchPopupObservedForeground = false;
-        TopBarNativeMethods.ConsumeMouseButtonDown(TopBarNativeMethods.LeftMouseButton);
-        TopBarNativeMethods.ConsumeMouseButtonDown(TopBarNativeMethods.RightMouseButton);
-        TopBarNativeMethods.ConsumeMouseButtonDown(TopBarNativeMethods.EscapeKey);
-        UpdateForegroundTimerInterval();
-        popup.Show();
-    }
-
-    internal void CloseSearchPopup()
-    {
-        if (_searchPopup is not { } popup) return;
-        _searchPopup = null;
-        _searchPopupPointerLeftSinceTick = null;
-        _searchPopupOpenedForegroundWindow = 0;
-        _searchPopupObservedForeground = false;
-        UpdateForegroundTimerInterval();
-        popup.RequestClose();
-    }
-
-    private void CheckSearchPopupAutoDismiss()
-    {
-        if (_searchPopup is not { IsLoaded: true } popup || popup.IsOpeningResult)
-        {
-            _searchPopupPointerLeftSinceTick = null;
-            return;
-        }
-
-        if (TopBarNativeMethods.IsMouseButtonDown(TopBarNativeMethods.EscapeKey))
-        {
-            CloseSearchPopup();
-            return;
-        }
-
-        var now = Environment.TickCount64;
-        var fg = DockNativeMethods.GetForegroundWindow();
-        if (fg != 0 && popup.WindowHandle != 0 && fg == popup.WindowHandle)
-        {
-            _searchPopupObservedForeground = true;
-        }
-        else if (now - _searchPopupOpenedTick >= 250
-            && fg != 0
-            && fg != _handle)
-        {
-            if (_searchPopupObservedForeground
-                || (_searchPopupOpenedForegroundWindow != 0 && fg != _searchPopupOpenedForegroundWindow))
-            {
-                CloseSearchPopup();
-                return;
-            }
-        }
-
-        DockNativeMethods.GetCursorPos(out var cursor);
-        var inside = IsPointerInsideSearchPopupOrAnchor(popup, cursor);
-        if (now - _searchPopupOpenedTick >= 200
-            && (TopBarNativeMethods.IsMouseButtonDown(TopBarNativeMethods.LeftMouseButton)
-                || TopBarNativeMethods.IsMouseButtonDown(TopBarNativeMethods.RightMouseButton)))
-        {
-            if (!inside)
-            {
-                CloseSearchPopup();
-            }
-            return;
-        }
-
-        if (inside || popup.HasUserInput)
-        {
-            _searchPopupPointerLeftSinceTick = null;
-            return;
-        }
-
-        _searchPopupPointerLeftSinceTick ??= now;
-        if (TopBarControlRules.ShouldAutoCloseFlyoutOnLeave(
-            _searchPopupPointerLeftSinceTick,
-            now,
-            pointerInsideFlyoutOrAnchor: false,
-            interactionBusy: false))
-        {
-            CloseSearchPopup();
-        }
-    }
-
-    private bool IsPointerInsideSearchPopupOrAnchor(TopBarSearchWindow popup, DockNativeMethods.NativePoint cursor)
-    {
-        var popupHandle = popup.WindowHandle;
-        if (popupHandle == 0)
-        {
-            return true;
-        }
-
-        DockNativeMethods.GetWindowRect(popupHandle, out var rect);
-        const int margin = 6;
-        if (cursor.X >= rect.Left - margin && cursor.X < rect.Right + margin
-            && cursor.Y >= rect.Top - margin && cursor.Y < rect.Bottom + margin)
-        {
-            return true;
-        }
-
-        if (_searchButton is { IsLoaded: true, ActualWidth: > 0d, ActualHeight: > 0d } button)
-        {
-            var topLeft = button.PointToScreen(new System.Windows.Point(0, 0));
-            var bottomRight = button.PointToScreen(new System.Windows.Point(button.ActualWidth, button.ActualHeight));
-            var bridgeBottom = Math.Max(bottomRight.Y, rect.Top);
-            if (cursor.X >= topLeft.X - margin && cursor.X < bottomRight.X + margin
-                && cursor.Y >= topLeft.Y && cursor.Y <= bridgeBottom + margin)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private TopBarSearchLook ResolveSearchLook() =>
-        TopBarSearchLook.FromPalette(ResolveTopBarPopupPalette());
-
-
-
-    // ---------------------------------------------------------------- 搜索热键
-
-    private nint OnHotkeyMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
-    {
-        if (message == TopBarNativeMethods.WmHotkey && (int)wParam == SearchHotkeyId)
-        {
-            handled = true;
-            TriggerSearch();
-        }
-        return 0;
-    }
-
-    /// <summary>
-    /// Matches the registration to the settings: the hotkey lives while the search
-    /// module and overview card are both on, and a changed hotkey text re-registers in place.
-    /// </summary>
-    private void SyncSearchHotkey()
-    {
-        // Global hotkeys are now owned by GlobalHotkeyHost so they remain active even when
-        // the top bar is disabled. Ensure any stale registration on this window is cleared.
-        UnregisterSearchHotkey();
-    }
-
-    private void UnregisterSearchHotkey()
-    {
-        if (_searchHotkeyRegistered && _handle != 0)
-        {
-            TopBarNativeMethods.UnregisterHotKey(_handle, SearchHotkeyId);
-        }
-        _searchHotkeyRegistered = false;
-    }
-
-    /// <summary>
-    /// Whether a candidate hotkey text is free to register right now. The live
-    /// registration is lifted for the probe and restored afterwards, so testing the
-    /// bar's own combination succeeds.
-    /// </summary>
-    internal bool ProbeSearchHotkey(string text)
-    {
-        if (_handle == 0 || TopBarSearchRules.ParseHotkey(text) is not { } binding)
-        {
-            return false;
-        }
-        UnregisterSearchHotkey();
-        var free = TopBarNativeMethods.RegisterHotKey(
-            _handle,
-            SearchHotkeyId,
-            binding.Modifiers | TopBarNativeMethods.ModNoRepeat,
-            binding.VirtualKey);
-        if (free)
-        {
-            TopBarNativeMethods.UnregisterHotKey(_handle, SearchHotkeyId);
-        }
-        SyncSearchHotkey();
-        return free;
-    }
-
-    /// <summary>The centered search entry button, for tests.</summary>
-    internal Button? SearchEntryButton => _searchButton;
-
-    /// <summary>The inline search popup while it is open, for tests.</summary>
-    internal TopBarSearchWindow? SearchPopup => _searchPopup;
-
     private static System.Windows.Media.SolidColorBrush FrozenBrush(string color) =>
         CreateFrozenColorBrush((Color)ColorConverter.ConvertFromString(color));
 
@@ -4198,7 +1778,9 @@ TryCloseOnOutsideClick(_powerFlyout, cursor);
         }
 
         _tick++;
-        var minute = DateTime.Now.Ticks / TimeSpan.TicksPerMinute;
+        var now = DateTime.Now;
+        var minute = now.Ticks / TimeSpan.TicksPerMinute;
+        _lastModuleMinute = minute;
         if ((_todoFlyout?.IsOpen == true || _capsuleExpanded) && minute != _lastCountdownMinute)
         {
             _lastCountdownMinute = minute;
@@ -4208,27 +1790,24 @@ TryCloseOnOutsideClick(_powerFlyout, cursor);
                 if (item.DeadlineDate is not null) item.RefreshCountdownLabel();
             }
         }
-        if (ModuleText(TopBarModuleKind.Clock) is { } clock)
-        {
-            clock.Text = FormatClock(
-                _environment.Use24HourClock,
-                _environment.ShowDate,
-                _environment.ShowLunarDate,
-                TopBarRules.EffectiveClockStyle(_state));
-        }
         if (ModuleText(TopBarModuleKind.TodoSummary) is { } todo)
         {
             if (IsCapsule)
             {
-                var now = DateTime.Now;
                 var todoList = _environment.ReadTodoList();
                 var carryOver = todoList?.CarryOverIncomplete == true;
                 var items = todoList?.Items ?? [];
                 var next = TopBarModuleRules.NextTimedTodoToday(items, now);
                 var count = items.Count(item => item.Kind == TodoItemKind.Todo && !item.IsCompleted
                     && !string.IsNullOrWhiteSpace(item.Text) && TodoService.BelongsToTodayList(item, now, carryOver));
-                todo.Text = next is not null ? $"{next.DeadlineTime:HH:mm}  {next.Text}"
-                    : count > 0 ? $"今日待办  {count}" : now.ToString(_environment.Use24HourClock ? "HH:mm" : "hh:mm tt");
+                var showTime = next is null && count == 0;
+                if (_capsuleShowsTime != showTime)
+                {
+                    _capsuleShowsTime = showTime;
+                    ArmClockTimer();
+                }
+                if (!showTime)
+                    todo.Text = next is not null ? $"{next.DeadlineTime:HH:mm}  {next.Text}" : $"今日待办  {count}";
                 if (_capsuleStatus is { } status)
                     status.Text = count > 0 ? $"还有 {count} 项待办" : "待办已完成";
                 var compactWidth = next is not null ? 225d : CapsuleWidth;
@@ -4247,6 +1826,7 @@ TryCloseOnOutsideClick(_powerFlyout, cursor);
                 todo.Text = _environment.CountIncompleteTodos().ToString();
             }
         }
+        RenderClock(now);
         if (ModuleText(TopBarModuleKind.Weather) is { } weather)
         {
             RenderWeather(weather);
@@ -4422,338 +2002,26 @@ TryCloseOnOutsideClick(_powerFlyout, cursor);
 
     internal void RefreshClock()
     {
-        if (!_closing && IsLoaded && IsVisible)
+        if (!_closing && IsVisible)
         {
-            RenderModules();
+            if (IsLoaded) RenderClock(DateTime.Now);
+            ArmClockTimer();
         }
     }
 
-    private static string FormatClock(
-        bool use24HourClock,
-        bool showDate,
-        bool showLunarDate,
-        TopBarClockStyle style = TopBarClockStyle.Full) =>
-        TopBarModuleRules.FormatClock(DateTime.Now, use24HourClock, showDate, showLunarDate, style);
+    private string TimeOnlyText(DateTime now) => TopBarModuleRules.FormatClock(
+        now, _environment.Use24HourClock, showDate: false, showSeconds: _environment.ShowSeconds);
 
-    private int AttentionCapacity(int count)
+    private void RenderClock(DateTime now)
     {
-        if (count <= 0)
+        if (ModuleText(TopBarModuleKind.Clock) is { } clock)
         {
-            return 0;
+            clock.Text = TopBarModuleRules.FormatClock(now, _environment.Use24HourClock,
+                _environment.ShowDate, _environment.ShowLunarDate, TopBarRules.EffectiveClockStyle(_state),
+                _environment.ShowSeconds);
         }
-
-        var surface = Surface.ActualWidth > 0d ? Surface.ActualWidth : ActualWidth;
-        var hostSide = ReferenceEquals(_attentionPanel.Parent, LeftModules) ? LeftModules : RightModules;
-        var oppositeSide = ReferenceEquals(hostSide, LeftModules) ? RightModules : LeftModules;
-        var otherSameSide = 0d;
-        foreach (UIElement child in hostSide.Children)
-        {
-            if (!ReferenceEquals(child, _attentionPanel) && child is FrameworkElement element)
-            {
-                otherSameSide += Math.Max(0d, element.ActualWidth);
-            }
-        }
-
-        var centeredSearchActive = !IsCapsule
-            && TopBarRules.EffectiveSearchPlacement(_state) == TopBarSearchPlacement.CenterBar;
-        return TopBarAttentionQueue.ComputeDisplayCapacity(
-            count,
-            surface,
-            otherSameSide,
-            EffectiveSideWidthForCenteredSearch(oppositeSide),
-            centeredSearchActive,
-            TopBarRules.EffectiveAttentionStyle(_state) == TopBarAttentionStyle.IconOnly,
-            TopBarState.MaximumAttentionApps);
-    }
-
-    private void ScheduleAttentionCapacitySync()
-    {
-        if (_closing
-            || _attentionCapacitySyncPending
-            || _attention.OrderedWindows.Count == 0
-            || !TopBarRules.IsModuleOn(_state.Modules, TopBarModuleKind.Attention)
-            || Dispatcher.HasShutdownStarted)
-        {
-            return;
-        }
-
-        _attentionCapacitySyncPending = true;
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
-        {
-            _attentionCapacitySyncPending = false;
-            if (_closing || _attention.OrderedWindows.Count == 0)
-            {
-                return;
-            }
-
-            var nextCapacity = AttentionCapacity(_attention.OrderedWindows.Count);
-            if (nextCapacity != _lastAttentionCapacity)
-            {
-                RefreshAttention();
-            }
-        }));
-    }
-
-    private void RefreshAttention()
-    {
-        if (_closing)
-        {
-            return;
-        }
-
-        if (!TopBarRules.IsModuleOn(_state.Modules, TopBarModuleKind.Attention))
-        {
-            _attentionPanel.Children.Clear();
-            return;
-        }
-
-        using (UiDiagnostics.Measure("顶栏注意刷新"))
-        {
-            var running = _catalog.Capture();
-            // Only truly destroyed windows lose their notice: flashes often name hidden
-            // message windows that an enumeration never sees.
-            _attention.RemoveRange(_attention.OrderedWindows
-                .Where(handle => !DockNativeMethods.IsWindow(handle))
-                .ToArray());
-            var activeHandles = _attention.OrderedWindows.ToHashSet();
-            foreach (var stale in _attentionMeta.Keys
-                .Where(handle => !activeHandles.Contains(handle))
-                .ToList())
-            {
-                _attentionMeta.Remove(stale);
-            }
-            var groups = WindowGrouping.Group(running);
-            var capacity = AttentionCapacity(_attention.OrderedWindows.Count);
-            _lastAttentionCapacity = capacity;
-            var (shown, overflow) = TopBarAttentionQueue.ResolveDisplay(
-                _attention.OrderedWindows,
-                capacity);
-
-            _attentionPanel.Children.Clear();
-            foreach (var window in shown)
-            {
-                var processId = _attention.ProcessOf(window);
-                if (!_attentionMeta.TryGetValue(window, out var meta))
-                {
-                    meta = ResolveAttentionTarget(running, groups, window, processId);
-                    if (!string.Equals(meta.Name, "消息", StringComparison.Ordinal)
-                        || !string.IsNullOrWhiteSpace(meta.ExecutablePath))
-                    {
-                        _attentionMeta[window] = meta;
-                    }
-                }
-
-                var name = meta.Name;
-                var appIcon = ResolveAttentionIcon(meta.ExecutablePath);
-                var iconOnly = TopBarRules.EffectiveAttentionStyle(_state) == TopBarAttentionStyle.IconOnly;
-                object buttonContent;
-                if (iconOnly)
-                {
-                    UIElement iconElement;
-                    if (appIcon is not null)
-                    {
-                        var iconImage = new System.Windows.Controls.Image
-                        {
-                            Source = appIcon,
-                            Width = 16,
-                            Height = 16,
-                            VerticalAlignment = VerticalAlignment.Center,
-                            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                            Stretch = Stretch.Uniform
-                        };
-                        RenderOptions.SetBitmapScalingMode(iconImage, BitmapScalingMode.HighQuality);
-                        iconElement = iconImage;
-                    }
-                    else
-                    {
-                        var fallbackGlyph = new TextBlock
-                        {
-                            Text = "\uE7E7",
-                            FontFamily = StatusIconFont,
-                            FontSize = 13,
-                            Width = 16,
-                            Height = 16,
-                            TextAlignment = TextAlignment.Center,
-                            VerticalAlignment = VerticalAlignment.Center,
-                            HorizontalAlignment = System.Windows.HorizontalAlignment.Center
-                        };
-                        fallbackGlyph.SetResourceReference(TextBlock.ForegroundProperty, "TopBarInkBrush");
-                        iconElement = fallbackGlyph;
-                    }
-                    var badgeDot = new System.Windows.Shapes.Ellipse
-                    {
-                        Width = 5.5,
-                        Height = 5.5,
-                        HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-                        VerticalAlignment = VerticalAlignment.Top,
-                        Margin = new Thickness(0, -1, -2, 0),
-                        IsHitTestVisible = false
-                    };
-                    badgeDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "TopBarAttentionBrush");
-                    buttonContent = new Grid
-                    {
-                        Width = 18,
-                        Height = 18,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Children = { iconElement, badgeDot }
-                    };
-                }
-                else
-                {
-                    var attentionText = new TextBlock
-                    {
-                        Text = name,
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        MaxWidth = 120
-                    };
-                    attentionText.SetResourceReference(TextBlock.ForegroundProperty, "TopBarAttentionBrush");
-                    buttonContent = attentionText;
-                    if (appIcon is not null)
-                    {
-                        var iconImage = new System.Windows.Controls.Image
-                        {
-                            Source = appIcon,
-                            Width = 14,
-                            Height = 14,
-                            Margin = new Thickness(0, 0, 5, 0),
-                            VerticalAlignment = VerticalAlignment.Center,
-                            Stretch = Stretch.Uniform
-                        };
-                        RenderOptions.SetBitmapScalingMode(iconImage, BitmapScalingMode.HighQuality);
-                        buttonContent = new StackPanel
-                        {
-                            Orientation = System.Windows.Controls.Orientation.Horizontal,
-                            VerticalAlignment = VerticalAlignment.Center,
-                            Children = { iconImage, attentionText }
-                        };
-                    }
-                }
-                var button = new Button
-                {
-                    Style = (Style)Resources["ModuleButton"],
-                    Padding = iconOnly ? new Thickness(6, 0, 6, 0) : new Thickness(8, 0, 8, 0),
-                    MinWidth = 32,
-                    Content = buttonContent,
-                    Focusable = true,
-                    Tag = window
-                };
-                SetModuleGlassToolTip(button, $"{name} · 有新消息（点击切换）");
-                System.Windows.Automation.AutomationProperties.SetName(button, $"{name}有新消息");
-                var capturedWindow = window;
-                var capturedProcessId = processId;
-                button.Click += (_, _) =>
-                {
-                    if (_attention.Cleared(capturedWindow, capturedProcessId))
-                    {
-                        RefreshAttention();
-                    }
-                    _environment.ActivateWindow(capturedWindow, capturedProcessId, ActiveMonitorHandle);
-                };
-                _attentionPanel.Children.Add(button);
-            }
-            if (overflow > 0)
-            {
-                var overflowText = new TextBlock
-                {
-                    Text = $"+{overflow}",
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(4, 0, 8, 0)
-                };
-                overflowText.SetResourceReference(TextBlock.ForegroundProperty, "TopBarAttentionBrush");
-                _attentionPanel.Children.Add(overflowText);
-            }
-        }
-    }
-
-    private ImageSource? ResolveAttentionIcon(string? executablePath)
-    {
-        if (string.IsNullOrWhiteSpace(executablePath))
-        {
-            return null;
-        }
-
-        if (_attentionIcons.TryGetValue(executablePath, out var cached))
-        {
-            return cached;
-        }
-
-        if (_attentionIconsLoading.Add(executablePath))
-        {
-            var path = executablePath;
-            _ = Task.Run(() => ShellIconProvider.GetIcon(path)).ContinueWith(
-                task =>
-                {
-                    var loaded = task.IsCompletedSuccessfully ? task.Result : null;
-                    if (_closing)
-                    {
-                        return;
-                    }
-                    _ = Dispatcher.BeginInvoke(() =>
-                    {
-                        if (_closing)
-                        {
-                            return;
-                        }
-                        _attentionIconsLoading.Remove(path);
-                        if (_attentionIcons.Count >= 64)
-                        {
-                            _attentionIcons.Clear();
-                        }
-                        _attentionIcons[path] = loaded;
-                        if (loaded is not null)
-                        {
-                            RefreshAttention();
-                        }
-                    });
-                },
-                TaskScheduler.Default);
-        }
-
-        return null;
-    }
-
-    private static (string Name, string? ExecutablePath) ResolveAttentionTarget(
-        IReadOnlyList<TrackedWindow> running,
-        IReadOnlyList<WindowGroup> groups,
-        nint window,
-        uint processId)
-    {
-        var group = groups.FirstOrDefault(candidate =>
-                candidate.Windows.Any(item => item.Handle == window))
-            // A flash often names a hidden message window; its process names the app.
-            ?? groups.FirstOrDefault(candidate =>
-                processId != 0 && candidate.Windows.Any(item => item.ProcessId == processId));
-        var executablePath = group?.Windows
-                .Select(item => item.ExecutablePath)
-                .FirstOrDefault(path => !string.IsNullOrWhiteSpace(path))
-            ?? (processId != 0 ? WindowCatalog.ExecutablePathOf(processId) : null);
-        var isSharedHost = !string.IsNullOrWhiteSpace(executablePath)
-            && (DockAppResolver.IsFrameHost(executablePath)
-                || DockAppResolver.IsPackagedPath(executablePath)
-                || AttentionFlashRules.IsWslgRemoteDesktopPath(executablePath));
-        var fileDescription = !string.IsNullOrWhiteSpace(executablePath) && !isSharedHost
-            ? DockAppResolver.GetFileDescription(executablePath)
-            : null;
-        var trackedTitle = running.FirstOrDefault(candidate => candidate.Handle == window)?.Title;
-        if (string.IsNullOrWhiteSpace(trackedTitle) && window != 0)
-        {
-            var buffer = new StringBuilder(128);
-            if (DockNativeMethods.GetWindowTextW(window, buffer, buffer.Capacity) > 0)
-            {
-                trackedTitle = buffer.ToString().Trim();
-            }
-        }
-
-        var name = AttentionFlashRules.ChooseDisplayName(
-            fileDescription,
-            group?.DisplayName,
-            executablePath,
-            trackedTitle);
-        var iconPath = !string.IsNullOrWhiteSpace(executablePath) && !isSharedHost
-            ? executablePath
-            : null;
-        return (name, iconPath);
+        if (_capsuleShowsTime && _capsuleSummary is { } summary) summary.Text = TimeOnlyText(now);
+        _calendar?.Update(now);
     }
 
     // ---------------------------------------------------------------- appearance
@@ -4761,1016 +2029,9 @@ TryCloseOnOutsideClick(_powerFlyout, cursor);
     private const int WmSettingChange = 0x001A;
     private const nint SpiSetDeskWallpaper = 0x0014;
 
-    private nint OnCompositionMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
-    {
-        if (message == NativeMethods.WmDwmCompositionChanged)
-        {
-            Dispatcher.BeginInvoke(DispatcherPriority.Background, ReapplyAcrylicAfterEnvironmentChange);
-        }
-        else if (message == WmSettingChange && wParam == SpiSetDeskWallpaper)
-        {
-            Dispatcher.BeginInvoke(DispatcherPriority.Background, () => UpdateBackdropSampling(immediate: true));
-        }
-        return 0;
-    }
-
-    private void OnExplorerRestarted()
-    {
-        CloseTrayPanel();
-        ReapplyAcrylicAfterEnvironmentChange();
-        RenderModules();
-    }
-
-    private void ReapplyAcrylicAfterEnvironmentChange()
-    {
-        _lastRequestedAcrylicTint = null;
-        RefreshAppearance();
-    }
-
     /// <summary>Whether the requested acrylic backdrop is active.</summary>
     private bool _acrylicBackdrop;
     private uint? _lastRequestedAcrylicTint = 0;
     private uint _appliedAcrylicTint;
     private bool _acrylicRequestFailed;
-
-    private bool ApplyAcrylicBackdrop(Color? tint, bool retryFailed)
-    {
-        // The WCA tint is ABGR. Cache the tint as well as the accent state so changes
-        // to a frosted bar's color or opacity reach the native backdrop immediately.
-        var nextTint = tint is { } color ? (uint)color.A << 24 | (uint)color.B << 16 | (uint)color.G << 8 | color.R : 0u;
-        if (_handle != 0 && (nextTint != _lastRequestedAcrylicTint || (retryFailed && _acrylicRequestFailed)))
-        {
-            // Retry failed native calls when reapplying settings, never on idle foreground checks.
-            _lastRequestedAcrylicTint = nextTint;
-            var accent = nextTint == 0 ? TaskbarNativeMethods.AccentDisabled : TaskbarNativeMethods.AccentEnableAcrylicBlurBehind;
-            _acrylicRequestFailed = !TaskbarNativeMethods.TrySetAccent(_handle, accent, nextTint);
-            if (!_acrylicRequestFailed)
-            {
-                _appliedAcrylicTint = nextTint;
-            }
-            else if (_appliedAcrylicTint != 0
-                && TaskbarNativeMethods.TrySetAccent(_handle, TaskbarNativeMethods.AccentDisabled, 0))
-            {
-                _appliedAcrylicTint = 0;
-                _acrylicRequestFailed = nextTint != 0;
-            }
-        }
-        return nextTint != 0 && !_acrylicRequestFailed && _appliedAcrylicTint == nextTint;
-    }
-
-    internal void RefreshAppearance()
-    {
-        if (_closing)
-        {
-            return;
-        }
-
-        RefreshPopupAppearance();
-        ApplySurface(retryFailedAcrylic: true);
-        UpdateBackdropSampling(immediate: true);
-    }
-
-    internal bool UsesDarkInk => _palette.UseDarkInk;
-
-    private void OnHighContrastChanged(object? sender, EventArgs e) =>
-        Dispatcher.BeginInvoke(() =>
-        {
-            if (_closing) return;
-            CloseTodoFlyout(animate: false);
-            CloseClockFlyout();
-            CloseInputMethodFlyout();
-            CloseSystemFlyouts();
-            RefreshAppearance();
-        });
-
-    private void ApplySurface(bool retryFailedAcrylic = false)
-    {
-        var highContrast = AccessibilityThemeManager.IsHighContrastEnabled || SystemParameters.HighContrast;
-        var glass = DesktopStyleRules.TopBar(_style, _state);
-        var surfaceBrush = FrozenBrush(glass.Surface);
-        var frosted = !highContrast && DesktopStyleRules.SupportsTopBarFrostedScrim(glass.Surface);
-        var acrylic = ApplyAcrylicBackdrop(!IsCapsule && frosted ? surfaceBrush.Color : null, retryFailedAcrylic);
-        _acrylicBackdrop = acrylic;
-        Surface.BorderThickness = IsCapsule ? new Thickness(1) : new Thickness(0, 0, 0, 1);
-        Surface.CornerRadius = IsCapsule ? new CornerRadius(20) : new CornerRadius(0);
-        Surface.HorizontalAlignment = IsCapsule ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
-        Surface.VerticalAlignment = IsCapsule ? VerticalAlignment.Top : VerticalAlignment.Stretch;
-        Surface.Width = IsCapsule ? (_capsuleExpanded ? CapsuleExpandedWidth : _capsuleCompactWidth) : double.NaN;
-        Surface.Height = IsCapsule ? (_capsuleExpanded ? _capsuleExpandedHeight : CapsuleHeight) : double.NaN;
-        if (IsCapsule)
-        {
-            _backdropTimer.Stop();
-            ModuleHeader.Effect = CenterHost.Effect = null;
-            _hasAppliedAdaptivePalette = false;
-            _appliedAdaptivePalette = null;
-            _appliedAdaptiveInkShadow = null;
-            if (!frosted)
-            {
-                _capsuleGlass?.Dispose();
-                _capsuleGlass = null;
-            }
-            if (_capsuleGlass is null)
-            {
-                Surface.SetResourceReference(Border.BackgroundProperty, "FloatingGlassSurfaceBrush");
-                Surface.SetResourceReference(Border.BorderBrushProperty, "FloatingGlassBorderBrush");
-                if (frosted)
-                    _capsuleGlass = new DockGlassSurface(this, Surface, "FloatingGlassSurfaceBrush",
-                        "FloatingGlassBorderBrush", "FloatingGlassCapsuleBrush");
-            }
-            _searchPopup?.ApplyLook(ResolveSearchLook());
-            return;
-        }
-        _capsuleGlass?.Dispose();
-        _capsuleGlass = null;
-        if (highContrast || !BarAdaptiveInkRules.NeedsBackdropSampling(glass.Surface))
-        {
-            _sampledBackdrop = null;
-            _lastAdaptiveDarkInk = null;
-            _backdropTimer.Stop();
-        }
-        ApplyAdaptivePalette(glass, acrylic, highContrast);
-        var surfaceColor = surfaceBrush.Color;
-        // Keep the whole surface hit-testable while the accent supplies its tint.
-        Surface.Background = highContrast ? SystemColors.WindowBrush
-            : acrylic ? CreateFrozenColorBrush(Color.FromArgb(1, surfaceColor.R, surfaceColor.G, surfaceColor.B))
-            : surfaceBrush;
-        Surface.BorderBrush = highContrast
-            ? SystemColors.WindowTextBrush
-            : FrozenBrush(_palette.BarBorderColor);
-        _searchPopup?.ApplyLook(ResolveSearchLook());
-    }
-
-    private void ApplyAdaptivePalette(DockGlass glass, bool acrylic, bool highContrast)
-    {
-        var palette = BarAdaptiveInkRules.ResolveTopBarPalette(
-            glass,
-            acrylic,
-            _sampledBackdrop,
-            _lastAdaptiveDarkInk);
-        var needsSampling = BarAdaptiveInkRules.NeedsBackdropSampling(glass.Surface);
-        var inkShadowDark = !highContrast && needsSampling ? (bool?)palette.UseDarkInk : null;
-        _palette = palette;
-        _lastAdaptiveDarkInk = needsSampling ? palette.UseDarkInk : null;
-
-        if (_hasAppliedAdaptivePalette
-            && _appliedAdaptiveHighContrast == highContrast
-            && _appliedAdaptiveInkShadow == inkShadowDark
-            && (highContrast || Equals(_appliedAdaptivePalette, palette)))
-        {
-            return;
-        }
-
-        _hasAppliedAdaptivePalette = true;
-        _appliedAdaptiveHighContrast = highContrast;
-        _appliedAdaptiveInkShadow = inkShadowDark;
-        _appliedAdaptivePalette = palette;
-
-        ModuleHeader.Effect = CenterHost.Effect = inkShadowDark is { } usesDarkInk
-            ? PopupGlassBackdrop.InkShadow(usesDarkInk)
-            : null;
-
-        if (highContrast)
-        {
-            Resources["TopBarInkBrush"] = SystemColors.WindowTextBrush;
-            Resources["TopBarMutedInkBrush"] = SystemColors.WindowTextBrush;
-            Resources["TopBarHoverBrush"] = SystemColors.HighlightBrush;
-            Resources["TopBarPressedBrush"] = SystemColors.HighlightBrush;
-            Resources["TopBarSearchBackgroundBrush"] = SystemColors.ControlBrush;
-            Resources["TopBarSearchHoverBrush"] = SystemColors.HighlightBrush;
-            Resources["TopBarSearchBorderBrush"] = SystemColors.WindowTextBrush;
-            Resources["TopBarBadgeBackgroundBrush"] = SystemColors.ControlBrush;
-            Resources["TopBarAttentionBrush"] = SystemColors.HighlightBrush;
-            return;
-        }
-
-        Resources["TopBarInkBrush"] = FrozenBrush(palette.Foreground);
-        Resources["TopBarMutedInkBrush"] = FrozenBrush(palette.MutedForeground);
-        Resources["TopBarHoverBrush"] = FrozenBrush(palette.HoverBackground);
-        Resources["TopBarPressedBrush"] = FrozenBrush(palette.PressedBackground);
-        Resources["TopBarSearchBackgroundBrush"] = FrozenBrush(palette.SearchBackground);
-        Resources["TopBarSearchHoverBrush"] = FrozenBrush(palette.SearchHoverBackground);
-        Resources["TopBarSearchBorderBrush"] = FrozenBrush(palette.SearchBorder);
-        Resources["TopBarBadgeBackgroundBrush"] = FrozenBrush(palette.BadgeBackground);
-        Resources["TopBarAttentionBrush"] = FrozenBrush(palette.AttentionForeground);
-    }
-
-    internal void SetSessionLocked(bool locked)
-    {
-        if (_closing || _sessionLocked == locked)
-        {
-            return;
-        }
-        _sessionLocked = locked;
-        if (locked)
-        {
-            _backdropTimer.Stop();
-            _foregroundTimer.Stop();
-            _ambientTimer.Stop();
-            _minuteTimer.Stop();
-            return;
-        }
-        _foregroundTimer.Start();
-        _ambientTimer.Start();
-        ArmMinuteTimer();
-        UpdateBackdropSampling(immediate: true);
-        RefreshSystemFacts();
-        UpdateForForeground();
-    }
-
-    private bool CanSampleBackdrop => !_closing && !_sessionLocked && !IsCapsule && IsVisible && !_trueFullScreenForeground
-        && !AccessibilityThemeManager.IsHighContrastEnabled && !SystemParameters.HighContrast;
-
-    private bool IsBackdropSampleObstructed => HasAnyOpenFlyout || _searchPopup is not null || _menuOpen;
-
-    private void UpdateBackdropSampling(bool immediate)
-    {
-        if (!CanSampleBackdrop)
-        {
-            _backdropTimer.Stop();
-            return;
-        }
-
-        var glass = DesktopStyleRules.TopBar(_style, _state);
-        if (!BarAdaptiveInkRules.NeedsBackdropSampling(glass.Surface))
-        {
-            _backdropTimer.Stop();
-            return;
-        }
-
-        if (immediate)
-        {
-            _backdropUnchangedStreak = 0;
-            _backdropTimer.Interval = TimeSpan.FromMilliseconds(BarAdaptiveInkRules.BackdropSampleInitialIntervalMs);
-        }
-        if (!_backdropTimer.IsEnabled)
-        {
-            _backdropTimer.Start();
-        }
-        if (immediate)
-        {
-            ScheduleBackdropSample();
-        }
-    }
-
-    private void ResetBackdropSamplingInterval()
-    {
-        _backdropUnchangedStreak = 0;
-        var initial = TimeSpan.FromMilliseconds(BarAdaptiveInkRules.BackdropSampleInitialIntervalMs);
-        if (_backdropTimer.Interval > initial)
-        {
-            _backdropTimer.Interval = initial;
-        }
-    }
-
-    private void ScheduleBackdropSample()
-    {
-        if (!CanSampleBackdrop || IsBackdropSampleObstructed)
-        {
-            return;
-        }
-
-        var bounds = _appBar?.Bounds;
-        if (bounds is not { HasArea: true } barBounds)
-        {
-            return;
-        }
-
-        var glass = DesktopStyleRules.TopBar(_style, _state);
-        if (!BarAdaptiveInkRules.NeedsBackdropSampling(glass.Surface))
-        {
-            _backdropTimer.Stop();
-            return;
-        }
-
-        if (Interlocked.CompareExchange(ref _backdropSampleInFlight, 1, 0) != 0)
-        {
-            return;
-        }
-
-        var surface = glass.Surface;
-        var sampledAcrylic = _acrylicBackdrop;
-        var sampledOverlap = _smartHideOverlappingWindow;
-        Task.Run(() =>
-        {
-            try
-            {
-                if (_closing) return;
-                var sampled = ScreenBackdropSampler.SampleTopBarBackdrop(barBounds, surface);
-                if (_closing || sampled is null) return;
-                Dispatcher.BeginInvoke(() =>
-                {
-                    if (!CanSampleBackdrop || IsBackdropSampleObstructed || _appBar?.Bounds != barBounds
-                        || sampledOverlap != _smartHideOverlappingWindow) return;
-                    var currentGlass = DesktopStyleRules.TopBar(_style, _state);
-                    if (surface != currentGlass.Surface || sampledAcrylic != _acrylicBackdrop) return;
-                    var previousBackdrop = _sampledBackdrop;
-                    _sampledBackdrop = sampled;
-                    var previousDark = _palette.UseDarkInk;
-                    ApplyAdaptivePalette(currentGlass, _acrylicBackdrop, highContrast: false);
-                    var changed = previousDark != _palette.UseDarkInk
-                        || BarAdaptiveInkRules.HasMeaningfulBackdropChange(previousBackdrop, sampled);
-                    _backdropUnchangedStreak = changed ? 0 : Math.Min(_backdropUnchangedStreak + 1, 10);
-                    _backdropTimer.Interval = TimeSpan.FromMilliseconds(
-                        BarAdaptiveInkRules.ResolveBackdropSampleIntervalMs(_backdropUnchangedStreak));
-                    if (previousDark != _palette.UseDarkInk)
-                    {
-                        Surface.BorderBrush = FrozenBrush(_palette.BarBorderColor);
-                    }
-                });
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _backdropSampleInFlight, 0);
-            }
-        });
-    }
-
-    /// <summary>Whether the last successful native accent command installed a tint.</summary>
-    internal bool IsAcrylicSurface => _appliedAcrylicTint != 0;
-
-    // ---------------------------------------------------------------- visibility
-
-    private void UpdateForForeground()
-    {
-        CloseFlyoutOnOutsideClick();
-        if (_appBar?.Monitor is not { } monitor || _closing)
-        {
-            return;
-        }
-
-        var liveTaskbar = TaskbarEdgeGuard.GetNativeTaskbarLayout(monitor.Bounds);
-        if (liveTaskbar?.Edge != _nativeTaskbar?.Edge
-            || liveTaskbar?.AutoHidden != _nativeTaskbar?.AutoHidden)
-        {
-            var autoHide = _autoHide;
-            ApplyState();
-            // Applying the new shell layout can close this bar when its monitor disconnected.
-            if (_closing || _appBar?.Monitor is not { } currentMonitor)
-            {
-                return;
-            }
-            monitor = currentMonitor;
-            liveTaskbar = _nativeTaskbar;
-            _autoHide = autoHide;
-        }
-
-        if (_attention.OrderedWindows.Count > 0)
-        {
-            var activeWindow = DockNativeMethods.GetForegroundWindow();
-            if (activeWindow != 0
-                && !DockNativeMethods.IsIconic(activeWindow)
-                && DockNativeMethods.IsWindowVisible(activeWindow)
-                && _attention.Cleared(activeWindow, EffectiveAttentionProcessId(activeWindow)))
-            {
-                RefreshAttention();
-            }
-        }
-
-        if (_appBar.RefreshBottomDockOffset())
-        {
-            CloseFlyoutsBeforeOpening();
-            CloseTrayPanel();
-        }
-        var bounds = _appBar.Bounds;
-        var taskbarOverlaps = _state.ShowAtBottom && liveTaskbar is { Edge: DockEdge.Bottom, AutoHidden: true }
-            && TaskbarEdgeGuard.IsVisibleTaskbarOverlapping(monitor, bounds);
-        var foreground = ForegroundWindowRect(out var foregroundBounds, out var foregroundWindow);
-        if (foregroundWindow != 0 && foregroundWindow != _lastBackdropForeground)
-        {
-            _lastBackdropForeground = foregroundWindow;
-            if (CanSampleBackdrop)
-            {
-                ResetBackdropSamplingInterval();
-            }
-        }
-        var hasBacking = TransientForegroundResolver.TryResolveBackingWindow(foregroundWindow, _handle, out var backing);
-        // The keyboard layout follows the focused window, and the IME's own
-        // Chinese/English toggle changes no window at all, so the module re-reads on
-        // every fast tick instead of waiting for the slower system-info cadence.
-        if (foregroundWindow != 0 && IsVisible && _modules.ContainsKey(TopBarModuleKind.InputMethod))
-        {
-            PollInputMethod();
-        }
-
-        var fullScreen = foreground && DockVacateRules.CoversMonitor(foregroundBounds, monitor.Bounds);
-        var zoomed = foreground && foregroundWindow != 0 && DockNativeMethods.IsZoomed(foregroundWindow)
-            && DockNativeMethods.MonitorFromWindow(foregroundWindow, DockNativeMethods.MonitorDefaultToNearest) == monitor.MonitorHandle;
-        var foregroundOwnProcess = false;
-        var hasStandardChrome = false;
-        var isToolOrOverlay = false;
-        var isTopmost = false;
-        if (foreground && foregroundWindow != 0)
-        {
-            DockNativeMethods.GetWindowThreadProcessId(foregroundWindow, out var foregroundPid);
-            foregroundOwnProcess = foregroundPid == (uint)Environment.ProcessId;
-            if (!foregroundOwnProcess)
-            {
-                var exStyle = NativeMethods.GetExStyleOf(foregroundWindow);
-                isToolOrOverlay = (exStyle & (NativeMethods.WsExToolWindow | NativeMethods.WsExTransparent)) != 0;
-                isTopmost = (exStyle & NativeMethods.WsExTopmost) != 0;
-                if (fullScreen && !zoomed)
-                {
-                    var style = (long)NativeMethods.GetWindowLongPtr(foregroundWindow, NativeMethods.GwlStyle);
-                    var className = new StringBuilder(64);
-                    DockNativeMethods.GetClassNameW(foregroundWindow, className, className.Capacity);
-                    var isApplicationFrame = string.Equals(
-                        className.ToString(),
-                        "ApplicationFrameWindow",
-                        StringComparison.Ordinal);
-                    hasStandardChrome = !isApplicationFrame
-                        && (style & NativeMethods.WsCaption) == NativeMethods.WsCaption
-                        && (style & NativeMethods.WsThickFrame) != 0;
-                }
-            }
-        }
-        var directTrueFullScreen = DockVacateRules.IsTrueFullScreen(
-            fullScreen && !foregroundOwnProcess,
-            zoomed,
-            hasStandardChrome,
-            isToolOrOverlay,
-            isTopmost);
-        var backingFullScreen = !directTrueFullScreen
-            && !foregroundOwnProcess
-            && foregroundWindow != 0
-            && FullScreenWatcher.IsTrueFullScreenContext(foregroundWindow, monitor.MonitorHandle);
-        var foregroundMonitor = foregroundWindow != 0
-            ? DockNativeMethods.MonitorFromWindow(foregroundWindow, DockNativeMethods.MonitorDefaultToNearest)
-            : 0;
-        var unobstructedMonitorFullScreen = !directTrueFullScreen
-            && !backingFullScreen
-            && foregroundMonitor != monitor.MonitorHandle
-            && FullScreenWatcher.HasUnobstructedFullScreenOnMonitor(monitor.MonitorHandle);
-        var trueFullScreen = DockVacateRules.IsEffectiveFullScreen(
-            directTrueFullScreen,
-            backingFullScreen || unobstructedMonitorFullScreen);
-        _trueFullScreenForeground = trueFullScreen;
-
-        if (_appBar.IsReserved)
-        {
-            _captionInteraction.Reset();
-            _captionExclusion = null;
-            if (!ApplyCaptionWindowRegion(null))
-            {
-                HideFromApp();
-                return;
-            }
-            if (!_state.ShowAtBottom && !_observedWindowsSeeded)
-            {
-                SeedObservedTopWindows();
-            }
-
-            var nudgedAsynchronously = false;
-            if (!_state.ShowAtBottom && foreground && foregroundWindow != 0)
-            {
-                nudgedAsynchronously = TryNudgeNewlyOpenedWindow(
-                    foregroundWindow,
-                    foregroundBounds,
-                    bounds,
-                    monitor,
-                    zoomed,
-                    fullScreen);
-            }
-
-            // A reserved bar rides above normal windows and yields beneath a full-screen
-            // app or any foreground window that still intrudes into the top strip
-            // (such as a borderless, elevated, or user-dragged window).
-            var coveredByForeground = fullScreen
-                || trueFullScreen
-                || taskbarOverlaps
-                || (!nudgedAsynchronously
-                    && ((foreground && TopBarReserveRules.IsWindowCoveringReservedBar(foregroundBounds, bounds, BarEdge))
-                        || (hasBacking && TopBarReserveRules.IsWindowCoveringReservedBar(backing.Bounds, bounds, BarEdge))));
-            _appBar.SetFullScreenDetected(coveredByForeground);
-            // A partially covered bar can still receive clicks on its exposed modules.
-            if (trueFullScreen || taskbarOverlaps)
-            {
-                CloseAllOpenFlyouts(animateTodo: false);
-            }
-            if (!IsVisible && !coveredByForeground)
-            {
-                Show();
-                _appBar.EnsureLayer();
-            }
-            return;
-        }
-
-        _appBar.SetFullScreenDetected(false);
-        _foregroundTimer.Interval = trueFullScreen
-            ? FullScreenCheckInterval
-            : SmartHideCheckInterval;
-        DockNativeMethods.GetCursorPos(out var cursor);
-        var revealDepth = Math.Max(2, (int)Math.Round(2 * monitor.Dpi / 96d));
-        var directOverlaps = foreground && foregroundBounds.Intersects(bounds);
-        var backingOverlaps = hasBacking && backing.Bounds.Intersects(bounds);
-        var backingZoomed = hasBacking && backing.IsZoomed && backing.MonitorHandle == monitor.MonitorHandle;
-        var (overlaps, effectiveZoomed) = DockVacateRules.ResolveEffectiveSmartHideOverlap(
-            directOverlaps,
-            directOverlaps && zoomed,
-            backingOverlaps,
-            backingOverlaps && backingZoomed);
-        PixelRect monitorCoveringBounds = default;
-        if (!(overlaps && effectiveZoomed)
-            && TransientForegroundResolver.TryFindCoveringWindowOnMonitor(
-                monitor.MonitorHandle,
-                bounds,
-                _handle,
-                out var monitorOverlaps,
-                out var monitorMaximized,
-                out monitorCoveringBounds,
-                requireBarIntersection: true))
-        {
-            overlaps |= monitorOverlaps;
-            effectiveZoomed |= monitorMaximized;
-        }
-        var revealBounds = IsCapsule ? bounds with
-        {
-            Top = Math.Max(monitor.Bounds.Top, bounds.Top - (int)Math.Round(6d * monitor.Dpi / 96d))
-        } : bounds;
-        var captionSourceBounds = foreground && directOverlaps
-            ? foregroundBounds
-            : hasBacking && backingOverlaps
-                ? backing.Bounds
-                : monitorCoveringBounds;
-        var captionExclusionPx = !_state.ShowAtBottom && !IsCapsule && captionSourceBounds.HasArea
-            ? (int)Math.Round(TopBarRevealRules.CaptionButtonsExclusionDip * monitor.Dpi / 96d)
-            : 0;
-        var excludedCaptionSpan = captionExclusionPx > 0
-            ? TopBarRevealRules.ComputeCaptionButtonExclusion(captionSourceBounds, bounds, captionExclusionPx)
-            : null;
-        var interactionActive = IsMouseCaptureWithin || _menuOpen || _capsuleExpanded
-            || HasAnyOpenFlyout || _searchPopup is not null;
-        var retainCaptionLayout = IsVisible && (interactionActive || _captionInteraction.IsEngaged)
-            && _captionRegionHostBounds == bounds && _captionSafeScreenBounds is not null;
-        if (retainCaptionLayout)
-        {
-            excludedCaptionSpan = _captionExclusion;
-        }
-        // Opening a bar-owned popup can briefly replace the underlying foreground window.
-        var captionOwner = interactionActive || foregroundOwnProcess || foregroundWindow == _handle
-            ? _captionForegroundWindow : foregroundWindow;
-        if (_captionForegroundWindow != captionOwner || excludedCaptionSpan != _captionExclusion)
-        {
-            _captionInteraction.Reset();
-            _captionForegroundWindow = captionOwner;
-        }
-        _captionExclusion = excludedCaptionSpan;
-        var safeBounds = retainCaptionLayout ? _captionSafeScreenBounds.GetValueOrDefault(bounds)
-            : TopBarRevealRules.CaptionSafeBounds(bounds, excludedCaptionSpan);
-        if (!ApplyCaptionWindowRegion(safeBounds == bounds ? null : safeBounds))
-        {
-            HideFromApp();
-            return;
-        }
-        var pointerOverBar = TopBarRevealRules.IsPointerOverBar(
-            cursor.X,
-            cursor.Y,
-            IsVisible,
-            safeBounds);
-        var inRawRevealZone = TopBarRevealRules.IsInRevealZone(
-            cursor.X,
-            cursor.Y,
-            revealBounds with { Left = safeBounds.Left, Right = safeBounds.Right },
-            IsCapsule ? bounds.Top - revealBounds.Top + revealDepth : revealDepth,
-            excludedCaptionSpan,
-            BarEdge);
-        var nowTick = Environment.TickCount64;
-        var leftButtonDown = TopBarNativeMethods.IsKeyCurrentlyDown(TopBarNativeMethods.LeftMouseButton);
-        var yieldToCaption = false;
-        if (excludedCaptionSpan is { } captionSpan)
-        {
-            yieldToCaption = _captionInteraction.Update(
-                TopBarRevealRules.IsPointerOverBar(cursor.X, cursor.Y, isVisible: true, bounds),
-                cursor.X >= captionSpan.Left && cursor.X < captionSpan.Right,
-                interactionActive);
-        }
-        else
-        {
-            _captionInteraction.Reset();
-        }
-        var pointerInRevealZone = TopBarRevealRules.ShouldTriggerRevealAfterDwell(
-            inRawRevealZone && !yieldToCaption,
-            overlaps,
-            IsVisible,
-            ref _revealZoneEnteredTick,
-            leftButtonDown,
-            nowTick);
-        var input = new DockAutoHideInput(
-            // Keep a hidden bar out of the way if the dragged window moves off the top strip.
-            WindowOverlapsDock: overlaps || (leftButtonDown && !IsVisible),
-            ForegroundIsFullScreen: trueFullScreen || taskbarOverlaps,
-            PointerInRevealZone: pointerInRevealZone,
-            PointerOverDock: pointerOverBar && !yieldToCaption,
-            InteractionActive: interactionActive,
-            OverlapIsMaximizedWindow: effectiveZoomed || yieldToCaption);
-        _autoHide.Update(input, DateTimeOffset.UtcNow);
-        var overlappingWhileShown = overlaps && _autoHide.IsShown;
-        var overlapStateChanged = overlappingWhileShown != _smartHideOverlappingWindow;
-        var visibilityChanged = _autoHide.IsShown != IsVisible;
-        if (overlapStateChanged)
-        {
-            _smartHideOverlappingWindow = overlappingWhileShown;
-            if (!overlappingWhileShown)
-            {
-                // Returning from an overlapping/maximized window back to the desktop wallpaper:
-                // drop any stale adaptive-ink state so bright app tabs never leave the bar stuck dark.
-                _sampledBackdrop = null;
-                _lastAdaptiveDarkInk = null;
-            }
-        }
-        if (visibilityChanged)
-        {
-            if (_autoHide.IsShown)
-            {
-                if (!_smartHideOverlappingWindow)
-                {
-                    _sampledBackdrop = null;
-                    _lastAdaptiveDarkInk = null;
-                }
-                ApplySurface();
-                Show();
-                _appBar.EnsureLayer();
-                RenderModules();
-                RenderSystemModules();
-                UpdateBackdropSampling(immediate: true);
-            }
-            else
-            {
-                if (_barMenu is { } openBarMenu)
-                {
-                    openBarMenu.IsOpen = false;
-                }
-                CloseAllOpenFlyouts();
-                HideFromApp();
-                if (overlapStateChanged)
-                {
-                    ApplySurface();
-                }
-            }
-        }
-        else if (overlapStateChanged && IsVisible)
-        {
-            ApplySurface();
-            UpdateBackdropSampling(immediate: true);
-        }
-    }
-
-    private bool ForegroundWindowRect(out PixelRect bounds, out nint window)
-    {
-        bounds = default;
-        window = DockNativeMethods.GetForegroundWindow();
-        if (window == 0 || window == _handle || window == (_barMenu?.PopupHandle ?? 0)
-            || IsTrayPanelWindow(window) || DockNativeMethods.IsIconic(window))
-        {
-            return false;
-        }
-
-        var className = new StringBuilder(64);
-        DockNativeMethods.GetClassNameW(window, className, className.Capacity);
-        if (ShellSurfaceWindows.IsShellSurface(className.ToString()))
-        {
-            return false;
-        }
-
-        if (DockNativeMethods.DwmGetWindowAttribute(
-                window,
-                DockNativeMethods.DwmwaExtendedFrameBounds,
-                out DockNativeMethods.NativeRect rectangle,
-                Marshal.SizeOf<DockNativeMethods.NativeRect>()) != 0
-            && !DockNativeMethods.GetWindowRect(window, out rectangle))
-        {
-            return false;
-        }
-
-        bounds = new PixelRect(rectangle.Left, rectangle.Top, rectangle.Right, rectangle.Bottom);
-        return true;
-    }
-
-    private void SeedObservedTopWindows()
-    {
-        _observedWindowsSeeded = true;
-        NativeMethods.EnumWindows((hwnd, _) =>
-        {
-            if (hwnd != 0 && NativeMethods.IsWindowVisible(hwnd))
-            {
-                _observedTopWindows.Add(hwnd);
-            }
-            return true;
-        }, 0);
-    }
-
-    private bool TryNudgeNewlyOpenedWindow(
-        nint window,
-        PixelRect visibleBounds,
-        PixelRect barBounds,
-        MonitorSnapshot monitor,
-        bool isMaximized,
-        bool isFullScreen)
-    {
-        if (!_observedTopWindows.Add(window))
-        {
-            return false;
-        }
-
-        if (_observedTopWindows.Count > 512)
-        {
-            _observedTopWindows.RemoveWhere(candidate => !DockNativeMethods.IsWindow(candidate));
-        }
-
-        DockNativeMethods.GetWindowThreadProcessId(window, out var processId);
-        if (processId == 0 || processId == (uint)Environment.ProcessId)
-        {
-            return false;
-        }
-
-        if (!DockNativeMethods.GetWindowRect(window, out var nativeRect))
-        {
-            return false;
-        }
-
-        var style = (long)NativeMethods.GetWindowLongPtr(window, NativeMethods.GwlStyle);
-        var exStyle = (long)NativeMethods.GetWindowLongPtr(window, NativeMethods.GwlExStyle);
-        var hasCaption = (style & NativeMethods.WsCaption) == NativeMethods.WsCaption;
-        var isToolOrPopup = (exStyle & NativeMethods.WsExToolWindow) != 0
-            || ((style & NativeMethods.WsPopup) != 0 && !hasCaption);
-        var isTopmost = (exStyle & NativeMethods.WsExTopmost) != 0;
-        var hasOwner = NativeMethods.GetWindow(window, NativeMethods.GwOwner) != 0;
-        var windowRect = new PixelRect(nativeRect.Left, nativeRect.Top, nativeRect.Right, nativeRect.Bottom);
-        var workArea = BingLan.App.Dock.DockAppBarController.GetLiveWorkingArea(monitor);
-        var nudged = TopBarReserveRules.ComputeNudgedWindowRect(
-            visibleBounds,
-            windowRect,
-            barBounds,
-            workArea,
-            isMaximized,
-            isFullScreen,
-            isTopmost,
-            isToolOrPopup,
-            hasOwner,
-            hasCaption);
-        if (nudged is not { } target)
-        {
-            return false;
-        }
-
-        var flags = NativeMethods.SwpNoZOrder
-            | NativeMethods.SwpNoActivate
-            | DockNativeMethods.SwpAsyncWindowPos;
-        if (target.Width == windowRect.Width && target.Height == windowRect.Height)
-        {
-            flags |= NativeMethods.SwpNoSize;
-        }
-
-        if (!NativeMethods.SetWindowPos(window, 0, target.Left, target.Top, target.Width, target.Height, flags))
-        {
-            return false;
-        }
-
-        // Re-verify once after the target thread applies the async move; if it ignored or
-        // clamped the move back into the bar, Layer 2 yields the bar beneath it.
-        _nudgeRecheckTimer.Stop();
-        _nudgeRecheckTimer.Start();
-        return true;
-    }
-
-    private void BuildContextMenu()
-    {
-        var menu = new ContextMenu();
-        var search = new MenuItem { Header = "搜索应用、文件…" };
-        search.Click += (_, _) => Dispatcher.BeginInvoke(TriggerSearch, DispatcherPriority.Input);
-        if (IsSearchEntryEnabled) menu.Items.Add(search);
-        var settings = new MenuItem { Header = "在冰蓝桌面中设置…" };
-        settings.Click += (_, _) => _environment.OpenTopBarSettings();
-        var exit = new MenuItem { Header = "退出冰蓝桌面" };
-        exit.Click += (_, _) => _environment.ExitApp();
-        menu.Items.Add(settings);
-        menu.Items.Add(exit);
-        menu.Opened += (_, _) => _menuOpen = true;
-        menu.Closed += (_, _) => _menuOpen = false;
-        ContextMenu = menu;
-
-        ContextMenuOpening += (_, args) => args.Handled = true;
-        Surface.MouseRightButtonUp += (_, args) =>
-        {
-            args.Handled = true;
-            var hitModule = HitTestModule(args.OriginalSource as DependencyObject);
-            Dispatcher.BeginInvoke(() => OpenBarContextMenu(hitModule), DispatcherPriority.Input);
-        };
-    }
-
-    private TopBarModuleKind? HitTestModule(DependencyObject? source)
-    {
-        var current = source;
-        while (current is not null)
-        {
-            if (ReferenceEquals(current, _attentionPanel))
-            {
-                return TopBarModuleKind.Attention;
-            }
-            foreach (var (kind, element) in _modules)
-            {
-                if (ReferenceEquals(current, element))
-                {
-                    return kind;
-                }
-            }
-            current = VisualTreeHelper.GetParent(current);
-        }
-        return null;
-    }
-
-    private void OpenBarContextMenu(TopBarModuleKind? hitModule = null)
-    {
-        if (_closing || !IsVisible)
-        {
-            return;
-        }
-
-        if (_barMenu is { IsOpen: true } existing)
-        {
-            existing.IsOpen = false;
-        }
-        CloseTrayPanel();
-        var popupPalette = ResolveTopBarPopupPalette();
-        var menu = new NonActivatingPopupMenu(
-            Surface,
-            PlacementMode.Mouse,
-            darkSurface: !popupPalette.UseDarkInk,
-            palette: popupPalette);
-        if (!IsCapsule && hitModule is { } kind)
-        {
-            AddModuleQuickActions(menu, kind);
-        }
-        if (IsCapsule && IsSearchEntryEnabled)
-            menu.AddItem("搜索应用、文件…", () => Dispatcher.BeginInvoke(TriggerSearch, DispatcherPriority.Input));
-        menu.AddItem("在冰蓝桌面中设置…", () => _environment.OpenTopBarSettings(hitModule));
-        menu.AddItem("退出冰蓝桌面", _environment.ExitApp);
-        menu.Opened += (_, _) =>
-        {
-            _menuOpen = true;
-            _barMenu = menu;
-        };
-        menu.Closed += (_, _) =>
-        {
-            if (ReferenceEquals(_barMenu, menu))
-            {
-                _menuOpen = false;
-                _barMenu = null;
-            }
-        };
-        menu.IsOpen = true;
-    }
-
-    private void AddModuleQuickActions(NonActivatingPopupMenu menu, TopBarModuleKind kind)
-    {
-        switch (kind)
-        {
-            case TopBarModuleKind.Volume:
-                var volIconOnly = TopBarRules.EffectiveVolumeStyle(_state) == TopBarVolumeStyle.IconOnly;
-                menu.AddItem(volIconOnly ? "音量：显示百分比" : "音量：仅显示图标", () =>
-                {
-                    _state.VolumeStyle = volIconOnly ? TopBarVolumeStyle.IconAndPercent : TopBarVolumeStyle.IconOnly;
-                    ApplyTopBarQuickEdit();
-                });
-                menu.AddItem("打开 Windows 快速设置", () => _environment.OpenQuickSettings(TopBarModuleKind.Volume));
-                break;
-            case TopBarModuleKind.Network:
-                var netIconOnly = TopBarRules.EffectiveNetworkDisplayMode(_state) == TopBarNetworkDisplayMode.IconOnly;
-                menu.AddItem(netIconOnly ? "网络：显示文字" : "网络：仅显示图标", () =>
-                {
-                    _state.NetworkIconOnly = !netIconOnly;
-                    ApplyTopBarQuickEdit();
-                });
-                menu.AddItem("打开 Windows 快速设置", () => _environment.OpenQuickSettings(TopBarModuleKind.Network));
-                break;
-            case TopBarModuleKind.Battery:
-                var batIconOnly = TopBarRules.EffectiveBatteryStyle(_state) == TopBarBatteryStyle.IconOnly;
-                menu.AddItem(batIconOnly ? "电量：显示百分比" : "电量：仅显示图标", () =>
-                {
-                    _state.BatteryStyle = batIconOnly ? TopBarBatteryStyle.IconAndPercent : TopBarBatteryStyle.IconOnly;
-                    ApplyTopBarQuickEdit();
-                });
-                menu.AddItem("打开 Windows 快速设置", () => _environment.OpenQuickSettings(TopBarModuleKind.Battery));
-                break;
-            case TopBarModuleKind.InputMethod:
-                var imeBadgeOnly = TopBarRules.EffectiveInputMethodStyle(_state) == TopBarInputMethodStyle.BadgeOnly;
-                menu.AddItem(imeBadgeOnly ? "输入法：显示名称" : "输入法：仅显示徽标", () =>
-                {
-                    _state.InputMethodStyle = imeBadgeOnly ? TopBarInputMethodStyle.BadgeAndName : TopBarInputMethodStyle.BadgeOnly;
-                    ApplyTopBarQuickEdit();
-                });
-                break;
-            case TopBarModuleKind.Weather:
-                var weatherStyle = TopBarRules.EffectiveWeatherStyle(_state);
-                var (nextWeatherLabel, nextWeatherStyle) = weatherStyle switch
-                {
-                    TopBarWeatherStyle.Compact => ("天气：显示温度与天气", TopBarWeatherStyle.TempAndCondition),
-                    TopBarWeatherStyle.TempAndCondition => ("天气：显示城市与完整信息", TopBarWeatherStyle.Full),
-                    _ => ("天气：仅显示温度", TopBarWeatherStyle.Compact)
-                };
-                menu.AddItem(nextWeatherLabel, () =>
-                {
-                    _state.WeatherStyle = nextWeatherStyle;
-                    ApplyTopBarQuickEdit();
-                });
-                break;
-            case TopBarModuleKind.Performance:
-                var perfStyle = TopBarRules.EffectivePerformanceStyle(_state);
-                var (nextPerfLabel, nextPerfStyle) = perfStyle switch
-                {
-                    TopBarPerformanceStyle.CpuOnly => ("性能：显示 CPU 与下载速率", TopBarPerformanceStyle.Compact),
-                    TopBarPerformanceStyle.Compact => ("性能：显示全部指标", TopBarPerformanceStyle.Full),
-                    _ => ("性能：仅显示 CPU", TopBarPerformanceStyle.CpuOnly)
-                };
-                menu.AddItem(nextPerfLabel, () =>
-                {
-                    _state.PerformanceStyle = nextPerfStyle;
-                    ApplyTopBarQuickEdit();
-                });
-                var pinnedWidth = TopBarRules.EffectivePerformanceWidth(_state);
-                menu.AddItem(
-                    pinnedWidth is null ? "性能：固定当前宽度（拖动边缘可调）" : "性能：恢复自动宽度",
-                    () =>
-                    {
-                        if (TopBarRules.EffectivePerformanceWidth(_state) is null)
-                        {
-                            var current = ModuleText(TopBarModuleKind.Performance)?.ActualWidth ?? 0d;
-                            if (current > 0d)
-                            {
-                                TopBarRules.SetPerformanceWidth(_state, current);
-                            }
-                        }
-                        else
-                        {
-                            TopBarRules.SetPerformanceWidth(_state, null);
-                        }
-
-                        ApplyTopBarQuickEdit();
-                    });
-                menu.AddItem("性能：加宽一点", () => AdjustPerformanceWidth(20d));
-                menu.AddItem("性能：收窄一点", () => AdjustPerformanceWidth(-20d));
-                break;
-            case TopBarModuleKind.Clock:
-                var clockStyle = TopBarRules.EffectiveClockStyle(_state);
-                var (nextClockLabel, nextClockStyle) = clockStyle switch
-                {
-                    TopBarClockStyle.Compact => ("时钟：显示日期与时间", TopBarClockStyle.DateAndTime),
-                    TopBarClockStyle.DateAndTime => ("时钟：完整显示（含农历）", TopBarClockStyle.Full),
-                    _ => ("时钟：极简显示（周几 + 时间）", TopBarClockStyle.Compact)
-                };
-                menu.AddItem(nextClockLabel, () =>
-                {
-                    _state.ClockStyle = nextClockStyle;
-                    ApplyTopBarQuickEdit();
-                });
-                break;
-            case TopBarModuleKind.Attention:
-                var attentionIconOnly = TopBarRules.EffectiveAttentionStyle(_state) == TopBarAttentionStyle.IconOnly;
-                menu.AddItem(attentionIconOnly ? "消息提示：显示应用名称" : "消息提示：仅显示图标", () =>
-                {
-                    _state.AttentionStyle = attentionIconOnly
-                        ? TopBarAttentionStyle.IconAndName
-                        : TopBarAttentionStyle.IconOnly;
-                    ApplyTopBarQuickEdit();
-                });
-                break;
-            case TopBarModuleKind.TrayOverflow:
-                var trayIconOnly = TopBarRules.EffectiveTrayIconOnly(_state);
-                menu.AddItem(trayIconOnly ? "托盘：显示文字" : "托盘：仅显示图标", () =>
-                {
-                    _state.TrayIconOnly = !trayIconOnly;
-                    ApplyTopBarQuickEdit();
-                });
-                if (CanShowTrayPanel)
-                {
-                    menu.AddItem("打开 Windows 原生托盘", OpenNativeTrayOverflow);
-                }
-                menu.AddItem("打开任务栏托盘设置…", () => _environment.OpenSystemSettings("ms-settings:taskbar"));
-                if (_environment.IsTaskbarFullHideActive)
-                {
-                    menu.AddItem("临时显示原生任务栏", () => _environment.RevealNativeTaskbarTemporarily(ActiveMonitorHandle));
-                }
-                break;
-            case TopBarModuleKind.Search:
-                var sideIcon = TopBarRules.EffectiveSearchPlacement(_state) == TopBarSearchPlacement.SideIcon;
-                menu.AddItem(sideIcon ? "搜索：切换为居中搜索条" : "搜索：切换为放大镜图标", () =>
-                {
-                    _state.SearchPlacement = sideIcon ? TopBarSearchPlacement.CenterBar : TopBarSearchPlacement.SideIcon;
-                    ApplyTopBarQuickEdit();
-                });
-                break;
-        }
-
-        var label = TopBarRules.ModuleLabel(kind);
-        menu.AddItem($"隐藏「{label}」", () =>
-        {
-            TopBarRules.SetModule(_state.Modules, kind, false);
-            ApplyTopBarQuickEdit();
-        });
-    }
-
-    private void ApplyTopBarQuickEdit()
-    {
-        ApplyState();
-        _environment.TopBarStateChanged();
-    }
 }

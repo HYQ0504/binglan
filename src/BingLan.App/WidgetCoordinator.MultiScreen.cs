@@ -14,8 +14,11 @@ public sealed partial class WidgetCoordinator
     private bool _cardRuntimeStarted;
     private bool _rootWindowsRestored;
 
-    private bool CanPresentRootWidgets =>
-        !ScreenProfileAccessor.IsMultiScreenEnabled(_state) || _rootMonitor is not null;
+    // The remote desktop presents the root cards without rebinding any physical owner.
+    private bool UsesPhysicalDesktops =>
+        ScreenProfileAccessor.IsMultiScreenEnabled(_state) && !WindowScreenRecovery.IsRemote;
+
+    private bool CanPresentRootWidgets => !UsesPhysicalDesktops || _rootMonitor is not null;
 
     internal bool HasActiveMultiScreenHost => _multiScreen is not null;
 
@@ -49,7 +52,7 @@ public sealed partial class WidgetCoordinator
             return;
         }
 
-        if (ScreenProfileAccessor.IsMultiScreenEnabled(_state))
+        if (UsesPhysicalDesktops)
         {
             var monitors = MonitorIdentityResolver.ResolveConnected();
             var rootKey = _state.MultiScreen?.RootMonitorKey;
@@ -98,7 +101,7 @@ public sealed partial class WidgetCoordinator
         }
     }
 
-    private void ShowRootWindow(WidgetWindowBase window)
+    private void ShowRootWindow(WidgetWindowBase window, bool autoPlace = true)
     {
         if (!CanPresentRootWidgets)
         {
@@ -116,7 +119,14 @@ public sealed partial class WidgetCoordinator
 
         if (_rootMonitor is null)
         {
+            var firstShow = autoPlace && window.WindowHandle == 0 && !WindowScreenRecovery.IsShowRecoveryDeferred
+                && !WindowScreenRecovery.IsLayoutTransitioning() && !window.HasDisplayLayoutMemory();
             window.Show();
+            if (firstShow)
+            {
+                WindowScreenRecovery.GatherOnArrival([(window, null)],
+                    _windows.Where(other => other != window && other.IsVisible));
+            }
             return;
         }
 
@@ -140,7 +150,7 @@ public sealed partial class WidgetCoordinator
     private void PlaceRootWindow(WidgetWindowBase window)
     {
         if (_rootMonitor is not { } monitor || _multiScreen is not { } host
-            || GetRootPlacement(window) is not { } placement)
+            || GetWindowPlacement(window) is not { } placement)
         {
             return;
         }
@@ -151,18 +161,48 @@ public sealed partial class WidgetCoordinator
         {
             MultiScreenHost.ApplyPhysicalBounds(window, bounds, monitor.Dpi);
         }
-        if (placement.MonitorLocal is null && window.WindowHandle != 0)
+        if (placement.MonitorLocal is null && window.WindowHandle != 0
+            && window.CanCapturePlacement && !WindowScreenRecovery.IsLayoutTransitioning())
         {
-            DisplayLayoutRules.Remember(placement, layoutKey, bounds);
+            WindowScreenRecovery.CaptureLayout(placement, layoutKey, bounds);
             ScreenProfileAccessor.RecordMonitorLocalPlacement(placement, bounds, monitor.WorkingArea, monitor.Dpi);
+        }
+    }
+
+    private void GatherIndependentCards()
+    {
+        if (_multiScreen is not { } host) return;
+        var layout = MultiScreenHost.CurrentLayoutKey(host.ConnectedMonitors);
+        foreach (var monitor in host.ConnectedMonitors.Where(m => m.IsPersistentIdentity))
+        {
+            var windows = new List<WidgetWindowBase>();
+            var cards = new List<(WindowPlacement Placement, PixelRect Bounds)>();
+            foreach (var window in GetWindowsForScreen(host.GetScreenKeyForMonitor(monitor)))
+            {
+                if (!window.IsVisible || window is FileBoxWindow { IsEdgeDocked: true }
+                    || GetWindowPlacement(window) is not { } placement
+                    || MultiScreenHost.TryReadWindowPixelBounds(window) is not { HasArea: true } bounds)
+                    continue;
+                windows.Add(window);
+                cards.Add((placement, bounds));
+            }
+            var targets = DisplayLayoutRules.GatherOnMonitor(cards, layout, monitor.WorkingArea);
+            for (var i = 0; i < windows.Count; i++)
+            {
+                if (targets[i] == cards[i].Bounds) continue;
+                using (windows[i].SuppressPlacementCapture())
+                {
+                    MultiScreenHost.ApplyPhysicalBounds(windows[i], targets[i], monitor.Dpi);
+                }
+            }
         }
     }
 
     private void CaptureRootLocalPosition(WidgetWindowBase window)
     {
         if (_rootMonitor is not { } monitor || _multiScreen is not { } host
-            || !window.IsVisible || window is FileBoxWindow { IsEdgeDocked: true }
-            || GetRootPlacement(window) is not { } placement
+            || !window.CanCapturePlacement || window is FileBoxWindow { IsEdgeDocked: true }
+            || GetWindowPlacement(window) is not { } placement
             || MultiScreenHost.TryReadWindowPixelBounds(window) is not { } bounds
             || MonitorIdentityResolver.FindByBounds(host.ConnectedMonitors, bounds)?.MonitorKey != monitor.MonitorKey)
         {
@@ -170,26 +210,50 @@ public sealed partial class WidgetCoordinator
         }
 
         var layoutKey = MultiScreenHost.CurrentLayoutKey(host.ConnectedMonitors);
-        if (DisplayLayoutRules.TryRecall(placement, layoutKey, out var remembered))
-        {
-            bounds = remembered;
-        }
+        bounds = DisplayLayoutRules.TryRecall(placement, layoutKey, out var remembered)
+            ? remembered : window.DisplacedFrom(layoutKey) ?? bounds;
         ScreenProfileAccessor.RecordMonitorLocalPlacement(placement, bounds, monitor.WorkingArea, monitor.Dpi);
     }
 
-    private WindowPlacement? GetRootPlacement(WidgetWindowBase window) => window switch
+    // A committed drag or resize is authoritative even when full-screen recovery
+    // is deferred, provided the gesture began and ended on the same desktop.
+    private void RememberUserPlacement(WidgetWindowBase window, string layout)
+    {
+        if (_displayDisconnected || WindowScreenRecovery.ProfileFor(layout) is not { } profile
+            || !_windows.Contains(window) || window.IsClosingOrClosed || window is FileBoxWindow { IsEdgeDocked: true }
+            || GetWindowPlacement(window) is not { } placement
+            || MultiScreenHost.TryReadWindowPixelBounds(window) is not { } bounds)
+            return;
+        var screenKey = _multiScreen?.TryGetScreenKey(window);
+        if (_multiScreen is not null)
+        {
+            var monitor = MonitorIdentityResolver.FindByBounds(MonitorIdentityResolver.ResolveConnected(), bounds);
+            if (monitor is null || monitor.MonitorKey != (screenKey ?? _rootMonitor?.MonitorKey)) return;
+        }
+        DisplayLayoutRules.Remember(placement, layout, bounds, profile);
+        if (window is TodoWidgetWindow todo && ScreenProfileAccessor.GetPrimaryTodoId(_state, screenKey) == todo.State.Id)
+        {
+            GetExperienceForWindow(window).GetComponent(DesktopComponentKind.Todo).Placement =
+                ScreenProfileAccessor.ClonePlacement(placement);
+        }
+        ScheduleSave();
+    }
+
+    private WindowPlacement? GetWindowPlacement(WidgetWindowBase window) => window switch
     {
         TodoWidgetWindow todo => todo.State.Placement,
         NoteWidgetWindow note => note.State.Placement,
         FileBoxWindow box => box.State.Placement,
-        InformationWidgetWindow { ComponentKind: { } kind } =>
-            _state.DesktopExperience.GetComponent(kind).Placement,
-        QuickPlacesWindow => _state.DesktopExperience.GetComponent(DesktopComponentKind.QuickLaunch).Placement,
-        PeripheralBatteryWidgetWindow => _state.DesktopExperience.GetComponent(DesktopComponentKind.PeripheralBattery).Placement,
-        FocusWidgetWindow => _state.DesktopExperience.GetComponent(DesktopComponentKind.FocusAssistant).Placement,
-        ResidentLauncherWindow => _state.DesktopExperience.GetComponent(DesktopComponentKind.ResidentLauncher).Placement,
+        InformationWidgetWindow { ComponentKind: { } kind } => ComponentPlacement(window, kind),
+        QuickPlacesWindow => ComponentPlacement(window, DesktopComponentKind.QuickLaunch),
+        PeripheralBatteryWidgetWindow => ComponentPlacement(window, DesktopComponentKind.PeripheralBattery),
+        FocusWidgetWindow => ComponentPlacement(window, DesktopComponentKind.FocusAssistant),
+        ResidentLauncherWindow => ComponentPlacement(window, DesktopComponentKind.ResidentLauncher),
         _ => null
     };
+
+    private WindowPlacement? ComponentPlacement(WidgetWindowBase window, DesktopComponentKind kind) =>
+        GetExperienceForWindow(window).GetComponent(kind).Placement;
 
     private string? GetFileBoxOwnerDeviceName(FileBoxWindow box)
     {
@@ -205,7 +269,7 @@ public sealed partial class WidgetCoordinator
 
     private void SanitizeRootPlacement(WindowPlacement placement)
     {
-        if (!ScreenProfileAccessor.IsMultiScreenEnabled(_state))
+        if (!UsesPhysicalDesktops)
         {
             SanitizePlacement(placement);
         }
@@ -240,13 +304,14 @@ public sealed partial class WidgetCoordinator
             return;
         }
 
-        // Always runs BEFORE ApplyDisplayRecovery so disconnected secondary monitors immediately
-        // destroy their secondary windows instead of letting GatherOnArrival pull them onto primary.
+        // Retire disconnected windows before recovery. Refreshing information cards
+        // reapplies their individual placements, so gather the group only afterwards.
         SyncMultiScreenRuntime();
-        if (ScreenProfileAccessor.IsMultiScreenEnabled(_state))
-        {
-            ApplyDisplayRecovery();
-        }
+        UpdateLegacyRootNotice(allowAutoShow: true);
+        _topBar.Apply();
+        _dock.Apply();
+        WindowScreenRecovery.ArrangeCards(RefreshInformationCardVisibilityCore, ApplyDisplayRecovery);
+        UpdateSamplingMode();
         NotifyMultiScreenUiChanged(refreshComponentList: true);
     }
 
@@ -288,6 +353,7 @@ public sealed partial class WidgetCoordinator
             SaveNow = SaveNow,
             RefreshSettingsUi = () => NotifyMultiScreenUiChanged(refreshComponentList: true),
             IsDesktopHidden = () => _desktopHidden,
+            ApplyCardSettings = ApplyCardSettings,
             EnsureDesktopVisible = () =>
             {
                 if (_desktopHidden)
@@ -470,12 +536,14 @@ window.ExpectRemoval = _mappingWatcher.ExpectRemoval;
             return;
         }
 
+        WindowScreenRecovery.BeginLayoutChange();
+        var layout = WindowScreenRecovery.RefreshProfile(enabled).LayoutKey;
         SyncMultiScreenRuntime();
         _topBar.Apply();
         _dock.Apply();
         if (enabled)
         {
-            RefreshInformationCardVisibility();
+            RefreshInformationCardVisibilityCore();
         }
         else if (CanPresentRootWidgets && _cardRuntimeStarted)
         {
@@ -483,6 +551,8 @@ window.ExpectRemoval = _mappingWatcher.ExpectRemoval;
             ApplyPeripheralBatteryCard();
         }
         ApplyDisplayRecovery();
+        if (!WindowScreenRecovery.SettleLayout(layout))
+            OnDisplayLayoutChanged();
         UpdateSamplingMode();
         SaveNow();
         NotifyMultiScreenUiChanged(refreshComponentList: true);

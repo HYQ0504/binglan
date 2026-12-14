@@ -35,7 +35,7 @@ internal static class HiddenWindowWaker
             return false;
         }
 
-        if (!DockNativeMethods.ShowWindowAsync(window, DockNativeMethods.SwShow))
+        if (!NativeMethods.ShowWindowAsync(window, DockNativeMethods.SwShow))
         {
             return false;
         }
@@ -49,7 +49,7 @@ internal static class HiddenWindowWaker
             return false;
         }
 
-        if (!DockNativeMethods.IsWindowVisible(window))
+        if (!NativeMethods.IsWindowVisible(window))
         {
             return false;
         }
@@ -63,16 +63,16 @@ internal static class HiddenWindowWaker
     private static nint FindHiddenWindow(IReadOnlyCollection<uint> processIds)
     {
         nint found = 0;
-        DockNativeMethods.EnumWindows(
+        NativeMethods.EnumWindows(
             (window, _) =>
             {
-                DockNativeMethods.GetWindowThreadProcessId(window, out var processId);
+                NativeMethods.GetWindowThreadProcessId(window, out var processId);
                 if (!processIds.Contains(processId))
                 {
                     return true;
                 }
 
-                if (DockNativeMethods.IsWindowVisible(window) || DockNativeMethods.IsIconic(window))
+                if (NativeMethods.IsWindowVisible(window) || NativeMethods.IsIconic(window))
                 {
                     return true;
                 }

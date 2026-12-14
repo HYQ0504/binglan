@@ -17,6 +17,7 @@ internal sealed class WindowCatalog
     private readonly object _cacheGate = new();
     private readonly Dictionary<uint, (long CreationTime, ProcessIdentity Identity)> _processCache = [];
     private readonly Dictionary<nint, (uint ProcessId, string? AppUserModelId, long CheckedTick)> _windowAumidCache = [];
+    internal RecentTrayProcesses RecentApps { get; } = new();
 
     internal IReadOnlyList<TrackedWindow> Capture(bool includeMonitors = false)
     {
@@ -31,7 +32,7 @@ internal sealed class WindowCatalog
         {
             var eligibleCandidates = new List<(nint Window, bool AppWindow, nint RootOwner)>();
             var eligibleByRootOwner = new Dictionary<nint, List<nint>>();
-            DockNativeMethods.EnumWindows((window, _) =>
+            NativeMethods.EnumWindows((window, _) =>
             {
                 if (!IsEligibleTopLevelCandidate(window, shell, out var appWindow))
                 {
@@ -76,7 +77,7 @@ internal sealed class WindowCatalog
 
                 // The app's own cards, dock and guides are tool windows and already left out;
                 // its settings window is an ordinary window and shows like any other app.
-                DockNativeMethods.GetWindowThreadProcessId(window, out var processId);
+                NativeMethods.GetWindowThreadProcessId(window, out var processId);
                 if (processId == 0)
                 {
                     continue;
@@ -89,6 +90,14 @@ internal sealed class WindowCatalog
                     identities.Add(processId, identity);
                 }
 
+                // Closing to the tray removes the window from the next capture. Keep only
+                // the foreground process identity, independent of the recent-windows button.
+                if (window == foreground && !NativeMethods.IsIconic(window)
+                    && TrayAppProfile.ForExecutable(identity.ExecutablePath) is { } app
+                    && foreground == DockNativeMethods.GetForegroundWindow())
+                {
+                    RecentApps.Observe(app, processId, _processCache.GetValueOrDefault(processId).CreationTime);
+                }
                 var windowAumid = ResolveCachedWindowAppUserModelId(window, processId, identity.ExecutablePath);
                 windows.Add(new TrackedWindow(
                     window,
@@ -98,7 +107,7 @@ internal sealed class WindowCatalog
                     identity.ExecutablePath,
                     window == foreground
                         || GetRootOwnerOrSelf(window) == foregroundRootOwner,
-                    DockNativeMethods.IsIconic(window))
+                    NativeMethods.IsIconic(window))
                 {
                     // MonitorFromWindow uses the pre-minimize rectangle for minimized windows.
                     MonitorHandle = includeMonitors
@@ -226,7 +235,7 @@ internal sealed class WindowCatalog
         appWindow = false;
         if (window == 0
             || window == shell
-            || !DockNativeMethods.IsWindowVisible(window))
+            || !NativeMethods.IsWindowVisible(window))
         {
             return false;
         }
@@ -241,7 +250,7 @@ internal sealed class WindowCatalog
                 out int cloaked,
                 sizeof(int)) == 0
             && cloaked != 0;
-        var isMinimized = DockNativeMethods.IsIconic(window);
+        var isMinimized = NativeMethods.IsIconic(window);
         var isLayeredClickThrough = (extendedStyle & NativeMethods.WsExLayered) != 0
             && (extendedStyle & NativeMethods.WsExTransparent) != 0;
         var isDisabled = !DockNativeMethods.IsWindowEnabled(window);
@@ -337,7 +346,10 @@ internal sealed class WindowCatalog
         }
     }
 
-    internal static string? ExecutablePathOf(uint processId)
+    internal static string? ExecutablePathOf(uint processId) => ExecutablePathOf(processId, null);
+
+    // A smart-hidden Dock defers window captures, but still receives shell activations.
+    internal static string? ExecutablePathOf(uint processId, WindowCatalog? activatedIn)
     {
         var process = DockNativeMethods.OpenProcess(
             DockNativeMethods.ProcessQueryLimitedInformation,
@@ -350,7 +362,13 @@ internal sealed class WindowCatalog
 
         try
         {
-            return TryGetExecutablePath(process);
+            var path = TryGetExecutablePath(process);
+            if (activatedIn is not null && TrayAppProfile.ForExecutable(path) is { } app)
+            {
+                activatedIn.RecentApps.Observe(app, processId, DockNativeMethods.GetProcessTimes(
+                    process, out var creationTime, out _, out _, out _) ? creationTime : 0);
+            }
+            return path;
         }
         finally
         {

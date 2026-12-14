@@ -92,13 +92,14 @@ public sealed class SettingsMaintenance
     public Action<bool>? SetTaskbarFullHide { get; init; }
     public Func<(bool CanChange, string Status)>? TaskbarFullHideStatus { get; init; }
     public Func<bool>? IsTaskbarFullHideActiveOrRestoring { get; init; }
+    public Func<bool>? IsTopBarHiddenForDesktopIcons { get; init; }
     public Func<bool>? IsTaskbarTransparentTripped { get; init; }
     public Action? RetryTaskbarTransparent { get; init; }
     public Func<Task<string?>>? RetryTaskbarTransparentAsync { get; init; }
     public Func<bool>? ForceRefreshPeripheralBattery { get; init; }
     public bool CanChangeStartup { get; init; }
-    public Func<bool> IsStartupEnabled { get; init; } = () => false;
-    public Action<bool> SetStartupEnabled { get; init; } = _ => { };
+    public Func<bool?> IsStartupEnabled { get; init; } = () => false;
+    public Func<bool, bool> TrySetStartupEnabled { get; init; } = _ => false;
     public Func<bool> IsHostUnexpectedlyElevated { get; init; } = () => false;
     public Func<Task<string?>> RestartUnelevatedAsync { get; init; } = () => Task.FromResult<string?>(null);
     public Func<Guid?> PrimaryTodoId { get; init; } = () => null;
@@ -107,11 +108,19 @@ public sealed class SettingsMaintenance
     public Func<bool> IsDiagnosticRecordingEnabled { get; init; } = () => false;
     public Action<bool> SetDiagnosticRecordingEnabled { get; init; } = _ => { };
     public Func<string> BuildDiagnosticSummary { get; init; } = () => string.Empty;
+    public Func<Task<string>>? BuildDiagnosticSummaryAsync { get; init; }
     public Action<string> ExportDiagnosticBundle { get; init; } = _ => { };
+public Func<string, Task>? ExportDiagnosticBundleAsync { get; init; }
+    /// <summary>The bundled "作者同款" desktop: apply it (hide the taskbar, hide the desktop icons), undo it, and whether undo is offered.</summary>
+    public Func<bool, bool, Task<string>> ApplyAuthorLook { get; init; } = (_, _) => Task.FromResult(string.Empty);
+    public Func<Task<string>> UndoAuthorLook { get; init; } = () => Task.FromResult(string.Empty);
+    public Func<bool> CanUndoAuthorLook { get; init; } = () => false;
     public Func<string> CreateBackup { get; init; } = () => string.Empty;
     public Func<IReadOnlyList<string>> ListBackups { get; init; } = () => [];
     public Func<string, bool> DeleteBackup { get; init; } = _ => false;
     public Action<string> RestoreBackup { get; init; } = _ => { };
+    public string? PendingRestorePath { get; init; }
+    public Action KeepCurrentState { get; init; } = () => { };
     public Func<WidgetWindowBase?, BingLan.Core.Models.DesktopComponentKind?, bool> ResetWidgetPlacement { get; init; } =
         (_, _) => false;
 
@@ -245,7 +254,9 @@ public sealed class SettingsMaintenance
     public Func<BingLan.Core.Models.GlobalHotkeyKind, string, BingLan.Core.Models.GlobalHotkeyProbeResult> ProbeGlobalHotkey { get; init; } =
         (_, _) => BingLan.Core.Models.GlobalHotkeyProbeResult.Available;
     public Action ApplyGlobalHotkeys { get; init; } = () => { };
-    public Func<bool> IsGameModeActive { get; init; } = () => false;
+    public Func<GameModeStatus> GetGameModeStatus { get; init; } = () => GameModeStatus.Off;
+    public Func<bool> IsAutomaticGameModeEnabled { get; init; } = () => true;
+    public Action<bool> SetAutomaticGameMode { get; init; } = _ => { };
     public Action<bool> SetGameMode { get; init; } = _ => { };
     public Func<string?>? GetLastSettingsPage { get; init; }
     public Action<string>? SetLastSettingsPage { get; init; }

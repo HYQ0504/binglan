@@ -656,6 +656,15 @@ internal static class MultiScreenTests
             && Math.Abs(local.HeightDip - 480d) < 0.01d,
             "RecordMonitorLocalPlacement 应记录精确屏内局部 DIP 位置与尺寸");
 
+        var edges = new PixelRect(-1920, 0, 0, 1080);
+        Check(edges.ContainsPoint(-1920, 0) && edges.ContainsPoint(-1, 1079)
+            && !edges.ContainsPoint(0, 0) && !edges.ContainsPoint(-1, 1080),
+            "相邻显示器的公共边界只属于右侧或下方的一块");
+        Check(ScreenProfileAccessor.ProjectBetweenWorkAreas(
+                new PixelRect(100, 200, 400, 500), new PixelRect(0, 0, 1920, 1040), 96, new PixelRect(1920, 0, 3840, 1040), 96)
+            == new PixelRect(2020, 200, 2320, 500),
+            "换到同样大小的工作区应保持相对位置");
+
         // 2a. MonitorLocalPlacement restores exact local DIP & size across rearranged LEFT monitor & 125% DPI (same logical work area).
         var sameLogicalLeft125WorkPx = new PixelRect(-2134, 0, 0, 1284); // 1707x1027 DIP at 120 DPI
         var restoredExact125 = ScreenProfileAccessor.ResolveMonitorLocalBounds(placement, sameLogicalLeft125WorkPx, 120);
@@ -799,12 +808,12 @@ internal static class MultiScreenTests
             && tState.TodoWidgets.Last().Id == todoA.Id,
             "主屏已有待办时移回的待办应追加末尾，不得抢占当前主待办 B");
 
-        // P2-12: ApplyPresetToScreen preserves oldest-first DisplayLayouts order and evicts oldest past 6.
+        // ApplyPresetToScreen preserves oldest-first order and evicts the oldest at capacity.
         var lState = LocalStateStore.CreateDefault();
         lState.MultiScreen = new MultiScreenState { IsEnabled = true };
         var lProfile = ScreenProfileAccessor.EnsureScreenProfile(lState, SecondaryKey);
         var weatherComp = lProfile.Experience.GetComponent(DesktopComponentKind.Weather);
-        weatherComp.Placement.DisplayLayouts = Enumerable.Range(1, 6)
+        weatherComp.Placement.DisplayLayouts = Enumerable.Range(1, DisplayLayoutRules.MaximumRememberedLayouts)
             .Select(i => new DisplayLayoutPlacement { Layout = $"L{i}", Left = i, Top = i, Right = i + 100, Bottom = i + 100 })
             .ToList();
         ScreenProfileAccessor.ApplyPresetToScreen(
@@ -813,11 +822,11 @@ internal static class MultiScreenTests
             DesktopLayoutPreset.GlacierWorkbench,
             SecondaryWorkPx,
             SecondaryDpi,
-            "L7");
+            "latest");
         var layoutsAfter = lProfile.Experience.GetComponent(DesktopComponentKind.Weather).Placement.DisplayLayouts;
         Check(layoutsAfter.Count == DisplayLayoutRules.MaximumRememberedLayouts
             && layoutsAfter[0].Layout == "L2"
-            && layoutsAfter[^1].Layout == "L7",
+            && layoutsAfter[^1].Layout == "latest",
             $"ApplyPresetToScreen 应保留旧→新顺序并仅淘汰最老记录 L1，实际 [{string.Join(',', layoutsAfter.Select(d => d.Layout))}]");
     }
 

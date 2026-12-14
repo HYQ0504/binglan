@@ -57,7 +57,7 @@ internal sealed class ImageViewerWindow : Window
         caption.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         caption.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        _title.FontSize = 14;
+        _title.FontSize = 15;
         _title.TextTrimming = TextTrimming.CharacterEllipsis;
         _title.VerticalAlignment = VerticalAlignment.Center;
         _title.Opacity = 0.92;

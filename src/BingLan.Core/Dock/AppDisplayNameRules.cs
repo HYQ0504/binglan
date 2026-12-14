@@ -8,17 +8,7 @@ public static class AppDisplayNameRules
 {
     private static readonly Dictionary<string, string> KnownExecutableNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Weixin.exe"] = "微信",
-        ["WeChat.exe"] = "微信",
         ["WeChatAppEx.exe"] = "微信小程序",
-        ["WXWork.exe"] = "企业微信",
-        ["DingTalk.exe"] = "钉钉",
-        ["DingtalkLauncher.exe"] = "钉钉",
-        ["Feishu.exe"] = "飞书",
-        ["Lark.exe"] = "Lark",
-        ["QQ.exe"] = "QQ",
-        ["QQNT.exe"] = "QQ",
-        ["TIM.exe"] = "TIM",
         ["QQMusic.exe"] = "QQ音乐",
         ["cloudmusic.exe"] = "网易云音乐",
         ["KuGou.exe"] = "酷狗音乐",
@@ -36,6 +26,7 @@ public static class AppDisplayNameRules
         ["ToDesk.exe"] = "ToDesk",
         ["explorer.exe"] = "文件资源管理器",
         ["control.exe"] = "控制面板",
+        ["calc.exe"] = "计算器",
         ["AliWorkbench.exe"] = "千牛工作台",
         ["QianNiu.exe"] = "千牛工作台",
         ["AliIM.exe"] = "阿里旺旺",
@@ -87,16 +78,6 @@ public static class AppDisplayNameRules
 
     private static readonly Dictionary<string, string> KnownRawNameAliases = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Weixin"] = "微信",
-        ["WeChat"] = "微信",
-        ["WXWork"] = "企业微信",
-        ["WeChat Work"] = "企业微信",
-        ["WeChatWork"] = "企业微信",
-        ["WeCom"] = "企业微信",
-        ["DingTalk"] = "钉钉",
-        ["DingtalkLauncher"] = "钉钉",
-        ["Feishu"] = "飞书",
-        ["QQNT"] = "QQ",
         ["QQMusic"] = "QQ音乐",
         ["BaiduNetdisk"] = "百度网盘",
         ["AliyunDrive"] = "阿里云盘",
@@ -174,6 +155,7 @@ public static class AppDisplayNameRules
     public static string? TryResolveCanonicalName(string? executablePath, string? rawName = null)
     {
         var cleaned = string.IsNullOrWhiteSpace(rawName) ? string.Empty : CleanRaw(rawName);
+        if (cleaned.Length > 0 && TrayAppProfile.ForAlias(cleaned) is { } app) return app.DisplayName;
         if (cleaned.Length > 0 && KnownRawNameAliases.TryGetValue(cleaned, out var byAlias))
         {
             return byAlias;
@@ -183,13 +165,18 @@ public static class AppDisplayNameRules
         {
             var exeName = Path.GetFileName(executablePath.Trim().Trim('"'));
             var exeStem = Path.GetFileNameWithoutExtension(exeName);
+            if (exeName.Equals("calc.exe", StringComparison.OrdinalIgnoreCase)
+                && cleaned.Equals("Calculator", StringComparison.OrdinalIgnoreCase))
+            {
+                return KnownExecutableNames["calc.exe"];
+            }
             // Only map by executable filename when no distinct descriptive name was supplied,
             // so a custom tool sharing a generic basename (e.g. Code.exe / et.exe) keeps its FileDescription.
             if (!string.IsNullOrWhiteSpace(exeName)
-                && IsNonDistinctRawName(cleaned, exeStem)
-                && KnownExecutableNames.TryGetValue(exeName, out var byExe))
+                && IsNonDistinctRawName(cleaned, exeStem))
             {
-                return byExe;
+                return TrayAppProfile.ForExecutable(executablePath.Trim().Trim('"'))?.DisplayName
+                    ?? KnownExecutableNames.GetValueOrDefault(exeName);
             }
         }
 

@@ -260,7 +260,7 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
                 var handle = box.WindowHandle;
                 // 按真实窗口可见性判断：收纳盒刷新时 WPF 层的 IsVisible 可能短暂为 false，
                 // 用 IsWindowVisible 才不会漏掉屏幕上看得见的盒子。
-                if (handle == 0 || !DockNativeMethods.IsWindowVisible(handle))
+                if (handle == 0 || !NativeMethods.IsWindowVisible(handle))
                 {
                     continue;
                 }
@@ -388,7 +388,7 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
             var aboveHandle = cursor;
             cursor = NativeMethods.GetWindow(aboveHandle, NativeMethods.GwHwndPrev);
             if (!NativeMethods.IsTopmostWindow(aboveHandle)
-                || !DockNativeMethods.IsWindowVisible(aboveHandle)
+                || !NativeMethods.IsWindowVisible(aboveHandle)
                 || NativeMethods.IsWindowCloaked(aboveHandle)
                 || !DockNativeMethods.GetWindowRect(aboveHandle, out var above)
                 || above.Right <= above.Left
@@ -397,7 +397,7 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
                 continue;
             }
 
-            DockNativeMethods.GetWindowThreadProcessId(aboveHandle, out var processId);
+            NativeMethods.GetWindowThreadProcessId(aboveHandle, out var processId);
             if (processId == (uint)Environment.ProcessId)
             {
                 continue;
@@ -444,7 +444,7 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
             var aboveHandle = cursor;
             cursor = NativeMethods.GetWindow(aboveHandle, NativeMethods.GwHwndPrev);
             if (!NativeMethods.IsTopmostWindow(aboveHandle)
-                || !DockNativeMethods.IsWindowVisible(aboveHandle)
+                || !NativeMethods.IsWindowVisible(aboveHandle)
                 || NativeMethods.IsWindowCloaked(aboveHandle)
                 || !DockNativeMethods.GetWindowRect(aboveHandle, out var above)
                 || above.Right <= above.Left
@@ -455,7 +455,7 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
 
             // 自家的 Dock、顶栏和另一个收纳盒也在置顶层。它们互相抬只会来回闪，
             // 而且任何一个被抬起来都还在自家这一层里，所以不算被压住。
-            DockNativeMethods.GetWindowThreadProcessId(aboveHandle, out var processId);
+            NativeMethods.GetWindowThreadProcessId(aboveHandle, out var processId);
             if (processId == (uint)Environment.ProcessId)
             {
                 continue;
@@ -528,7 +528,7 @@ internal sealed class FileBoxDragRaiseWatcher : IDisposable
         var below = NativeMethods.GetWindow(root, NativeMethods.GwHwndNext);
         for (var depth = 0; below != 0 && depth < OverlayProbeDepth; depth++)
         {
-            if (!DockNativeMethods.IsWindowVisible(below) || NativeMethods.IsWindowCloaked(below))
+            if (!NativeMethods.IsWindowVisible(below) || NativeMethods.IsWindowCloaked(below))
             {
                 below = NativeMethods.GetWindow(below, NativeMethods.GwHwndNext);
                 continue;

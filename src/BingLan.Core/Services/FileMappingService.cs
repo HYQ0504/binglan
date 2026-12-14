@@ -48,7 +48,7 @@ public sealed record SingleBoxOrganizePlan(
 
 public static class FileMappingService
 {
-    /// <summary>
+/// <summary>
     /// Explorer's own name ordering, via shlwapi's StrCmpLogicalW: digit runs compare as
     /// numbers ("第2张" before "第10张") and Chinese/latin runs keep the shell's order.
     /// </summary>
@@ -80,15 +80,26 @@ public static class FileMappingService
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int StrCmpLogicalW(string left, string right);
 
+    /// <summary>Non-overlapping presets selected together by “全部文档”.</summary>
+    public static IReadOnlyList<CollectType> DocumentTypes { get; } =
+    [
+        new("word", "Word", [".doc", ".docx", ".wps"]),
+        new("excel", "Excel", [".xls", ".xlsx", ".csv", ".et"]),
+        new("ppt", "PPT", [".ppt", ".pptx", ".dps"]),
+        new("txt", "TXT", [".txt"]),
+        new("pdf", "PDF", [".pdf"]),
+        new("otherDocuments", "MD / RTF", [".md", ".rtf"])
+    ];
+
     /// <summary>File type groups offered when choosing what a box collects.</summary>
     public static IReadOnlyList<CollectType> CollectTypes { get; } =
     [
         new("apps", "软件与快捷方式", [".lnk", ".url", ".exe", ".com", ".bat", ".cmd", ".appref-ms"]),
-        new("documents", "文档", [".doc", ".docx", ".pdf", ".txt", ".md", ".rtf", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".wps", ".et", ".dps"]),
         new("images", "图片", [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".heic", ".ico", ".tif", ".tiff"]),
         new("videos", "视频", [".mp4", ".mkv", ".mov", ".avi", ".wmv", ".flv", ".webm"]),
         new("audio", "音乐", [".mp3", ".flac", ".wav", ".aac", ".m4a", ".ogg"]),
-        new("archives", "压缩包", [".zip", ".rar", ".7z", ".tar", ".gz", ".iso"])
+        new("archives", "压缩包", [".zip", ".rar", ".7z", ".tar", ".gz", ".iso"]),
+        .. DocumentTypes
     ];
 
     /// <summary>

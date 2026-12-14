@@ -26,6 +26,7 @@ internal sealed class TaskbarFullHideController : IDisposable
     private Task? _maskChange;
     private TaskbarFullHideJournal? _journal;
     private Process? _guard;
+    private volatile Process? _exitedGuard;
     private Task<bool>? _stopTask;
     private CancellationTokenSource? _switchRevealCts;
     private (uint Pid, long Start) _explorer;
@@ -83,6 +84,12 @@ internal sealed class TaskbarFullHideController : IDisposable
             start.ArgumentList.Add(TaskbarFullHideRecovery.GuardSwitch);
             start.ArgumentList.Add(journal.RunId.ToString("N"));
             _guard = Process.Start(start);
+            if (_guard is { } guard)
+            {
+                // Told once when it ends, instead of asking Windows on every check.
+                guard.Exited += (_, _) => _exitedGuard = guard;
+                guard.EnableRaisingEvents = true;
+            }
             var deadline = Environment.TickCount64 + 2000;
             while (_guard is { HasExited: false } && !ready.WaitOne(0) && Environment.TickCount64 < deadline && mayStart())
                 await Task.Delay(25);
@@ -242,7 +249,7 @@ internal sealed class TaskbarFullHideController : IDisposable
         _hiddenInputReady = false;
         try
         {
-            if (_guard is not { HasExited: false })
+            if (_guard is null || ReferenceEquals(_exitedGuard, _guard))
             {
                 Fail("恢复守护进程已退出。");
                 return;
@@ -586,7 +593,7 @@ internal sealed class TaskbarFullHideController : IDisposable
             var settled = Apply(primary, pid, bars, decision.Show);
             Services.RevealTrace.Write(
                 $"Reconcile show={decision.Show} settled={settled} kind={kind} "
-                + $"vis={DockNativeMethods.IsWindowVisible(primary)} en={DockNativeMethods.IsWindowEnabled(primary)} hiddenSess={_hiddenInputSession}");
+                + $"vis={NativeMethods.IsWindowVisible(primary)} en={DockNativeMethods.IsWindowEnabled(primary)} hiddenSess={_hiddenInputSession}");
             _readyToUse = decision.Show && settled;
             if (settled && _lastSettledShow != decision.Show)
             {
@@ -996,7 +1003,7 @@ internal sealed class TaskbarFullHideController : IDisposable
         var deadline = Environment.TickCount64 + timeoutMs;
         while (true)
         {
-            if (DockNativeMethods.IsWindowVisible(bar)
+            if (NativeMethods.IsWindowVisible(bar)
                 && DockNativeMethods.GetWindowRect(bar, out var rect)
                 && rect.Right - rect.Left > 12
                 && rect.Bottom - rect.Top > 12)

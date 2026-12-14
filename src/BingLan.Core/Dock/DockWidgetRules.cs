@@ -3,37 +3,75 @@ using BingLan.Core.Models;
 
 namespace BingLan.Core.Dock;
 
+public enum DockClockDisplayMode
+{
+    Off,
+    DateOnly,
+    TimeAndDate
+}
+
 /// <summary>
-/// The widgets at the Dock's trailing end (music; weather, date, CPU and network speed; tray
-/// and time; the control center button) and how many icon cells each takes, so the Dock's length and icon fitting count them like
+/// The widgets at the Dock's trailing end (music; weather, date, CPU and network speed; time
+/// and date; the control center button) and how many icon cells each takes, so the Dock's length and icon fitting count them like
 /// app icons. A horizontal Dock gives the wide widgets several cells; a vertical Dock keeps
 /// every widget to one cell.
 /// </summary>
 public static class DockWidgetRules
 {
     public const int MusicCellsHorizontal = 3;
-    public const int TrayClockCellsHorizontal = 2;
+    public const int ClockCellsHorizontal = 2;
 
     /// <summary>How long the music widget stays after playback ends, so a track change does not make the Dock jump.</summary>
     public static readonly TimeSpan MusicLinger = TimeSpan.FromSeconds(8);
 
     public static int MusicCells(bool vertical) => vertical ? 1 : MusicCellsHorizontal;
 
-    public static int TrayClockCells(bool vertical) => vertical ? 1 : TrayClockCellsHorizontal;
+    public static int ClockCells(bool vertical) => vertical ? 1 : ClockCellsHorizontal;
+
+    public static DockClockDisplayMode ClockDisplayMode(DockState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        return state.ShowClockWidget || state.ShowTrayClockWidget ? DockClockDisplayMode.TimeAndDate
+            : state.ShowDateWidget ? DockClockDisplayMode.DateOnly : DockClockDisplayMode.Off;
+    }
+
+    /// <summary>
+    /// Turns a saved tray, time and date widget into time and date. The Dock's tray entry is the
+    /// control center, so its button is switched on when the top bar offers no tray either.
+    /// Goes by the saved field rather than a schema version, so restored backups convert as well.
+    /// </summary>
+    public static void RetireTrayClock(DockState state, bool topBarShowsTray)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        if (!state.ShowTrayClockWidget)
+        {
+            return;
+        }
+        SetClockDisplayMode(state, DockClockDisplayMode.TimeAndDate);
+        state.ShowControlCenterButton |= !topBarShowsTray;
+    }
+
+    public static void SetClockDisplayMode(DockState state, DockClockDisplayMode mode)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        state.ShowTrayClockWidget = false;
+        state.ShowClockWidget = mode == DockClockDisplayMode.TimeAndDate;
+        state.ShowDateWidget = mode == DockClockDisplayMode.DateOnly;
+    }
 
     /// <summary>
     /// Cells the trailing group takes: the music widget when shown, the one-cell information
-    /// widgets, tray and time, and the control center button.
+    /// widgets, time and date, and the control center button.
     /// </summary>
-    public static int TrailingCells(bool vertical, bool music, bool trayClock, bool controlCenter, int infoWidgets = 0) =>
-        (music ? MusicCells(vertical) : 0) + Math.Max(0, infoWidgets) + (trayClock ? TrayClockCells(vertical) : 0)
+    public static int TrailingCells(bool vertical, bool music, bool clock, bool controlCenter, int infoWidgets = 0) =>
+        (music ? MusicCells(vertical) : 0) + Math.Max(0, infoWidgets) + (clock ? ClockCells(vertical) : 0)
         + (controlCenter ? 1 : 0);
 
     /// <summary>The one-cell information widgets the user turned on.</summary>
     public static int InfoWidgetCount(DockState state)
     {
         ArgumentNullException.ThrowIfNull(state);
-        return (state.ShowWeatherWidget ? 1 : 0) + (state.ShowDateWidget ? 1 : 0)
+        return (state.ShowWeatherWidget ? 1 : 0) + (ClockDisplayMode(state) == DockClockDisplayMode.DateOnly ? 1 : 0)
             + (state.ShowCpuWidget ? 1 : 0) + (state.ShowNetSpeedWidget ? 1 : 0);
     }
 
@@ -91,9 +129,20 @@ public static class DockWidgetRules
         return by.Length == 0 ? name : $"{name} · {by}";
     }
 
-    /// <summary>The time on the tray and time widget, in Windows' short time format.</summary>
-    public static string ClockTime(DateTime now, CultureInfo culture) =>
-        now.ToString(culture.DateTimeFormat.ShortTimePattern, culture);
+    /// <summary>Use the Windows time format, including the local AM/PM position.</summary>
+    public static string ClockTime(DateTime now, CultureInfo culture, bool showSeconds = false)
+    {
+        if (!showSeconds) return now.ToString("t", culture);
+
+        // A customized Windows long time pattern may omit seconds as well.
+        var pattern = culture.DateTimeFormat.LongTimePattern;
+        if (!pattern.Contains('s'))
+        {
+            var minute = pattern.LastIndexOf('m');
+            pattern = minute >= 0 ? pattern.Insert(minute + 1, ":ss") : "HH:mm:ss";
+        }
+        return now.ToString(pattern, culture);
+    }
 
     /// <summary>The date under the time, such as "12/11 周四".</summary>
     public static string ClockDate(DateTime now) =>

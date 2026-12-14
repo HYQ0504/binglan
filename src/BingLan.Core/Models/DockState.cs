@@ -93,8 +93,11 @@ public sealed class DockState
     public bool ControlCenterOnLeft { get; set; }
     /// <summary>Whether the music widget shows at the Dock's trailing end while something plays. Machine-local, off by default.</summary>
     public bool ShowMusicWidget { get; set; }
-    /// <summary>Whether the tray and time widget shows at the Dock's trailing end. Machine-local, off by default.</summary>
+    /// <summary>Read from older settings only; loading turns it into <see cref="ShowClockWidget"/>.</summary>
     public bool ShowTrayClockWidget { get; set; }
+    /// <summary>Whether time and date show at the Dock's trailing end. Machine-local, off by default.</summary>
+    public bool ShowClockWidget { get; set; }
+    public bool ShowClockSeconds { get; set; }
     /// <summary>Whether the weather widget (condition and temperature) shows. Machine-local, off by default.</summary>
     public bool ShowWeatherWidget { get; set; }
     /// <summary>Whether the date widget (a calendar page) shows. Machine-local, off by default.</summary>

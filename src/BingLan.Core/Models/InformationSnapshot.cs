@@ -38,6 +38,9 @@ public sealed record WeatherSnapshot(
 {
     private static readonly char[] HierarchySeparators = ['·', '•', ',', '，', '/'];
 
+    /// <summary>Daylight at the selected location when the observation was taken.</summary>
+    public bool? IsDay { get; init; }
+
     /// <summary>The next few hours from the current one, from the same forecast request; empty when not sent.</summary>
     public IReadOnlyList<WeatherHour> Hours { get; init; } = [];
 
@@ -81,4 +84,4 @@ public sealed record WeatherSnapshot(
 }
 
 /// <summary>One hour of the forecast: local time, temperature and condition.</summary>
-public sealed record WeatherHour(DateTime Time, double TemperatureCelsius, string Condition);
+public sealed record WeatherHour(DateTime Time, double TemperatureCelsius, string Condition, bool? IsDay = null);

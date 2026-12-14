@@ -42,6 +42,92 @@ public static class TopBarTests
 
     private static void TestAppMenuButton()
     {
+        var reordered = new TopBarState();
+        Assert(TopBarRules.MoveModule(reordered, TopBarModuleKind.TodoSummary, -1)
+            && TopBarRules.AppMenuPlacement(reordered) == (TopBarModuleSide.Left, 1),
+            "待办应能左移到冰蓝菜单之前");
+        const TopBarModuleKind menu = TopBarModuleKind.AppMenu;
+        Assert(TopBarRules.MoveModule(reordered, menu, 1)
+            && TopBarRules.ArrangeOrder(reordered).Left.SequenceEqual(
+                [TopBarModuleKind.TodoSummary, TopBarModuleKind.Weather, menu, TopBarModuleKind.Performance]),
+            "冰蓝菜单应能右移一位");
+        Assert(TopBarRules.MoveModuleToSide(reordered, menu, TopBarModuleSide.Right)
+            && TopBarRules.ArrangeOrder(reordered).Right[^1] == menu,
+            "冰蓝菜单换边后应排在目标侧末尾");
+        Assert(TopBarRules.PlaceModule(reordered, menu, TopBarModuleSide.Right, 1)
+            && TopBarRules.PlaceModule(reordered, TopBarModuleKind.Weather, TopBarModuleSide.Right, 1)
+            && TopBarRules.ArrangeOrder(reordered).Right[2] == menu,
+            "拖动其他模块到冰蓝菜单前应顺延菜单位置");
+        TopBarRules.SetModule(reordered, menu, false);
+        Assert(!TopBarRules.IsModuleOn(reordered, menu) && reordered.ShowAppMenuButton == false,
+            "隐藏菜单应写入本机开关");
+        TopBarRules.SetModule(reordered, menu, true);
+        Assert(TopBarRules.IsModuleOn(reordered, menu)
+            && TopBarRules.AppMenuPlacement(reordered) == (TopBarModuleSide.Right, 2)
+            && !TopBarRules.ResolveOrder(reordered).Right.Contains(menu),
+            "重新启用菜单应保留位置，且菜单不进入主题的模块顺序");
+
+        var centered = new TopBarState();
+        TopBarRules.PlaceModule(centered, TopBarModuleKind.Search, TopBarModuleSide.Left, 0);
+        TopBarRules.ApplyDensityPreset(centered, TopBarDensityPreset.Balanced);
+        TopBarRules.Normalize(centered);
+        Assert(TopBarRules.ArrangeOrder(centered).Left[0] == menu,
+            "搜索从菜单之前移回居中时，菜单应留在待办之前");
+        TopBarRules.PlaceModule(centered, menu, TopBarModuleSide.Left, 1);
+        Assert(TopBarRules.AppMenuPlacement(centered) == (TopBarModuleSide.Left, 1)
+            && TopBarRules.ArrangeOrder(centered).Left[1] == menu
+            && centered.LeftOrder?.First() == TopBarModuleKind.Search,
+            "搜索居中时菜单按侧边模块排序，保留搜索图标的位置");
+        TopBarRules.ApplyDensityPreset(centered, TopBarDensityPreset.MacMinimal);
+        Assert(TopBarRules.ArrangeOrder(centered).Left.Take(3).SequenceEqual(
+            [TopBarModuleKind.Search, TopBarModuleKind.TodoSummary, menu]),
+            "搜索从居中改回侧边时，菜单应留在待办之后");
+        TopBarRules.ApplyDensityPreset(centered, TopBarDensityPreset.Balanced);
+        TopBarRules.PlaceModule(centered, TopBarModuleKind.Search, TopBarModuleSide.Left, 1);
+        Assert(TopBarRules.ArrangeOrder(centered).Left[2] == menu,
+            "居中搜索拖到菜单之前后应与预览顺序一致");
+
+        foreach (var side in new[] { TopBarModuleSide.Left, TopBarModuleSide.Right })
+        {
+            foreach (var menuFirst in new[] { true, false })
+            {
+                var adjacent = new TopBarState();
+                TopBarRules.PlaceModule(adjacent, menu, side, 0);
+                TopBarRules.PlaceModule(adjacent, TopBarModuleKind.Search, side, menuFirst ? 1 : 0);
+                var before = TopBarRules.ArrangeOrder(adjacent);
+                TopBarRules.SetSearchPlacement(adjacent, TopBarSearchPlacement.CenterBar);
+                Assert(!TopBarRules.PlaceModule(adjacent, menu, side, 0),
+                    "居中期间拖回原位不应交换菜单与搜索");
+                var restored = JsonSerializer.Deserialize<TopBarState>(JsonSerializer.Serialize(adjacent))!;
+                TopBarRules.Normalize(restored);
+                TopBarRules.SetSearchPlacement(restored, TopBarSearchPlacement.SideIcon);
+                var after = TopBarRules.ArrangeOrder(restored);
+                Assert(before.Left.SequenceEqual(after.Left) && before.Right.SequenceEqual(after.Right),
+                    $"搜索与菜单在 {side} 相邻时，居中、保存并切回图标后应保持顺序（菜单在前={menuFirst}）");
+            }
+        }
+
+        var legacy = new TopBarState
+        {
+            LeftOrder = [TopBarModuleKind.Search, TopBarModuleKind.TodoSummary, TopBarModuleKind.Weather, TopBarModuleKind.Performance],
+            SearchPlacement = TopBarSearchPlacement.CenterBar,
+            AppMenuSide = TopBarModuleSide.Left,
+            AppMenuIndex = 1
+        };
+        TopBarRules.Normalize(legacy);
+        Assert(TopBarRules.ArrangeOrder(legacy).Left[1] == menu,
+            "旧配置的菜单位置不计居中的搜索，升级后仍在待办之后");
+
+        var neighbors = new TopBarState();
+        TopBarRules.PlaceModule(neighbors, TopBarModuleKind.Search, TopBarModuleSide.Left, 2);
+        var initial = TopBarRules.ArrangeOrder(neighbors).Left;
+        TopBarRules.SetSearchPlacement(neighbors, TopBarSearchPlacement.CenterBar);
+        Assert(!TopBarRules.PlaceModule(neighbors, TopBarModuleKind.TodoSummary, TopBarModuleSide.Left, 1),
+            "搜索居中时将待办放回原位不应改变顺序");
+        TopBarRules.SetSearchPlacement(neighbors, TopBarSearchPlacement.SideIcon);
+        Assert(initial.SequenceEqual(TopBarRules.ArrangeOrder(neighbors).Left),
+            "切回侧边图标时搜索仍应排在待办之后");
+
         var state = new TopBarState();
         Assert(TopBarRules.ShowsAppMenuButton(state), "新状态的顶栏应显示冰蓝菜单按钮，方便新用户找到设置");
         var shown = TopBarRules.LayoutSignature(state);
@@ -49,11 +135,48 @@ public static class TopBarTests
         Assert(!TopBarRules.ShowsAppMenuButton(state), "关闭后不应显示冰蓝菜单按钮");
         Assert(TopBarRules.LayoutSignature(state) != shown, "开关冰蓝菜单按钮应触发顶栏重建");
 
+        Assert(TopBarRules.AppMenuPlacement(state) == (TopBarModuleSide.Left, 0), "旧配置菜单默认位于左侧最前");
+        state.ShowAppMenuButton = true;
+        state.AppMenuSide = TopBarModuleSide.Right;
+        state.AppMenuIndex = 3;
+        Assert(TopBarRules.AppMenuPlacement(state) == (TopBarModuleSide.Right, 3), "菜单可放到右侧模块之间");
+        Assert(TopBarRules.LayoutSignature(state) != shown, "移动菜单按钮应触发顶栏重建");
+        var right = TopBarRules.ResolveOrder(state).Right;
+        var arranged = TopBarRules.ArrangeOrder(state);
+        Assert(arranged.Right.SequenceEqual(right.Take(3).Append(menu).Concat(right.Skip(3)))
+            && !arranged.Left.Contains(menu),
+            "菜单按钮应排在所选一侧的指定位置，且只出现一次");
+        var moved = new TopBarState { AppMenuSide = TopBarModuleSide.Right, AppMenuIndex = 3 };
+        Assert(!TopBarRules.IsDefaultOrder(moved) && TopBarRules.ResetOrder(moved) && TopBarRules.IsDefaultOrder(moved)
+            && moved.AppMenuSide is null && moved.AppMenuIndex is null,
+            "只移动过菜单按钮时也应能恢复默认顺序");
+        state.Modules.Battery = false;
+        Assert(TopBarRules.AppMenuPlacement(state) == (TopBarModuleSide.Right, 3), "关闭相邻模块应保留菜单顺序");
+        state.AppMenuIndex = int.MaxValue;
+        Assert(TopBarRules.AppMenuPlacement(state).Index == TopBarRules.ResolveOrder(state).Right.Count,
+            "越界的菜单位置应位于对应一侧末尾");
+        state.AppMenuSide = (TopBarModuleSide)99;
+        state.AppMenuIndex = -3;
+        TopBarRules.Normalize(state);
+        Assert(TopBarRules.AppMenuPlacement(state) == (TopBarModuleSide.Left, 0), "无效菜单位置应恢复左侧最前");
+
+        foreach (var setting in new[] { "TopBarAppMenuRow", "TopBarAppMenuButtonCheckBox", "TopBarAppMenuPositionRow", "TopBarAppMenuPositionComboBox" })
+        {
+            Assert(SettingsTabRules.TryGetTabForSetting(setting, out var tab) && tab == SettingsTabRules.TopBarModulesTab,
+                "菜单按钮设置搜索应切换到模块编排标签");
+        }
+
         var app = new AppState();
         app.TopBar.ShowAppMenuButton = false;
+        app.TopBar.AppMenuSide = TopBarModuleSide.Right;
+        app.TopBar.AppMenuIndex = 4;
+        app.TopBar.AppMenuBeforeCenteredSearch = true;
         var json = System.Text.Json.JsonSerializer.Serialize(
             BingLan.Core.Themes.ThemeRules.Export(app, "菜单按钮", new BingLan.Core.Themes.ThemeArea(0, 0, 1920, 1040), new Version(1, 2, 0)));
         Assert(!json.Contains(nameof(TopBarState.ShowAppMenuButton), StringComparison.Ordinal), "冰蓝菜单按钮开关属于本机设置，不进主题包");
+        Assert(!json.Contains(nameof(TopBarState.AppMenuSide), StringComparison.Ordinal)
+            && !json.Contains(nameof(TopBarState.AppMenuBeforeCenteredSearch), StringComparison.Ordinal)
+            && !json.Contains(nameof(TopBarState.AppMenuIndex), StringComparison.Ordinal), "冰蓝菜单位置属于本机设置，不进主题包");
     }
     private static void TestDefaultsAndNormalize()
     {
@@ -95,7 +218,7 @@ public static class TopBarTests
                 Assert(!TopBarRules.IsModuleOn(state.Modules, kind), "正在播放模块默认关闭（按需开启）");
                 continue;
             }
-            Assert(TopBarRules.IsModuleOn(state.Modules, kind), $"模块 {kind} 默认开启");
+            Assert(TopBarRules.IsModuleOn(state, kind), $"模块 {kind} 默认开启");
         }
 
         state.VisibilityMode = (TopBarVisibilityMode)99;
@@ -144,6 +267,9 @@ public static class TopBarTests
             state.TopBar.ShowAtBottom = true;
             state.TopBar.DisplayMode = TopBarDisplayMode.Capsule;
             state.TopBar.HideWhenDesktopIconsVisible = true;
+            state.TopBar.ShowAppMenuButton = false;
+            state.TopBar.AppMenuSide = TopBarModuleSide.Right;
+            state.TopBar.AppMenuIndex = 4;
             TopBarRules.SetModule(state.TopBar.Modules, TopBarModuleKind.Network, false);
             TopBarRules.SetModule(state.TopBar.Modules, TopBarModuleKind.Power, true);
             state.TodoWidgets.Add(new TodoWidgetState
@@ -164,6 +290,9 @@ public static class TopBarTests
             Assert(reloaded.TopBar.DisplayMode == TopBarDisplayMode.Capsule, "胶囊布局持久化");
             Assert(reloaded.TopBar.HideWhenDesktopIconsVisible,
                 "显示桌面图标时隐藏顶栏开关持久化");
+            Assert(!TopBarRules.ShowsAppMenuButton(reloaded.TopBar)
+                && TopBarRules.AppMenuPlacement(reloaded.TopBar) == (TopBarModuleSide.Right, 4),
+                "菜单按钮显隐及位置应在重启后保留");
             Assert(!TopBarRules.IsModuleOn(reloaded.TopBar.Modules, TopBarModuleKind.Network), "模块开关持久化");
             Assert(TopBarRules.IsModuleOn(reloaded.TopBar.Modules, TopBarModuleKind.Power), "电源模块开关持久化");
 
@@ -577,20 +706,20 @@ public static class TopBarTests
         Assert(TopBarModuleRules.ExtractLanguageId(0x04090409) == 0x0409, "英文布局语言 ID");
 
         // 微软拼音式 HKL（变体在高 16 位），转换模式的本地文字位决定中/英徽标。
-        Assert(TopBarModuleRules.DescribeInputMethod((nint)0xE0200804, 0x0409) == "中", "中文 IME 本地模式显示中");
-        Assert(TopBarModuleRules.DescribeInputMethod((nint)0xE0200804, 0x0) == "英", "中文 IME 英文模式显示英");
-        Assert(TopBarModuleRules.DescribeInputMethod((nint)0xE0200804, 0x0408) == "英", "全角英文仍非本地模式");
-        Assert(TopBarModuleRules.DescribeInputMethod((nint)0xE0080404, 0x0401) == "繁", "繁中 IME 本地模式显示繁");
-        Assert(TopBarModuleRules.DescribeInputMethod((nint)0xE0200804, null) == "ZH", "IME 未答问时回退语言码不猜模式");
+        Assert(TopBarModuleRules.DescribeInputMethod(unchecked((nint)0xE0200804), 0x0409) == "中", "中文 IME 本地模式显示中");
+        Assert(TopBarModuleRules.DescribeInputMethod(unchecked((nint)0xE0200804), 0x0) == "英", "中文 IME 英文模式显示英");
+        Assert(TopBarModuleRules.DescribeInputMethod(unchecked((nint)0xE0200804), 0x0408) == "英", "全角英文仍非本地模式");
+        Assert(TopBarModuleRules.DescribeInputMethod(unchecked((nint)0xE0080404), 0x0401) == "繁", "繁中 IME 本地模式显示繁");
+        Assert(TopBarModuleRules.DescribeInputMethod(unchecked((nint)0xE0200804), null) == "ZH", "IME 未答问时回退语言码不猜模式");
         Assert(TopBarModuleRules.DescribeInputMethod(0x00000409, 0x0401) == "EN", "普通布局不受转换模式影响");
-        Assert(TopBarModuleRules.DescribeInputMethod((nint)0xE0010411, 0x0001) == "JA", "非中文 IME 显示语言码");
+        Assert(TopBarModuleRules.DescribeInputMethod(unchecked((nint)0xE0010411), 0x0001) == "JA", "非中文 IME 显示语言码");
         Assert(TopBarModuleRules.DescribeInputMethod(0, null) == "键盘", "无布局回退占位文案");
-        Assert(TopBarModuleRules.DescribeInputMethod((nint)0xE0200804, 0x0409, capsLock: true) == "英"
-            && TopBarModuleRules.DescribeInputMethod((nint)0xE0200804, null, capsLock: true) == "英"
-            && TopBarModuleRules.DescribeInputMethod((nint)0xE0080404, 0x0401, capsLock: true) == "英",
+        Assert(TopBarModuleRules.DescribeInputMethod(unchecked((nint)0xE0200804), 0x0409, capsLock: true) == "英"
+            && TopBarModuleRules.DescribeInputMethod(unchecked((nint)0xE0200804), null, capsLock: true) == "英"
+            && TopBarModuleRules.DescribeInputMethod(unchecked((nint)0xE0080404), 0x0401, capsLock: true) == "英",
             "中文 IME 开启大写锁定时显示英，不论转换模式");
         Assert(TopBarModuleRules.DescribeInputMethod(0x00000409, 0x0001, capsLock: true) == "EN"
-            && TopBarModuleRules.DescribeInputMethod((nint)0xE0010411, 0x0001, capsLock: true) == "JA",
+            && TopBarModuleRules.DescribeInputMethod(unchecked((nint)0xE0010411), 0x0001, capsLock: true) == "JA",
             "大写锁定不影响普通布局和非中文 IME 的语言码");
 
         // 64 位进程下符号扩展的 IMM32 HKL（如 0xFFFFFFFFE0200804）应只取低 32 位查注册表。
@@ -986,7 +1115,7 @@ public static class TopBarTests
         Assert(defaultRight.SequenceEqual(TopBarRules.DefaultRightOrder), "默认右侧顺序");
 
         // 左/右移与跨侧移动
-        Assert(!TopBarRules.MoveModule(state, TopBarModuleKind.TodoSummary, -1), "首位不能再左移");
+        Assert(!TopBarRules.MoveModule(state, TopBarModuleKind.AppMenu, -1), "首位不能再左移");
         Assert(TopBarRules.MoveModule(state, TopBarModuleKind.Weather, -1), "天气应能左移到首位");
         var (afterLeftMove, _) = TopBarRules.ResolveOrder(state);
         Assert(afterLeftMove[0] == TopBarModuleKind.Weather && afterLeftMove[1] == TopBarModuleKind.TodoSummary,
@@ -1261,6 +1390,10 @@ public static class TopBarTests
 
         // 11. Top bar clock formatting: weekday carries "周", follows ShowDate and ShowLunarDate.
         var sampleDay = new DateTime(2026, 11, 24, 20, 24, 0); // Tuesday
+        Assert(TopBarModuleRules.FormatClock(sampleDay.AddSeconds(9), true, true, true, TopBarClockStyle.Compact, true)
+            == "周二 20:24:09", "紧凑顶栏应显示两位秒数");
+        Assert(TopBarModuleRules.FormatClock(sampleDay, false, showDate: false, showSeconds: true)
+            == sampleDay.ToString("hh:mm:ss tt"), "顶栏仅显示时间时应保留 12 小时制和秒数");
         var withLunar = TopBarModuleRules.FormatClock(sampleDay, use24HourClock: true, showDate: true, showLunarDate: true);
         var shortLunar = LunarDayText.ShortMonthDay(sampleDay);
         Assert(!string.IsNullOrEmpty(shortLunar) && !shortLunar.StartsWith("农历", StringComparison.Ordinal),
@@ -1551,6 +1684,14 @@ public static class TopBarTests
         var chevron = new TrayIconBounds(1500, 1032, 24, 48);
         var pinnedA = new TrayIconBounds(1524, 1032, 32, 48);
         var pinnedB = new TrayIconBounds(1556, 1032, 32, 48);
+        Assert(TrayAccessibleFilterRules.FindClassicButton(pinnedB, [pinnedA, pinnedB]) == 1
+            && TrayAccessibleFilterRules.FindClassicButton(new TrayIconBounds(1532, 1048, 16, 16), [pinnedA, pinnedB]) == 0,
+            "Win10 托盘应按实时位置匹配唯一按钮，兼容图标小于按钮的情况");
+        Assert(TrayAccessibleFilterRules.FindClassicButton(chevron, [pinnedA, pinnedB]) == -1
+            && TrayAccessibleFilterRules.FindClassicButton(pinnedA, [pinnedA, pinnedA]) == -1
+            && TrayAccessibleFilterRules.FindClassicButton(default, [pinnedA]) == -1
+            && TrayAccessibleFilterRules.FindClassicButton(pinnedA, [new TrayIconBounds(1532, 1048, 16, 16)]) == -1,
+            "折叠到箭头、重复按钮、缺失位置和越界图标均不得自动点击");
         var items = new (string Id, TrayIconBounds Bounds)[]
         {
             ("overflow-qq", chevron),

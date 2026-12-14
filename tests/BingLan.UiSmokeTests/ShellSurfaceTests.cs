@@ -94,6 +94,7 @@ internal static class ShellSurfaceTests
         try
         {
             TestTaskbarLayoutRefresh(dock, pump);
+            TestDockInstanceMenu(dock);
             var flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var reportResult = typeof(IceBlueDockWindow).GetMethod("ReportCommandResult", flags)!;
             var trayResult = WindowCommandResult.TrayRevealFailed("微信");
@@ -230,6 +231,8 @@ internal static class ShellSurfaceTests
             Assert(panel.Children.Count == 1 && panel.Children[0] is IceBlueDockWindow.DockItemButton,
                 "关闭快速设置后同一应用快照应移除按钮和分隔线");
 
+            showDock.Invoke(dock, null);
+            pump();
             TestControlCenter(dock, state, apps, panel, apply, length, pump, pumpUntil);
             TestDockWidgets(dock, state, apps, panel, apply, length, pump);
         }
@@ -265,7 +268,7 @@ internal static class ShellSurfaceTests
             default, SmtcPlaybackStatus.Playing);
         dock.ControlCenterServices = services;
         state.ShowMusicWidget = true;
-        state.ShowTrayClockWidget = true;
+        state.ShowClockWidget = true;
         try
         {
             dock.RefreshMusicWidget();
@@ -274,10 +277,10 @@ internal static class ShellSurfaceTests
             FrameworkElement? Named(string name) =>
                 Descendants(panel).FirstOrDefault(element => AutomationProperties.GetName(element) == name);
             Assert(Named("正在播放：富士山下 · 陈奕迅") is not null, "有歌在播放时 Dock 应显示音乐小组件和歌名");
-            Assert(Named("托盘图标和时间") is not null, "开启后 Dock 应显示托盘和时间小组件");
+            Assert(Named("时间和日期") is not null, "开启后 Dock 应显示时间和日期小组件");
             Assert((double)length.Invoke(dock, null)!
                     == DockLayoutMetrics.ContentLengthForItems(apps.Count + 5, state.IconSize) + DockLayoutMetrics.DividerDip,
-                "音乐占 3 格、托盘和时间占 2 格，都计入 Dock 宽度");
+                "音乐占 3 格、时间和日期占 2 格，都计入 Dock 宽度");
             ((Button)Named("播放或暂停")!).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert(environment.MediaCommands.SequenceEqual([SmtcCommand.TogglePlayPause]), "播放键应发出播放或暂停");
             environment.Media = environment.Media with { Title = "红豆", Artist = "王菲" };
@@ -287,7 +290,12 @@ internal static class ShellSurfaceTests
                 "切歌只更新文字，不重建 Dock");
             var clock = Descendants(panel).OfType<TextBlock>()
                 .Any(text => text.Text == BingLan.Core.Dock.DockWidgetRules.ClockDate(DateTime.Now));
-            Assert(clock, "托盘和时间小组件应显示今天的日期");
+            Assert(clock, "时间和日期小组件应显示今天的日期");
+            var dateText = Descendants(panel).OfType<TextBlock>()
+                .First(text => text.Text == BingLan.Core.Dock.DockWidgetRules.ClockDate(DateTime.Now));
+            var shownHeight = dateText.TransformToAncestor(panel)
+                .TransformBounds(new Rect(0, 0, dateText.ActualWidth, dateText.ActualHeight)).Height;
+            Assert(shownHeight >= dateText.ActualHeight * 0.9, "横向 Dock 的时间和日期应按原字号显示，不缩进图标格");
 
             environment.Weather = new WeatherSnapshot(WeatherStatus.Fresh, "杭州", 12.4, 16, 5, 62, "晴", false, DateTimeOffset.Now, null);
             state.ShowWeatherWidget = true;
@@ -297,19 +305,117 @@ internal static class ShellSurfaceTests
             apply.Invoke(dock, [apps]);
             pump();
             Assert((double)length.Invoke(dock, null)!
-                    == DockLayoutMetrics.ContentLengthForItems(apps.Count + 9, state.IconSize) + DockLayoutMetrics.DividerDip,
-                "天气、日期、CPU、网速各占 1 格");
+                    == DockLayoutMetrics.ContentLengthForItems(apps.Count + 8, state.IconSize) + DockLayoutMetrics.DividerDip,
+                "显示时间时不重复显示日期格，天气、CPU、网速各占 1 格");
             Assert(Named("天气：杭州 晴 12°") is not null, "天气小组件应显示城市缓存的天气");
-            Assert(Named($"日期：{BingLan.Core.Dock.DockWidgetRules.ClockDate(DateTime.Now)}") is not null, "日期小组件应显示今天");
+            Assert(Named($"日期：{BingLan.Core.Dock.DockWidgetRules.ClockDate(DateTime.Now)}") is null, "同时开启时只显示时间和日期，不重复日历");
             typeof(IceBlueDockWindow).GetMethod("UpdatePerformanceWidgets", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .Invoke(dock, [new PerformanceSnapshot(91, 40, 190 * 1024, 2.1 * 1024 * 1024, DateTimeOffset.Now)]);
             Assert(Named("CPU：91%") is not null, "CPU 小组件应跟随共享采样");
             Assert(Descendants(panel).OfType<TextBlock>().Any(text => text.Text == "↓2.1M"), "网速小组件应显示下载速度");
+
+            var previousEdge = state.Edge;
+            var previousCenter = state.ShowControlCenterButton;
+            var previousCenterOnLeft = state.ControlCenterOnLeft;
+            var previousClockMode = DockWidgetRules.ClockDisplayMode(state);
+            try
+            {
+                state.ShowControlCenterButton = true;
+                foreach (var edge in new[] { DockEdge.Bottom, DockEdge.Left, DockEdge.Right })
+                {
+                    state.Edge = edge;
+                    foreach (var leading in new[] { false, true })
+                    {
+                        state.ControlCenterOnLeft = leading;
+                        foreach (var mode in new[] { DockClockDisplayMode.DateOnly, DockClockDisplayMode.Off,
+                            DockClockDisplayMode.TimeAndDate, DockClockDisplayMode.Off })
+                        {
+                            DockWidgetRules.SetClockDisplayMode(state, mode);
+                            dock.ApplyState();
+                            Assert((Named($"日期：{DockWidgetRules.ClockDate(DateTime.Now)}") is not null) == (mode == DockClockDisplayMode.DateOnly),
+                                "设置应用时应同步更新日期按钮，无须等待窗口快照或唤出隐藏的 Dock");
+                            Assert((Named("时间和日期") is not null) == (mode == DockClockDisplayMode.TimeAndDate),
+                                "只有时间和日期一档显示时间");
+                            if (mode == DockClockDisplayMode.TimeAndDate)
+                            {
+                                Assert(Named("打开托盘图标") is null, "Dock 的时间旁不显示托盘入口");
+                                if (edge == DockEdge.Bottom && !leading)
+                                {
+                                    var calendar = Descendants(panel).OfType<Button>()
+                                        .Single(button => AutomationProperties.GetName(button) == "时间和日期");
+                                    calendar.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                                    var menu = (NonActivatingPopupMenu?)typeof(IceBlueDockWindow)
+                                        .GetField("_widgetMenu", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dock);
+                                    Assert(menu is { IsOpen: true }, "时间和日期按钮应打开日历浮层");
+                                    pump();
+                                    var items = (StackPanel)typeof(NonActivatingPopupMenu)
+                                        .GetField("_itemsPanel", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(menu)!;
+                                    var month = (CalendarPanel)items.Children[0];
+                                    string Title() => Descendants(month).OfType<TextBlock>()
+                                        .Single(text => text.Text.EndsWith('月') && text.Text.Contains('年')).Text;
+                                    var firstTitle = Title();
+                                    Descendants(month).OfType<Button>()
+                                        .Single(button => AutomationProperties.GetName(button) == "下一月")
+                                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                                    pump();
+                                    Assert(Title() != firstTitle && month.ActualHeight > 0
+                                        && Descendants(month).OfType<Grid>().Any(grid => grid.RowDefinitions.Count == 7),
+                                        "Dock 日历与顶栏共用，可以翻月");
+                                    menu!.IsOpen = false;
+                                    pump();
+                                }
+                            }
+                            Assert(Named("打开冰蓝控制中心") is not null && state.ShowControlCenterButton,
+                                $"切换日期应保留控制中心：{edge}，前端={leading}");
+                            Assert(panel.Children[leading ? 0 : panel.Children.Count - 1] is Button command
+                                && AutomationProperties.GetName(command) == "打开冰蓝控制中心",
+                                "控制中心应在更新后的 Dock 中保持指定位置");
+                            if (mode == DockClockDisplayMode.DateOnly)
+                            {
+                                panel.UpdateLayout();
+                                double CrossCenter(FrameworkElement element)
+                                {
+                                    var center = element.TranslatePoint(new Point(element.ActualWidth / 2, element.ActualHeight / 2), panel);
+                                    return DockEdgeRules.IsVertical(edge) ? center.X : center.Y;
+                                }
+                                var date = Descendants(panel).OfType<Button>()
+                                    .Single(button => AutomationProperties.GetName(button).StartsWith("日期：", StringComparison.Ordinal));
+                                var appIcon = Descendants(panel).OfType<IceBlueDockWindow.DockItemButton>()
+                                    .SelectMany(button => Descendants(button).OfType<Image>()).First();
+                                var line = CrossCenter(appIcon);
+                                void OnLine(string name, FrameworkElement element) => Assert(Math.Abs(CrossCenter(element) - line) <= 0.5d,
+                                    $"{name}应与程序图标在同一条中线上：{edge}，{CrossCenter(element):0.##} 与 {line:0.##}");
+                                var page = (FrameworkElement)date.Content;
+                                OnLine("日期", page);
+                                OnLine("控制中心", Descendants(panel.Children[leading ? 0 : panel.Children.Count - 1]).OfType<Viewbox>().Single());
+                                foreach (var prefix in new[] { "天气", "CPU", "网速" })
+                                {
+                                    OnLine(prefix, (FrameworkElement)Descendants(panel).OfType<Button>()
+                                        .Single(button => AutomationProperties.GetName(button).StartsWith(prefix, StringComparison.Ordinal)).Content);
+                                }
+                                if (edge == DockEdge.Bottom)
+                                {
+                                    OnLine("音乐", panel.Children.OfType<Grid>()
+                                        .Single(tile => AutomationProperties.GetName(tile).StartsWith("正在播放", StringComparison.Ordinal)));
+                                }
+                                Assert(Math.Abs(page.ActualHeight - appIcon.Height) <= 0.5d, $"日历应与程序图标一样大：{page.ActualHeight:0.##} 与 {appIcon.Height:0.##}");
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                state.Edge = previousEdge;
+                state.ShowControlCenterButton = previousCenter;
+                state.ControlCenterOnLeft = previousCenterOnLeft;
+                DockWidgetRules.SetClockDisplayMode(state, previousClockMode);
+            }
         }
         finally
         {
             state.ShowMusicWidget = false;
-            state.ShowTrayClockWidget = false;
+            state.ShowClockWidget = false;
             state.ShowWeatherWidget = false;
             state.ShowDateWidget = false;
             state.ShowCpuWidget = false;
@@ -325,12 +431,13 @@ internal static class ShellSurfaceTests
         {
             for (var index = 0; index < System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent); index++)
             {
-                if (System.Windows.Media.VisualTreeHelper.GetChild(parent, index) is not FrameworkElement child)
+                // A Viewbox holds its content in a plain visual, so look through those as well.
+                var visual = System.Windows.Media.VisualTreeHelper.GetChild(parent, index);
+                if (visual is FrameworkElement child)
                 {
-                    continue;
+                    yield return child;
                 }
-                yield return child;
-                foreach (var nested in Descendants(child))
+                foreach (var nested in Descendants(visual))
                 {
                     yield return nested;
                 }
@@ -386,10 +493,33 @@ internal static class ShellSurfaceTests
         dock.DockStateChanged += OnSaved;
         try
         {
-            ((Button)panel.Children[^1]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var environment = (TopBarWindowTests.FakeEnvironment)services.Environment;
+            var battery = environment.ReadBatterySnapshotAsync().Result;
+            var pendingBattery = new TaskCompletionSource<TopBarBatterySnapshot>();
+            var pendingRadios = new TaskCompletionSource<(DockRadioState, DockRadioState)>();
+            environment.BatteryReadTask = pendingBattery.Task;
+            services.RadioReadTask = pendingRadios.Task;
+            var menuField = typeof(IceBlueDockWindow).GetField("_openMenu", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var button = (Button)panel.Children[^1];
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(menuField.GetValue(dock) is null && services.AudioListenerCount == 0,
+                "亮度未读完时不应先弹出缺少滑块的面板");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            pendingBattery.SetResult(battery);
             pump();
-            var menu = typeof(IceBlueDockWindow).GetField("_openMenu", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .GetValue(dock)!;
+            Assert(menuField.GetValue(dock) is null && services.AudioListenerCount == 0,
+                "等待滑块时再次点击应取消打开");
+            pendingBattery = new TaskCompletionSource<TopBarBatterySnapshot>();
+            environment.BatteryReadTask = pendingBattery.Task;
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            // The Dock refreshes its row on its own schedule, so a click can outlive its button.
+            state.ShowDesktopButton = true;
+            apply.Invoke(dock, [apps]);
+            state.ShowDesktopButton = false;
+            apply.Invoke(dock, [apps]);
+            Assert(!panel.Children.Contains(button), "测试应在等待期间重建按钮");
+            pumpUntil(() => menuField.GetValue(dock) is not null, "等待期间 Dock 重建按钮后仍应限时打开面板");
+            var menu = menuField.GetValue(dock)!;
             var items = (StackPanel)menu.GetType().GetField("_itemsPanel", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(menu)!;
             var root = (FrameworkElement)items.Children[0];
@@ -398,14 +528,28 @@ internal static class ShellSurfaceTests
             FrameworkElement Find(string name) =>
                 Descendants(root).FirstOrDefault(element => AutomationProperties.GetName(element) == name)
                 ?? throw new InvalidOperationException($"找不到“{name}”");
-            Find("WLAN：Home5G");
             Find("音量：60%");
-            Find("屏幕亮度");
-            Find("外接屏 1亮度");
+            Assert(!Find("正在读取屏幕亮度").IsHitTestVisible && Find("外接屏 1亮度") is Slider { Value: 40 },
+                "首帧应预留慢设备的轨道，并显示已经可用的滑块");
+            var initialHeight = root.ActualHeight;
+            pendingBattery.SetResult(battery);
+            environment.BatteryReadTask = null;
+            pump();
+            var volumeSlider = (Slider)Find("音量");
+            var builtIn = (Slider)Find("屏幕亮度");
+            var external = (Slider)Find("外接屏 1亮度");
+            Assert(root.ActualHeight == initialHeight && volumeSlider.Value == 60 && builtIn.Value == 70 && external.Value == 40,
+                "亮度就绪时应保持首帧高度，不必等待无线状态");
+            services.RadioReadTask = null;
+            pendingRadios.SetResult((DockRadioState.On, services.Bluetooth));
+            pump();
+            Find("WLAN：Home5G");
+            Assert(root.ActualHeight == initialHeight && initialHeight > 0
+                && ReferenceEquals(volumeSlider, Find("音量")) && ReferenceEquals(builtIn, Find("屏幕亮度"))
+                && ReferenceEquals(external, Find("外接屏 1亮度")),
+                "无线状态更新不应改变面板高度或重建滑块");
             Find("打开托盘图标");
             var tiles = Descendants(root).Count(element => element is Border { CornerRadius.TopLeft: 12 });
-            var environment = (TopBarWindowTests.FakeEnvironment)services.Environment;
-            var volumeSlider = (Slider)Find("音量");
             var pendingVolume = new TaskCompletionSource<bool>();
             environment.MasterVolumeWriteOverride = _ => pendingVolume.Task;
             volumeSlider.Value = 50;
@@ -577,8 +721,10 @@ internal static class ShellSurfaceTests
 
         internal DockRadioState Bluetooth { get; private set; } = DockRadioState.Off;
 
+        internal Task<(DockRadioState Wifi, DockRadioState Bluetooth)>? RadioReadTask { get; set; }
+
         public Task<(DockRadioState Wifi, DockRadioState Bluetooth)> ReadRadiosAsync() =>
-            Task.FromResult((DockRadioState.On, Bluetooth));
+            RadioReadTask ?? Task.FromResult((DockRadioState.On, Bluetooth));
 
         public Task<IReadOnlyList<ExternalMonitorBrightness>> ReadExternalMonitorsAsync() =>
             Task.FromResult<IReadOnlyList<ExternalMonitorBrightness>>([new ExternalMonitorBrightness(@"\\.\DISPLAY2", "外接屏 1", 40)]);
@@ -598,9 +744,48 @@ internal static class ShellSurfaceTests
         }
     }
 
+    private static void TestDockInstanceMenu(IceBlueDockWindow dock)
+    {
+        string[] Commands(DockItem item)
+        {
+            var menu = dock.BuildItemMenu(item, item.DisplayName);
+            var rows = (List<Border>)typeof(NonActivatingPopupMenu)
+                .GetField("_itemRows", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(menu)!;
+            return rows.Select(row => AutomationProperties.GetName(row)).ToArray();
+        }
+
+        const string path = @"D:\Apps\Weixin\Weixin.exe";
+        var pin = DockPinRules.CreateFromExecutable(path)!;
+        var pinnedTray = DockItemComposer.Compose([pin], [], runningTrayExecutables: [path]).Single();
+        var unpinnedTray = DockItemComposer.Compose([], [], runningTrayExecutables: [path]).Single();
+        Assert(pinnedTray.IsRunningInBackground && unpinnedTray.TrayApp is not null, "应覆盖固定和未固定的托盘应用");
+        var packaged = new DockPinnedApp { AppUserModelId = "Example_123!App", DisplayName = "示例" };
+        foreach (var item in new[] { pinnedTray, unpinnedTray }.Concat(DockItemComposer.Compose([pin, packaged], [])))
+        {
+            var commands = Commands(item);
+            Assert(commands.Count(command => command == "启动新实例") == 1 && !commands.Contains("关闭窗口"),
+                "应用没有窗口时应可启动新实例，且不显示关闭窗口");
+        }
+
+        var window = new TrackedWindow(1, 100, "微信", null, path, false, false);
+        var single = Commands(DockItemComposer.Compose([pin], WindowGrouping.Group([window])).Single());
+        Assert(single.Count(command => command == "启动新实例") == 1 && single.Contains("关闭窗口"),
+            "单窗口应用应可启动新实例和关闭窗口");
+        var group = WindowGrouping.Group([window, window with { Handle = 2, ProcessId = 101 }]);
+        var multiple = Commands(DockItemComposer.Compose([], group).Single());
+        Assert(multiple.Count(command => command == "启动新实例") == 1 && multiple.Contains("关闭全部 2 个窗口"),
+            "多窗口应用应只有一个启动新实例入口，并保留关闭全部窗口");
+        var file = DockPinRules.CreateFromPath(@"D:\Notes.txt")!;
+        Assert(!Commands(DockItemComposer.Compose([file], []).Single()).Contains("启动新实例"),
+            "固定文件不应显示启动新实例");
+    }
+
     private static void TestTaskbarLayoutRefresh(IceBlueDockWindow dock, Action pump)
     {
         const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        // The Dock also widens when another program opens a window meanwhile; only its place counts here.
+        static bool SamePlace(PixelRect a, PixelRect b) =>
+            Math.Abs(a.Left + a.Right - b.Left - b.Right) <= 4 && a.Top == b.Top && a.Bottom == b.Bottom;
         var appBar = (DockAppBarController)typeof(IceBlueDockWindow)
             .GetField("_appBar", privateInstance)!.GetValue(dock)!;
         var monitor = appBar.Monitor!;
@@ -626,7 +811,7 @@ internal static class ShellSurfaceTests
             {
                 cache[monitor.Bounds] = (Environment.TickCount64, stale);
                 dock.ApplyState();
-                Assert(appBar.Bounds != expectedBounds,
+                Assert(!SamePlace(appBar.Bounds, expectedBounds),
                     "缓存中的旧侧边应复现 Dock 水平位置错误，普通内容重排仍复用缓存");
                 hook.Invoke(appBar, [(nint)0, message,
                     message == NativeMethods.WmSettingChange ? (nint)NativeMethods.SpiSetWorkArea : (nint)0,
@@ -634,7 +819,7 @@ internal static class ShellSurfaceTests
                 // Another consumer may read the old layout before the queued work runs.
                 cache[monitor.Bounds] = (Environment.TickCount64, stale);
                 pump();
-                Assert(appBar.Bounds == expectedBounds
+                Assert(SamePlace(appBar.Bounds, expectedBounds)
                     && TaskbarEdgeGuard.GetNativeTaskbarLayout(monitor.Bounds) == nativeLayout,
                     "工作区、显示器或缩放变化应在重排前刷新当前显示器的任务栏位置");
                 Assert(cache[otherMonitor] == unrelated,
@@ -646,7 +831,7 @@ internal static class ShellSurfaceTests
                 .GetField("_taskbarCreatedMessage", privateInstance)!.GetValue(appBar)!;
             hook.Invoke(appBar, [(nint)0, (int)taskbarCreated, (nint)0, (nint)0, false]);
             pump();
-            Assert(appBar.Bounds == expectedBounds
+            Assert(SamePlace(appBar.Bounds, expectedBounds)
                 && TaskbarEdgeGuard.GetNativeTaskbarLayout(monitor.Bounds) == nativeLayout,
                 "Explorer 重建后智能隐藏 Dock 应使用新读取的原生任务栏位置");
 

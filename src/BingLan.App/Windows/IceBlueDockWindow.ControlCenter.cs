@@ -27,6 +27,8 @@ public partial class IceBlueDockWindow
     private const double ControlCenterGapDip = 10d;
 
     private long _controlCenterClosedAt;
+    private int? _controlCenterOpening;
+    private Button? _controlCenterButton;
     private NonActivatingPopupMenu? _controlCenterMenu;
     private TrayPanelWindow? _trayPanel;
     /// <summary>The app services behind the tiles; the button shows only when this is set.</summary>
@@ -38,14 +40,14 @@ public partial class IceBlueDockWindow
         // "on" knob filled in the same colour.
         var glyph = new Grid { Width = CommandGlyphCanvasSize, Height = CommandGlyphCanvasSize };
         glyph.Children.Add(CreateDockCommandOutline(
-            "M6.25,4.5 H17.75 A3.25,3.25 0 0 1 17.75,11 H6.25 A3.25,3.25 0 0 1 6.25,4.5 Z "
-            + "M6.25,13 H17.75 A3.25,3.25 0 0 1 17.75,19.5 H6.25 A3.25,3.25 0 0 1 6.25,13 Z "
-            + "M5.15,16.25 A1.6,1.6 0 1 1 8.35,16.25 A1.6,1.6 0 1 1 5.15,16.25 Z"));
+            "M5.5,4 H18.5 A3.5,3.5 0 0 1 18.5,11 H5.5 A3.5,3.5 0 0 1 5.5,4 Z "
+            + "M5.5,13 H18.5 A3.5,3.5 0 0 1 18.5,20 H5.5 A3.5,3.5 0 0 1 5.5,13 Z "
+            + "M4.1,16.5 A1.6,1.6 0 1 1 7.3,16.5 A1.6,1.6 0 1 1 4.1,16.5 Z"));
         var knob = new System.Windows.Shapes.Ellipse
         {
             Width = 3.6,
             Height = 3.6,
-            Margin = new System.Windows.Thickness(15.45, 5.95, 0, 0),
+            Margin = new System.Windows.Thickness(16.7, 5.7, 0, 0),
             HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
             VerticalAlignment = System.Windows.VerticalAlignment.Top
         };
@@ -53,12 +55,32 @@ public partial class IceBlueDockWindow
         glyph.Children.Add(knob);
         var button = BuildDockCommandButton(glyph, "打开冰蓝控制中心", "控制中心");
         AutomationProperties.SetHelpText(button, "WLAN、蓝牙、音量、定时关机等常用开关和系统托盘");
-        button.Click += (_, _) => ToggleControlCenter(button);
+        DockControlCenterPanel.Readings? pressed = null;
+        button.PreviewMouseLeftButtonDown += (_, _) =>
+        {
+            if (_controlCenterMenu is null && _controlCenterOpening is null && ControlCenterServices is { } services)
+                pressed = new DockControlCenterPanel.Readings(services);
+        };
+        // WPF releases capture before Click. Discard an abandoned press after that input event.
+        button.LostMouseCapture += (_, _) => Dispatcher.BeginInvoke(() => pressed = null);
+        button.Click += async (_, _) =>
+        {
+            var readings = pressed;
+            pressed = null;
+            await ToggleControlCenterAsync(button, readings);
+        };
+        _controlCenterButton = button;
         return button;
     }
 
-    private void ToggleControlCenter(Button anchor)
+    private async Task ToggleControlCenterAsync(Button anchor, DockControlCenterPanel.Readings? readings)
     {
+        if (_controlCenterOpening is { } pending && IsInvocationCurrent(pending))
+        {
+            InvalidatePendingInvocations();
+            _controlCenterOpening = null;
+            return;
+        }
         // The press on the button counts as a click outside the panel and starts closing it,
         // but the popup reports Closed only a moment later, after this click. Until then the
         // panel is still tracked here, so this click finishes the close instead of reopening.
@@ -80,12 +102,25 @@ public partial class IceBlueDockWindow
             return;
         }
 
+        var (generation, token) = BeginInvocation();
+        _controlCenterOpening = generation;
+        var foreground = DockNativeMethods.GetForegroundWindow();
+        readings ??= new DockControlCenterPanel.Readings(services);
+        await readings.WaitForSlidersAsync(token);
+        if (_controlCenterOpening == generation) _controlCenterOpening = null;
+        // The Dock can rebuild its row during the wait; the click then belongs to the new button.
+        if (!ItemPanel.Children.Contains(anchor) && _controlCenterButton is { } rebuilt) anchor = rebuilt;
+        if (!IsInvocationCurrent(generation) || !ItemPanel.Children.Contains(anchor) || !IsVisible || _hiddenBySmartHide
+            || !ReferenceEquals(ControlCenterServices, services) || foreground != DockNativeMethods.GetForegroundWindow())
+            return;
+
         var menu = CreateMenu(anchor, InwardMenuPlacement(CurrentEdge));
         _controlCenterMenu = menu;
         _ = new DockControlCenterPanel(
             menu,
             _state,
             services,
+            readings,
             () => DockStateChanged?.Invoke(),
             message => CommandFailed?.Invoke(message),
             () => OpenTraySurface(anchor, services, _state.ControlCenterOnLeft));
@@ -174,7 +209,7 @@ public partial class IceBlueDockWindow
 
         var edge = CurrentEdge;
         var scale = VisualTreeHelper.GetDpi(anchor);
-        var workArea = DockAppBarController.GetLiveWorkingArea(monitor);
+        var workArea = MonitorCatalog.GetLiveWorkingArea(monitor);
         if (!workArea.HasArea) workArea = monitor.Bounds;
         var gap = TrayPanelGapDip * scale.DpiScaleY;
         var origin = DockSurface.PointToScreen(new Point());

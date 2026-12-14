@@ -64,7 +64,7 @@ internal sealed partial class TrayPanelWindow : Window
         {
             if (!IsActive) return;
             var usable = previous != 0 && DockNativeMethods.IsWindow(previous)
-                && DockNativeMethods.IsWindowVisible(previous) && !DockNativeMethods.IsIconic(previous)
+                && NativeMethods.IsWindowVisible(previous) && !NativeMethods.IsIconic(previous)
                 && ShellSurfaceNativeMethods.ClassNameOf(previous) is not ("Shell_TrayWnd"
                     or "Shell_SecondaryTrayWnd" or "TopLevelWindowForOverflowXamlIsland");
             var target = usable ? previous : DockNativeMethods.GetShellWindow();
@@ -82,7 +82,7 @@ internal sealed partial class TrayPanelWindow : Window
             Close();
     }
 
-    internal Func<nint, TraySnapshot, bool, CancellationToken, Task<(TrayPanelEntry[]? Entries, bool NeedsRetry)>>? LoadHiddenIconsAsync { get; init; }
+    internal Func<nint, TraySnapshot, bool, Func<bool>, CancellationToken, Task<(TrayPanelEntry[]? Entries, bool NeedsRetry)>>? LoadHiddenIconsAsync { get; init; }
 
     private readonly Func<TrayActivationOwner, CancellationToken, Task<bool?>>? _activateApp;
 
@@ -110,7 +110,7 @@ internal sealed partial class TrayPanelWindow : Window
             if (_anchored && IsActive && !IsKeyboardFocusWithin)
                 MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
             _ = ExpandLiveAttentionProcessIdsAsync();
-            await RefreshAsync(tryHiddenIcons: true);
+            await RefreshAsync(checkHiddenIcons: true);
         };
     }
 
@@ -144,13 +144,13 @@ internal sealed partial class TrayPanelWindow : Window
     {
         _actionMessage = null;
         _offerNativeTrayAfterAction = false;
-        await RefreshAsync(tryHiddenIcons: true, manualRetry: true);
+        await RefreshAsync(checkHiddenIcons: true);
     }
     private async void OnRetryHiddenIcons(object sender, RoutedEventArgs e)
     {
         _actionMessage = null;
         _offerNativeTrayAfterAction = false;
-        await RefreshAsync(tryHiddenIcons: true, manualRetry: true);
+        await RefreshAsync(checkHiddenIcons: true, manualRetry: true);
     }
 
     private void OnHeaderDrag(object sender, MouseButtonEventArgs e)
@@ -166,18 +166,19 @@ internal sealed partial class TrayPanelWindow : Window
 
     private void UpdateStatus()
     {
-        var text = _actionMessage ?? _readMessage
-            ?? (_offerHiddenIconRetry ? "未能读取隐藏图标。" : _shown is { Length: 0 } ? "暂无可用托盘图标" : null);
+        Entries.IsEnabled = Refresh.IsEnabled = !_loadingHiddenIcons;
+        var text = _loadingHiddenIcons ? "正在加载隐藏图标…" : _actionMessage ?? _readMessage
+            ?? (_shown is { Length: 0 } ? "暂无可用托盘图标" : null);
         Status.Text = text ?? "";
         Status.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
         var readNeedsHelp = !_refreshing && (_readMessage is not null || _shown is { Length: 0 });
-        RetryHiddenIconsLink.Visibility = !_refreshing && _offerHiddenIconRetry ? Visibility.Visible : Visibility.Collapsed;
-        NativeTrayLink.Visibility = OpenWindowsTray is not null
-            && (readNeedsHelp || _offerNativeTrayAfterAction || RetryHiddenIconsLink.Visibility == Visibility.Visible)
+        RetryHiddenIconsLink.Visibility = !_refreshing && _offerHiddenIconRetry && LoadHiddenIconsAsync is not null
+            ? Visibility.Visible : Visibility.Collapsed;
+        NativeTrayLink.Visibility = OpenWindowsTray is not null && (readNeedsHelp || _offerNativeTrayAfterAction)
             ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async Task<bool> RefreshAsync(bool tryHiddenIcons = false, bool manualRetry = false)
+    private async Task<bool> RefreshAsync(bool checkHiddenIcons = false, bool manualRetry = false)
     {
         if (_refreshing || _closed) return false;
         _refreshing = true;
@@ -203,39 +204,57 @@ internal sealed partial class TrayPanelWindow : Window
             if (snapshot?.HasReadableOverflow == true) _offerHiddenIconRetry = false;
             else if (snapshot?.HasOverflowReadError == true) _offerHiddenIconRetry = true;
             ShowEntries(snapshot?.Entries);
-            var needsHiddenSync = snapshot is not null
-                && (!snapshot.HasReadableOverflow
-                    || snapshot.UnmatchedRegisteredKeys is { Length: > 0 }
-                    || (manualRetry && snapshot.HasUnresolvedOverflowArtwork));
-            if (tryHiddenIcons && needsHiddenSync && LoadHiddenIconsAsync is { } load)
+            if (checkHiddenIcons && snapshot is not null
+                && (snapshot.ShouldCheckHiddenIcons || snapshot.HasUnresolvedOverflowArtwork)
+                && LoadHiddenIconsAsync is { } load)
             {
                 if (!IsActive || _invoking)
                 {
-                    if (!snapshot!.HasReadableOverflow) _offerHiddenIconRetry = true;
+                    _offerHiddenIconRetry = true;
                     return true;
                 }
 
-                _loadingHiddenIcons = true;
+                // Keep the current buttons usable during the read-only chevron probe.
+                Button? focused = null;
+                bool BeginLoading()
+                {
+                    if (_closed || !IsActive || _invoking || !_refreshing || version != _refreshVersion) return false;
+                    focused = Keyboard.FocusedElement as Button;
+                    _loadingHiddenIcons = true;
+                    UpdateStatus();
+                    return true;
+                }
                 try
                 {
-                    var loading = load(new WindowInteropHelper(this).Handle, snapshot!, manualRetry, token);
+                    var loading = load(new WindowInteropHelper(this).Handle, snapshot, manualRetry, BeginLoading, token);
                     try
                     {
-                        ApplyHiddenIconResult(version, await loading.WaitAsync(TimeSpan.FromSeconds(12), token));
+                        ApplyHiddenIconResult(version, await loading.WaitAsync(TimeSpan.FromSeconds(12), token), manualRetry);
                     }
                     catch (TimeoutException)
                     {
                         _offerHiddenIconRetry = true;
-                        _ = ApplyLateHiddenIconResultAsync(version, loading);
+                        if (manualRetry) _readMessage = "加载隐藏图标超时，可再次尝试。";
+                        _ = ApplyLateHiddenIconResultAsync(version, loading, manualRetry);
                     }
                 }
                 finally
                 {
-                    _loadingHiddenIcons = false;
-                    CheckFocusAfterHiddenLoad();
+                    if (_loadingHiddenIcons)
+                    {
+                        _loadingHiddenIcons = false;
+                        if (!_closed) UpdateStatus();
+                        CheckFocusAfterHiddenLoad();
+                        if (!_closed && IsActive)
+                        {
+                            if (focused is { IsVisible: true, IsEnabled: true }) focused.Focus();
+                            else if (!IsKeyboardFocusWithin || focused is not null)
+                                (_entryButtons.FirstOrDefault() ?? Refresh).Focus();
+                        }
+                    }
                 }
             }
-            Services.RuntimeDiagnostics.RecordDetail("Tray", $"refresh count={snapshot?.Entries.Length ?? 0}");
+            Services.RuntimeDiagnostics.RecordDetail("Tray", $"refresh count={_shown?.Length ?? 0}");
             return snapshot is not null;
         }
         catch (OperationCanceledException) when (_closed) { }
@@ -257,19 +276,22 @@ internal sealed partial class TrayPanelWindow : Window
         return false;
     }
 
-    private async Task ApplyLateHiddenIconResultAsync(int version, Task<(TrayPanelEntry[]? Entries, bool NeedsRetry)> loading)
+    private async Task ApplyLateHiddenIconResultAsync(int version,
+        Task<(TrayPanelEntry[]? Entries, bool NeedsRetry)> loading, bool manualRetry)
     {
-        ApplyHiddenIconResult(version, await loading);
+        ApplyHiddenIconResult(version, await loading, manualRetry);
     }
 
-    private void ApplyHiddenIconResult(int version, (TrayPanelEntry[]? Entries, bool NeedsRetry) result)
+    private void ApplyHiddenIconResult(int version, (TrayPanelEntry[]? Entries, bool NeedsRetry) result, bool manualRetry)
     {
         if (_closed || version != _refreshVersion) return;
         _offerHiddenIconRetry = result.NeedsRetry;
         if (result.Entries is not null) ShowEntries(result.Entries);
-        else UpdateStatus();
-        if (IsActive && !IsKeyboardFocusWithin)
-            MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+        if (manualRetry)
+            _readMessage = result.NeedsRetry ? "未能加载隐藏图标，可再次尝试。" : null;
+        UpdateStatus();
+        if (!_loadingHiddenIcons && IsActive && !IsKeyboardFocusWithin)
+            (_entryButtons.FirstOrDefault() ?? Refresh).Focus();
     }
 
     private void ShowCachedEntries()

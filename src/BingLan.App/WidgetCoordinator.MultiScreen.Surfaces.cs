@@ -75,9 +75,13 @@ public sealed partial class WidgetCoordinator
 
         var multiScreen = _state.MultiScreen ??= new MultiScreenState();
         var wasEnabled = multiScreen.IsEnabled;
+        var sourceLayout = MultiScreenHost.CurrentLayoutKey(connected);
+        var targetLayout = sourceLayout;
         if (!wasEnabled)
         {
             CaptureAll();
+            WindowScreenRecovery.BeginLayoutChange();
+            targetLayout = WindowScreenRecovery.RefreshProfile(independent: true).LayoutKey;
             if (multiScreen.RootMonitorKey is null)
             {
                 ScreenProfileAccessor.BindLegacyRootToScreen(_state, source.MonitorKey);
@@ -118,7 +122,7 @@ public sealed partial class WidgetCoordinator
 
             ScreenProfileAccessor.CopyScreenCardSettings(_state,
                 (sourceKey, source.WorkingArea, source.Dpi), (targetKey, target.WorkingArea, target.Dpi),
-                MultiScreenHost.CurrentLayoutKey(connected));
+                targetLayout, sourceLayout);
         }
         StoreScreenSurfacePreferences(multiScreen, target, targetPreferences with
         {
@@ -141,6 +145,8 @@ public sealed partial class WidgetCoordinator
         if (!wasEnabled)
         {
             ApplyDisplayRecovery();
+            if (!WindowScreenRecovery.SettleLayout(targetLayout))
+                OnDisplayLayoutChanged();
         }
         ApplyScreenSurfaceChanges();
         return "已复制主屏设置。此屏可单独调整。";
@@ -210,8 +216,7 @@ public sealed partial class WidgetCoordinator
         SyncMultiScreenRuntime();
         _topBar.Apply();
         _dock.Apply();
-        RefreshInformationCardVisibility();
-        ApplyDisplayRecovery();
+        WindowScreenRecovery.ArrangeCards(RefreshInformationCardVisibilityCore, ApplyDisplayRecovery);
         _edgeDock.ApplyAll();
         SaveNow();
         NotifyMultiScreenUiChanged(refreshComponentList: true);
@@ -220,8 +225,9 @@ public sealed partial class WidgetCoordinator
 
     private bool IsInformationCardSuppressed(string? screenKey, DesktopComponentKind kind)
     {
-        if (!ScreenProfileAccessor.IsMultiScreenEnabled(_state) || _gameModeActive
+        if (!ScreenProfileAccessor.IsMultiScreenEnabled(_state) || IsManualGameMode
             || DesktopModeRules.Detect(_state.Dock, _state.Taskbar) != DesktopMode.AppleStyle
+            || ScreenProfileAccessor.GetExperience(_state, screenKey).ActivePreset == DesktopLayoutPreset.Snow
             || (screenKey ?? _state.MultiScreen?.RootMonitorKey) is not { } monitorKey
             || !_topBar.IsRunningOnMonitor(monitorKey))
         {
@@ -231,7 +237,21 @@ public sealed partial class WidgetCoordinator
         return DesktopModeRules.TopBarDuplicatesCard(_state.TopBar.Modules, kind);
     }
 
-    private void RefreshInformationCardVisibility()
+    private void RefreshInformationCardVisibility() => RefreshCardLayout(RefreshInformationCardVisibilityCore);
+
+    private void RefreshCardLayout(Action refresh)
+    {
+        if (!UsesPhysicalDesktops || WindowScreenRecovery.IsLayoutTransitioning())
+        {
+            refresh();
+            return;
+        }
+
+        WindowScreenRecovery.ArrangeCards(refresh, GatherIndependentCards);
+        ApplyCardReservedEdges(WindowScreenRecovery.CurrentLayout());
+    }
+
+    private void RefreshInformationCardVisibilityCore()
     {
         if (!ScreenProfileAccessor.IsMultiScreenEnabled(_state))
         {

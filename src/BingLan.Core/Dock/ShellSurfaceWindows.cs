@@ -17,6 +17,12 @@ public static class ShellSurfaceWindows
     public static bool IsExplorer(string? processName) =>
         string.Equals(processName, "explorer", StringComparison.OrdinalIgnoreCase);
 
+    // Explorer can keep keyboard focus on the taskbar or its overflow after hiding it.
+    // Global shell menus do not depend on the taskbar's visible bounds.
+    public static bool IsOpenSystemMenu(SystemSurfaceKind kind, PixelRect bounds) =>
+        kind == SystemSurfaceKind.GlobalSystemMenu
+        || (kind is SystemSurfaceKind.Taskbar or SystemSurfaceKind.TaskbarPopup && bounds.HasArea);
+
     public static bool IsStartMenu(string className, string processName) =>
         (className == "Windows.UI.Core.CoreWindow"
             && (processName.Equals("StartMenuExperienceHost", StringComparison.OrdinalIgnoreCase)

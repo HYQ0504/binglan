@@ -26,7 +26,22 @@ internal sealed record SurfaceReport(string Source, int ProcessId, string Class,
 internal sealed record TrayReport(string Windows, int SessionId, bool Interactive, SurfaceReport[] Surfaces, int Actionable, string Limitation);
 internal sealed record TrayRead(TrayReport Report, TrayEntry[] Entries, uint ExplorerProcessId);
 internal sealed record TraySnapshot(uint ExplorerProcessId, TrayPanelEntry[] Entries, bool HasReadableOverflow = false,
-    bool HasOverflowReadError = false, string[]? UnmatchedRegisteredKeys = null, bool HasUnresolvedOverflowArtwork = false);
+    bool HasOverflowReadError = false, string[]? PendingRegistrationKeys = null, bool HasUnresolvedOverflowArtwork = false,
+    int RegisteredIconCount = 0)
+{
+    internal bool HasRegistrationShortfall => RegisteredIconCount > Entries.Length;
+    internal bool NeedsHiddenIcons => !HasReadableOverflow || HasRegistrationShortfall;
+    internal bool ShouldCheckHiddenIcons => NeedsHiddenIcons || PendingRegistrationKeys is { Length: > 0 };
+
+    // A persistent missing thumbnail should not prompt on every open after a manual load.
+    internal string[] HiddenIconKeys() => !ShouldCheckHiddenIcons && HasUnresolvedOverflowArtwork
+        ? MissingArtworkKeys().ToArray()
+        : PendingRegistrationKeys ?? [];
+
+    internal IEnumerable<string> MissingArtworkKeys() => Entries
+        .Where(entry => entry.Source == "existing-overflow" && entry.Thumbnail is null)
+        .Select(entry => "artwork:" + entry.Identity.RuntimeId);
+}
 
 internal sealed class TraySnapshotCache(Func<uint> readExplorerProcessId, Func<TraySnapshot?> readSnapshot)
 {
@@ -130,12 +145,13 @@ internal static class TrayReader
                     ownerPid,
                     artwork?.ExecutablePath);
             }
-            var overflow = read.Report.Surfaces.Where(surface => surface.Source == "existing-overflow"
-                && surface.ProcessId == read.ExplorerProcessId).ToArray();
-            var hasReadError = overflow.Any(surface => surface.Error is not null);
-            var isReadable = BingLan.Core.TopBar.TrayOverflowBootstrapRules.IsOverflowReadable(overflow.Length > 0, hasReadError);
+            var hasReadError = read.Report.Surfaces.Any(surface => surface.Source == "existing-overflow"
+                && surface.ProcessId == read.ExplorerProcessId && surface.Error is not null);
+            // Explorer can create the overflow HWND before publishing any actionable buttons.
+            var isReadable = BingLan.Core.TopBar.TrayOverflowBootstrapRules.IsOverflowReadable(
+                entries.Any(entry => entry.Source == "existing-overflow"), hasReadError);
             return new TraySnapshot(read.ExplorerProcessId, snapshot, isReadable, hasReadError,
-                artworkLoad.UnmatchedRegisteredKeys, artworkLoad.HasUnresolvedOverflowArtwork);
+                artworkLoad.PendingRegistrationKeys, artworkLoad.HasUnresolvedOverflowArtwork, artworkLoad.RegisteredIconCount);
         }
         catch (Exception exception) when (exception is ElementNotAvailableException or InvalidOperationException
             or COMException or ArgumentException or NotSupportedException or System.IO.IOException)
@@ -405,32 +421,16 @@ internal static class TrayReader
         return new ChildReport($"0x{window:X}", Native.ClassName(window), Native.IsWindowVisible(window), children.ToArray(), accessibleCount, error);
     }
 
-    /// <summary>
-    /// Attempts to directly click the unique tray icon belonging to <paramref name="targetProcessIds"/>
-    /// (for example QQ or a specific flashing account in dual WeChat) without opening the tray picker.
-    /// Re-verifies live process ownership before invoking, prepares silent taskbar input up-front when
-    /// full-hide is active, confirms a visible window actually appears (retrying once on a silent drop),
-    /// and returns <see langword="false"/> on ambiguity, unconfirmed wake, cancellation, or timeout so
-    /// callers cleanly fall back to the tray panel instead of leaving a dead click.
-    /// </summary>
-    internal static async Task<bool> TryInvokeUniqueByProcessIdsAsync(
-        IReadOnlySet<uint> targetProcessIds,
-        CancellationToken token = default,
-        bool confirmWindowShown = true)
+    // Both automatic and manual choices must verify the live button and confirm the window.
+    internal static async Task<bool> TryInvokeAppAsync(
+        TrayAppRequest request, TrayPanelEntry entry, IReadOnlySet<uint> targetProcessIds,
+        CancellationToken token, bool userSelected = false)
     {
-        if (targetProcessIds.Count == 0 || token.IsCancellationRequested)
-        {
-            return false;
-        }
+        if (targetProcessIds.Count == 0 || token.IsCancellationRequested) return false;
 
         try
         {
-            var matched = await ResolveVerifiedUniqueEntryAsync(targetProcessIds, token);
-            if (matched is null || token.IsCancellationRequested)
-            {
-                return false;
-            }
-
+            var classic = Windows10TrayOverflow.IsSupported;
             // Enable hidden taskbar input up-front when full-hide is active so Attempt 1 never
             // fires into a disabled Shell_TrayWnd and silently drops the click while returning S_OK.
             using var hiddenInput = await Services.ShellSurfaceService.PrepareHiddenTaskbarInputAsync();
@@ -439,9 +439,7 @@ internal static class TrayReader
                 return false;
             }
 
-            var maxAttempts = confirmWindowShown
-                ? BingLan.Core.Dock.TrayAppRevealRules.DirectTrayWakeMaxAttempts
-                : 1;
+            const int maxAttempts = BingLan.Core.Dock.TrayAppRevealRules.DirectTrayWakeMaxAttempts;
             for (var attempt = 1; attempt <= maxAttempts; attempt++)
             {
                 if (token.IsCancellationRequested)
@@ -450,15 +448,14 @@ internal static class TrayReader
                 }
 
                 GrantForegroundPermission(targetProcessIds);
-                var result = await InvokeAsync(
-                    matched.Identity,
-                    contextMenu: false,
-                    token,
-                    TrayPanelWindow.ActivateTrayAppAsync,
-                    matched).WaitAsync(TimeSpan.FromSeconds(3), token);
+                var result = classic
+                    ? await Windows10TrayOverflow.InvokeTargetAsync(request, entry, targetProcessIds, token, userSelected)
+                    : await InvokeAsync(entry.Identity, cancellation: token, verify: (live, buttons) =>
+                        request.Verify(entry, live, buttons, targetProcessIds, userSelected));
+                if (result == "owner-changed") return false;
 
-                var invoked = result == "invoked";
-                var shownHandle = invoked && confirmWindowShown
+                var invoked = result is "invoked" or "already-visible";
+                var shownHandle = invoked
                     ? await WaitForShownWindowAsync(
                         targetProcessIds,
                         BingLan.Core.Dock.TrayAppRevealRules.DirectTrayWakeConfirmTimeout,
@@ -467,7 +464,7 @@ internal static class TrayReader
 
                 if (BingLan.Core.Dock.TrayAppRevealRules.DidDirectTrayWakeSucceed(
                         invoked,
-                        verificationRequired: confirmWindowShown,
+                        verificationRequired: true,
                         windowAppeared: shownHandle != 0))
                 {
                     if (shownHandle != 0)
@@ -477,7 +474,7 @@ internal static class TrayReader
                     return true;
                 }
 
-                if (!BingLan.Core.Dock.TrayAppRevealRules.ShouldRetryDirectTrayWake(
+                if (attempt >= maxAttempts || !BingLan.Core.Dock.TrayAppRevealRules.ShouldRetryDirectTrayWake(
                         attempt,
                         windowAppeared: shownHandle != 0,
                         cancelled: token.IsCancellationRequested))
@@ -485,20 +482,20 @@ internal static class TrayReader
                     return false;
                 }
 
+                if (classic)
+                {
+                    // A collapsed icon may have no rectangle until Explorer shows the overflow.
+                    if (result is "no-visible-button" or "unresolved-owner")
+                    {
+                        if (!await Windows10TrayOverflow.TryOpenAsync(token)) return false;
+                    }
+                    else if (!invoked && result != "element-unavailable") return false;
+                }
                 await Task.Delay(BingLan.Core.Dock.TrayAppRevealRules.DirectTrayWakeRetryDelay, token);
-                if (confirmWindowShown
-                    && Dock.WindowCommandService.FindShownWindow(targetProcessIds) is var lateShown and not 0)
+                if (Dock.WindowCommandService.FindShownWindow(targetProcessIds) is var lateShown and not 0)
                 {
                     await Dock.WindowCommandService.EnsureRevealedWindowFocusedAsync(lateShown, token);
                     return true;
-                }
-                if (result is ("element-unavailable" or "invoke-unavailable"))
-                {
-                    matched = await ResolveVerifiedUniqueEntryAsync(targetProcessIds, token);
-                    if (matched is null)
-                    {
-                        return false;
-                    }
                 }
             }
 
@@ -508,39 +505,6 @@ internal static class TrayReader
         {
             return false;
         }
-    }
-
-    private static async Task<TrayPanelEntry?> ResolveVerifiedUniqueEntryAsync(
-        IReadOnlySet<uint> targetProcessIds,
-        CancellationToken token)
-    {
-        var snapshot = await ReadSnapshotAsync().WaitAsync(TimeSpan.FromSeconds(2), token);
-        if (snapshot is not { Entries.Length: > 0 } || token.IsCancellationRequested)
-        {
-            return null;
-        }
-
-        var candidates = snapshot.Entries
-            .Select((entry, index) => new BingLan.Core.TopBar.TrayAttentionCandidate(index, entry.OwnerProcessId, entry.ExecutablePath))
-            .ToArray();
-        var targetIndex = BingLan.Core.TopBar.TrayAttentionMatchRules.FindUniqueTargetIndex(candidates, targetProcessIds);
-        if (targetIndex < 0)
-        {
-            return null;
-        }
-
-        var matched = snapshot.Entries[targetIndex];
-        var verified = await Task.Run(() =>
-        {
-            if (token.IsCancellationRequested || !IsCurrentExplorer(matched.Identity.ExplorerProcessId))
-            {
-                return false;
-            }
-            var live = SelectSnapshotEntries(Read());
-            var fresh = live?.FirstOrDefault(candidate => candidate.Identity == matched.Identity);
-            return fresh is not null && TrayIconArtwork.VerifyEntryBelongsToProcesses(fresh, targetProcessIds);
-        }, token).WaitAsync(TimeSpan.FromSeconds(2), token);
-        return verified && !token.IsCancellationRequested ? matched : null;
     }
 
     private static void GrantForegroundPermission(IReadOnlySet<uint> targetProcessIds)
@@ -586,7 +550,8 @@ internal static class TrayReader
         CancellationToken cancellation = default,
         Func<TrayActivationOwner, CancellationToken, Task<bool?>>? activateApp = null,
         TrayPanelEntry? displayedEntry = null,
-        TrayMenuAnchor? menuAnchor = null)
+        TrayMenuAnchor? menuAnchor = null,
+        Func<TrayEntry, TrayEntry[], bool>? verify = null)
         => RunActionAsync(async token =>
         {
             TrayContextMenuPlacement.CancelPending();
@@ -596,6 +561,7 @@ internal static class TrayReader
                 var currentEntries = Read().Entries;
                 var fresh = currentEntries.SingleOrDefault(entry => entry.Identity == identity);
                 if (fresh is null || token.IsCancellationRequested) return "element-unavailable";
+                if (verify is not null && !verify(fresh, currentEntries)) return "owner-changed";
                 var element = fresh.Element;
                 int[]? runtimeId = null;
                 if (element is not null)
@@ -647,7 +613,7 @@ internal static class TrayReader
             {
                 return exception.GetType().Name;
             }
-        }, cancellation, OperationTimeout);
+        }, cancellation, verify is null ? OperationTimeout : TimeSpan.FromSeconds(3));
 
     internal static Task<string> RunActionAsync(
         Func<CancellationToken, Task<string>> action, CancellationToken cancellation, TimeSpan timeout)

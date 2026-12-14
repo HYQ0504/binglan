@@ -43,7 +43,7 @@ internal sealed class DockMinimizeFlight : Window
 
         _chip = new Border
         {
-            CornerRadius = new CornerRadius(18),
+            CornerRadius = new CornerRadius(16),
             BorderThickness = new Thickness(1),
             Background = new SolidColorBrush(Color.FromArgb(235, 250, 253, 255)),
             BorderBrush = new SolidColorBrush(Color.FromArgb(110, 186, 218, 236)),

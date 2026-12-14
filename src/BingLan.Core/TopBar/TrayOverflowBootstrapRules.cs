@@ -9,58 +9,72 @@ public enum TrayOverflowBootstrapDecision
 
 public readonly record struct TrayExplorerInstance(uint ProcessId, long? StartedUtcTicks);
 
+public sealed record TrayOverflowAttempt(TrayExplorerInstance Explorer, IReadOnlySet<string> Keys, bool NeedsRetry)
+{
+    public bool Covers(TrayExplorerInstance explorer, IReadOnlyCollection<string> currentKeys, bool missingButtons) =>
+        Explorer.ProcessId == explorer.ProcessId
+        && (Explorer.StartedUtcTicks is null || explorer.StartedUtcTicks is null
+            || Explorer.StartedUtcTicks == explorer.StartedUtcTicks)
+        && (NeedsRetry || !missingButtons)
+        && (currentKeys.Count == 0 ? Keys.Count == 0 : Keys.IsSupersetOf(currentKeys));
+}
+
 public static class TrayOverflowBootstrapRules
 {
     public static TrayOverflowBootstrapDecision Decide(
         TrayExplorerInstance explorer, bool hasReadableOverflow, bool? hasChevron,
-        TrayExplorerInstance? lastAttempt, bool manualRetry, bool hasOverflowReadError = false,
-        bool taskbarHidden = false, bool hasNewUnmatchedRegisteredIcons = false)
+        bool manualRetry, bool hasOverflowReadError = false,
+        bool taskbarHidden = false, bool hasMissingRegisteredIcons = false, bool? previousAttemptNeedsRetry = null)
     {
-        if (hasReadableOverflow && !hasNewUnmatchedRegisteredIcons) return TrayOverflowBootstrapDecision.Skip;
-        if (explorer.ProcessId == 0)
-            return manualRetry || hasOverflowReadError || hasChevron is null
+        if (hasReadableOverflow && !hasMissingRegisteredIcons) return TrayOverflowBootstrapDecision.Skip;
+        if (!manualRetry && previousAttemptNeedsRetry is { } retry)
+            return retry ? TrayOverflowBootstrapDecision.OfferRetry : TrayOverflowBootstrapDecision.Skip;
+        if (explorer.ProcessId == 0 || hasChevron == false)
+            return manualRetry || hasOverflowReadError || hasMissingRegisteredIcons || hasChevron is null
                 ? TrayOverflowBootstrapDecision.OfferRetry
                 : TrayOverflowBootstrapDecision.Skip;
-        var sameExplorerAttempt = lastAttempt is { } previous && previous.ProcessId == explorer.ProcessId
-            && (previous.StartedUtcTicks is null || explorer.StartedUtcTicks is null
-                || previous.StartedUtcTicks == explorer.StartedUtcTicks);
-        if (hasChevron == false)
-            return manualRetry || hasOverflowReadError
-                ? TrayOverflowBootstrapDecision.OfferRetry
-                : TrayOverflowBootstrapDecision.Skip;
-        // When the taskbar is fully hidden, automatic syncing is allowed because the
-        // overflow opens with taskbar input enabled rather than revealing the bar.
-        // An unknown chevron state falls back to offering retry, except for a manual
-        // retry while the taskbar is fully hidden.
-        if (hasChevron is null && !(taskbarHidden && manualRetry))
-            return TrayOverflowBootstrapDecision.OfferRetry;
-        if (!manualRetry && sameExplorerAttempt && !hasNewUnmatchedRegisteredIcons)
+        // Full hide can disable the taskbar's accessibility tree until input is enabled.
+        if (hasChevron is null && !taskbarHidden)
             return TrayOverflowBootstrapDecision.OfferRetry;
         return TrayOverflowBootstrapDecision.Attempt;
     }
 
-    public static bool HasNewUnmatchedRegisteredIcons(
-        IReadOnlyCollection<string> currentUnmatched, IReadOnlySet<string>? syncedKeys)
+    // Only count coverage here. Ambiguous labels must never decide which app receives a click.
+    // At most 128 buttons per snapshot, which also bounds the depth of an augmenting path.
+    public static string[] PendingRegistrationKeys(IEnumerable<string> liveKeys, IReadOnlyList<string[]> candidates)
     {
-        if (currentUnmatched.Count == 0) return false;
-        if (syncedKeys is null || syncedKeys.Count == 0) return true;
-        foreach (var key in currentUnmatched)
-            if (!syncedKeys.Contains(key)) return true;
-        return false;
+        var covered = new Dictionary<string, int>(StringComparer.Ordinal);
+        bool Assign(int button, HashSet<string> visited)
+        {
+            foreach (var key in candidates[button])
+            {
+                if (!visited.Add(key)) continue;
+                if (covered.TryGetValue(key, out var other) && !Assign(other, visited)) continue;
+                covered[key] = button;
+                return true;
+            }
+            return false;
+        }
+
+        for (var i = 0; i < candidates.Count; i++) Assign(i, new HashSet<string>(StringComparer.Ordinal));
+        return liveKeys.Except(covered.Keys, StringComparer.Ordinal).ToArray();
     }
 
-    /// <summary>
-    /// Whether a panel that did not sync should show the retry link: when the hidden icons
-    /// could not be read, or new ones wait for the user because the taskbar is fully hidden.
-    /// </summary>
-    public static bool ShowsRetryWithoutSync(
-        bool hasReadableOverflow, bool taskbarHidden, bool hasNewUnmatchedRegisteredIcons) =>
-        !hasReadableOverflow || taskbarHidden && hasNewUnmatchedRegisteredIcons;
+    public static bool IsOverflowReadable(bool hasButtons, bool hasReadError) => hasButtons && !hasReadError;
 
-    public static bool IsOverflowReadable(bool hasSurface, bool hasReadError) => hasSurface && !hasReadError;
+    public static bool WasInterrupted(string result) => result is "focus-changed" or "cancelled" or "busy";
 
-    public static bool NeedsRetry(bool nativeOverflowClosed, bool readSameExplorer, bool hasReadableOverflow) =>
-        !nativeOverflowClosed || !readSameExplorer || !hasReadableOverflow;
+    public static bool NeedsRetry(bool nativeOverflowClosed, bool readSameExplorer, bool buttonsReady,
+        string result, bool unverifiedRegistrations, bool hasUnresolvedArtwork = false)
+    {
+        if (!nativeOverflowClosed || !readSameExplorer || !buttonsReady) return true;
+        return result switch
+        {
+            "opened" or "no-chevron" => false,
+            "pending" or "toggle-unconfirmed" => unverifiedRegistrations || hasUnresolvedArtwork,
+            _ => true
+        };
+    }
 
     public static bool CanRestoreFocus(nint panel, nint foreground, bool shellHasFocus, bool userSwitchedAway) =>
         panel != 0 && !userSwitchedAway && (foreground == panel || shellHasFocus);

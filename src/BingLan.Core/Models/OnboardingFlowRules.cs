@@ -39,22 +39,19 @@ public static class OnboardingFlowRules
     public static bool ShouldBlockInitialDesktopSurfaces(bool showOnboarding, bool onboardingCompleted) =>
         showOnboarding && !onboardingCompleted;
 
+    // A fresh portable copy can offer startup; an existing Windows choice is retained.
+    public static bool? InitialStartupEnabled(
+        bool isMandatory, bool isInstalled, bool? current, bool hasExistingChoice = false) =>
+        current.HasValue && isMandatory && !isInstalled && !hasExistingChoice ? true : current;
+
     /// <summary>
     /// Dock starter apps are only offered when the chosen desktop mode displays the Dock.
     /// </summary>
     public static bool IncludesDockStarterApps(DesktopMode mode) =>
         mode != DesktopMode.WindowsNative;
 
-    /// <summary>
-    /// Aligns the initial layout preset with the chosen desktop mode so step 1 and step 4
-    /// never contradict each other.
-    /// </summary>
-    public static DesktopLayoutPreset RecommendedPresetForMode(DesktopMode mode) => mode switch
-    {
-        DesktopMode.AppleStyle => DesktopLayoutPreset.TransparentApple,
-        DesktopMode.IceBlueHybrid => DesktopLayoutPreset.QuietInformation,
-        _ => DesktopLayoutPreset.QuietInformation
-    };
+    /// <summary>The card layout the guide starts every desktop mode with.</summary>
+    public const DesktopLayoutPreset DefaultPreset = DesktopLayoutPreset.Snow;
 
     public static string GetStepTitle(OnboardingStep step, DesktopMode mode) => step switch
     {

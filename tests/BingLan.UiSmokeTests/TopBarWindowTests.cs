@@ -233,7 +233,7 @@ internal static class TopBarWindowTests
                 monitor.Bounds.Top + monitor.Bounds.Height / 2 - 240,
                 640, 480, NativeMethods.SwpNoZOrder | NativeMethods.SwpNoActivate), "无法放置测试应用");
             const int maximize = 3;
-            Assert(DockNativeMethods.ShowWindowAsync(window, maximize), "无法最大化测试应用");
+            Assert(NativeMethods.ShowWindowAsync(window, maximize), "无法最大化测试应用");
             Assert(WaitUntil(pump, () => DockNativeMethods.IsZoomed(window)
                 && DockNativeMethods.MonitorFromWindow(window, DockNativeMethods.MonitorDefaultToNearest) == monitor.MonitorHandle),
                 "测试应用未在顶栏所在屏幕最大化");
@@ -247,7 +247,7 @@ internal static class TopBarWindowTests
             CheckFlyouts("正常最大化");
             CheckSmartHide();
 
-            Assert(DockNativeMethods.ShowWindowAsync(window, DockNativeMethods.SwRestore), "无法还原测试应用");
+            Assert(NativeMethods.ShowWindowAsync(window, DockNativeMethods.SwRestore), "无法还原测试应用");
             Assert(WaitUntil(pump, () => !DockNativeMethods.IsZoomed(window)), "测试应用未还原");
             const int overlapPixels = 12;
             Assert(NativeMethods.SetWindowPos(window, 0, monitor.Bounds.Left, barRect.Bottom - overlapPixels,
@@ -481,6 +481,7 @@ internal static class TopBarWindowTests
             PowerDialogAvailableWithoutBattery(ShowForInteraction, pump);
             SurfacePaintsGlass(ShowForInteraction, pump);
             ReservedModeClearsSmartHideAppearance();
+            KeepTrayUntilTaskbarRestored(pump);
             ForegroundTickClosesBarOnLostMonitor(pump);
             TodoFlyoutShowsItemsAndCloses(ShowForInteraction, pump);
             CapsuleExpandsWithinItsSurface(ShowForInteraction, pump);
@@ -492,6 +493,7 @@ internal static class TopBarWindowTests
             RateDigitsDoNotShiftSearchEntry(ShowForInteraction, pump);
             SearchEntrySitsAtBarCentre(ShowForInteraction, pump);
             CustomModuleOrderUpdatesLayout(ShowForInteraction, pump);
+            AppMenuFollowsVisibilityAndPosition(ShowForInteraction, pump);
             PeripheralBatteryReadoutAndRefresh(ShowForInteraction, pump);
             PeripheralBatterySettingsPath(pump);
             EverythingProtocolAndFallback(pump);
@@ -523,6 +525,35 @@ internal static class TopBarWindowTests
                 throw;
             }
         }
+    }
+
+    private static void KeepTrayUntilTaskbarRestored(Action pump)
+    {
+        var state = BarState();
+        state.VisibilityMode = TopBarVisibilityMode.SmartHide;
+        var pending = true;
+        using var sampler = new WindowsPerformanceSamplingService();
+        using var host = new TopBarHost(state, new DesktopStyleState(), new FakeEnvironment(), sampler,
+            message => throw new InvalidOperationException(message))
+        {
+            IsTaskbarRestorePending = () => pending
+        };
+        host.Apply();
+        pump();
+        Assert(host.HasWindow, "测试开始时应有顶栏窗口");
+
+        state.IsEnabled = false;
+        host.Apply();
+        host.Apply();
+        Assert(host.HasWindow && host.IsCloseDeferred, "恢复任务栏期间重复应用设置也应保留顶栏");
+        state.IsEnabled = true;
+        host.Apply();
+        Assert(host.HasWindow && !host.IsCloseDeferred, "切回苹果式应取消关闭顶栏");
+        state.IsEnabled = false;
+        host.Apply();
+        pending = false;
+        host.Apply();
+        Assert(!host.HasWindow && !host.IsCloseDeferred, "任务栏恢复成功后按新方案关闭顶栏");
     }
 
     internal static void SearchPopupIgnoresStaleDeactivation(Action pump)
@@ -656,6 +687,8 @@ internal static class TopBarWindowTests
             var deadline = Stopwatch.StartNew();
             while (environment.PeripheralAutomaticRefreshes == 0 && deadline.Elapsed < TimeSpan.FromSeconds(7))
             {
+                // Another window can make the smart bar hide; the refresh is promised only while it shows.
+                if (!bar.IsVisible) show(bar);
                 Thread.Sleep(20);
                 pump();
             }
@@ -963,7 +996,9 @@ internal static class TopBarWindowTests
             previousInk.SetValue(bar, true);
             bar.RefreshAppearance();
             Assert(bar.Surface.Background is SolidColorBrush overlapBrush && overlapBrush.Color == configuredBackground
-                && !bar.IsAcrylicSurface && bar.UsesDarkInk && bar.ModuleHeader.Effect is not null,
+                && !bar.IsAcrylicSurface && bar.UsesDarkInk && bar.InkShadow is not null
+                && bar.LeftModules.Children.Cast<UIElement>().Concat(bar.RightModules.Children.Cast<UIElement>())
+                    .All(module => module.Effect == bar.InkShadow),
                 "智能隐藏覆盖浅色应用时，白色 0% 顶栏应保留清透并使用带阴影的深色文字");
 
             state.SurfaceColor = "#214365";
@@ -987,7 +1022,7 @@ internal static class TopBarWindowTests
             bar.RefreshAppearance();
 
             var canReserveTop = TopBarReserveRules.ShouldReserve(true, false, monitor.Bounds,
-                DockAppBarController.GetLiveWorkingArea(monitor),
+                MonitorCatalog.GetLiveWorkingArea(monitor),
                 TaskbarEdgeGuard.GetNativeTaskbarLayout(monitor.Bounds)?.Edge == DockEdge.Top);
             state.VisibilityMode = TopBarVisibilityMode.ReserveTopEdge;
             bar.ApplyState();
@@ -1003,6 +1038,47 @@ internal static class TopBarWindowTests
             Assert(overlap.GetValue(bar) is false && dwell.GetValue(bar) is null
                 && sample.GetValue(bar) is null && !bar.UsesDarkInk,
                 "切换预留模式后应清除覆盖状态、唤出停留时间和旧背景采样");
+        }
+        finally
+        {
+            bar.Close();
+        }
+    }
+
+    /// <summary>Lays the bar out without showing it: every module's content must sit on one centre line.</summary>
+    internal static void ModulesShareOneCenterLine()
+    {
+        var state = BarState();
+        using var sampler = new WindowsPerformanceSamplingService();
+        var bar = new TopBarWindow(state, new DesktopStyleState(), new FakeEnvironment(), sampler, ownsGlobalEvents: false);
+        try
+        {
+            // One window for all heights: changing the height does not rebuild the modules.
+            foreach (var height in new[] { 28d, 32d, 24d, 48d })
+            {
+                state.Height = height;
+                bar.ApplyState();
+                bar.Surface.Measure(new Size(2400, height));
+                bar.Surface.Arrange(new Rect(0, 0, 2400, height));
+                bar.Surface.UpdateLayout();
+                var centers = bar.LeftModules.Children.Cast<UIElement>().Concat(bar.RightModules.Children.Cast<UIElement>())
+                    .Select(module => module switch
+                    {
+                        Button button => (Name: AutomationProperties.GetName(button), Content: button.Content as FrameworkElement),
+                        Border border => (Name: AutomationProperties.GetName(border), Content: border.Child as FrameworkElement),
+                        _ => (Name: string.Empty, Content: null)
+                    })
+                    .Where(module => module.Content is { ActualHeight: > 0 })
+                    .Select(module => (module.Name, Center: module.Content!.TranslatePoint(
+                        new Point(0, module.Content.ActualHeight / 2), bar.Surface).Y))
+                    .ToList();
+                Assert(centers.Any(module => module.Name == "天气模块") && centers.Any(module => module.Name == "性能模块"),
+                    "对齐检查应同时包含天气与性能模块");
+                Assert(centers.All(module => Math.Abs(module.Center - height / 2) <= 1d)
+                    && centers.Max(module => module.Center) - centers.Min(module => module.Center) <= 0.75d,
+                    $"顶栏高 {height} 时各模块应在同一条中线上："
+                    + string.Join("，", centers.Select(module => $"{module.Name} {module.Center:0.##}")));
+            }
         }
         finally
         {
@@ -1198,6 +1274,8 @@ internal static class TopBarWindowTests
         try
         {
             var clock = ButtonByName(bar, "时间日期模块");
+            environment.ShowSeconds = true;
+            bar.RefreshClock();
             Invoke(clock);
             pump();
             var calendar = bar.ClockFlyout;
@@ -1208,6 +1286,9 @@ internal static class TopBarWindowTests
             var calendarTexts = DescendantTextBlocks(calendar.Child)
                 .Select(text => text.Text)
                 .ToList();
+            Assert(clock.Content is TextBlock clockText && clockText.Text.Count(c => c == ':') == 2
+                && calendarTexts.Any(text => text.Count(c => c == ':') == 2),
+                "顶栏与月历浮层应同时显示秒");
             var today = DateTime.Now;
             Assert(calendarTexts.Any(text =>
                     text.Contains(today.Year + "年") && text.Contains(today.Month + "月")
@@ -1771,8 +1852,11 @@ internal static class TopBarWindowTests
             pump();
             var leftModules = (FrameworkElement)bar.FindName("LeftModules");
             var rightModules = (FrameworkElement)bar.FindName("RightModules");
-            var barLeft = bar.PointToScreen(new Point(0, 0)).X;
-            var barRight = bar.PointToScreen(new Point(bar.ActualWidth, 0)).X;
+            // A window in front of the bar can make it clear that window's caption buttons;
+            // the entry is centred in the area that remains.
+            var surface = (FrameworkElement)bar.FindName("Surface");
+            var barLeft = surface.PointToScreen(new Point(0, 0)).X;
+            var barRight = surface.PointToScreen(new Point(surface.ActualWidth, 0)).X;
             var entryLeft = entry.PointToScreen(new Point(0, 0)).X;
             var entryRight = entry.PointToScreen(new Point(entry.ActualWidth, 0)).X;
             var leftEdge = leftModules.PointToScreen(new Point(leftModules.ActualWidth, 0)).X;
@@ -1785,7 +1869,7 @@ internal static class TopBarWindowTests
                 $"居中搜索入口不得侵入左右模块区域：入口 [{entryLeft}, {entryRight}]，左边界 {leftEdge}，右边界 {rightEdge}");
 
             // Asymmetric wider left side must shrink the centered button by the tighter side's room without overlap.
-            leftModules.MinWidth = Math.Max(rightModules.ActualWidth + 100d, (bar.ActualWidth - 160d) / 2d);
+            leftModules.MinWidth = Math.Max(rightModules.ActualWidth + 100d, (surface.ActualWidth - 160d) / 2d);
             pump();
             Assert(entry.Visibility == Visibility.Visible && entry.ActualWidth < TopBarSearchRules.DefaultCenteredEntryWidth,
                 "一侧模块较宽时居中搜索入口应按对称净空收缩");
@@ -1803,6 +1887,51 @@ internal static class TopBarWindowTests
             pump();
             Assert(entry.Visibility == Visibility.Collapsed,
                 "对称净空不足最小宽度时应临时隐藏搜索入口以避免遮挡侧栏模块");
+        }
+        finally
+        {
+            bar.Close();
+            pump();
+        }
+    }
+
+    private static void AppMenuFollowsVisibilityAndPosition(Action<Window> show, Action pump)
+    {
+        var state = BarState();
+        state.VisibilityMode = TopBarVisibilityMode.SmartHide;
+        using var sampler = new WindowsPerformanceSamplingService();
+        var bar = new TopBarWindow(state, new DesktopStyleState(), new FakeEnvironment(), sampler);
+        show(bar);
+        try
+        {
+            pump();
+            var left = (StackPanel)bar.FindName("LeftModules");
+            var right = (StackPanel)bar.FindName("RightModules");
+            var menu = ElementByName(bar, "冰蓝桌面菜单");
+            Assert(ReferenceEquals(menu.Parent, left) && left.Children.IndexOf(menu) == 0,
+                "默认菜单按钮应位于左侧最前");
+
+            var rightOrder = TopBarRules.ResolveOrder(state).Right;
+            state.AppMenuSide = TopBarModuleSide.Right;
+            state.AppMenuIndex = rightOrder.ToList().IndexOf(TopBarModuleKind.Clock);
+            bar.ApplyState();
+            pump();
+            menu = ElementByName(bar, "冰蓝桌面菜单");
+            var clock = ElementByName(bar, "时间日期模块");
+            Assert(ReferenceEquals(menu.Parent, right) && right.Children.IndexOf(menu) + 1 == right.Children.IndexOf(clock),
+                "选择时钟之前时菜单按钮应跟随位置移至右侧");
+
+            state.ShowAppMenuButton = false;
+            bar.ApplyState();
+            pump();
+            Assert(!left.Children.OfType<FrameworkElement>().Concat(right.Children.OfType<FrameworkElement>())
+                .Any(element => AutomationProperties.GetName(element) == "冰蓝桌面菜单"),
+                "关闭菜单按钮后两侧都不应保留入口");
+            state.ShowAppMenuButton = true;
+            bar.ApplyState();
+            pump();
+            Assert(ReferenceEquals(ElementByName(bar, "冰蓝桌面菜单").Parent, right),
+                "重新开启菜单按钮应保留右侧位置");
         }
         finally
         {
@@ -2096,6 +2225,7 @@ internal static class TopBarWindowTests
         public void ForceRefreshPeripheralBattery() => PeripheralRefreshes++;
 
         public bool Use24HourClock => true;
+        public bool ShowSeconds { get; set; }
 
         public WeatherSnapshot? ReadWeather() => Weather;
 

@@ -56,6 +56,9 @@ internal sealed class TopBarHost : IDisposable
 
     internal Func<IReadOnlyDictionary<string, ScreenSurfacePreferences>?>? ReadScreenPreferences { get; set; }
 
+    internal Func<bool>? IsTaskbarRestorePending { get; set; }
+    internal bool IsCloseDeferred { get; private set; }
+
     internal Func<MonitorSnapshot, int?>? ResolveBottomDockTop { get; set; }
 
     internal void RefreshPeripheralBattery()
@@ -155,6 +158,32 @@ internal sealed class TopBarHost : IDisposable
     internal bool IsSuppressedBy(string reason) =>
         !string.IsNullOrEmpty(reason) && _suppressReasons.Contains(reason);
 
+    /// <summary>定制版沿用核心层的枚举原因，内部映射到与官方一致的字符串键。</summary>
+    internal bool IsSuppressedBy(Core.TopBar.TopBarSuppressionReason reason) =>
+        IsSuppressedBy(ReasonKey(reason));
+
+    internal void SetSuppressed(Core.TopBar.TopBarSuppressionReason reason, bool suppressed) =>
+        SetSuppressed(ReasonKey(reason), suppressed);
+
+    /// <summary>当前生效的抑制原因（供只关心单一原因的旧调用点使用）。</summary>
+    internal Core.TopBar.TopBarSuppressionReason SuppressionReasons
+    {
+        get
+        {
+            var result = Core.TopBar.TopBarSuppressionReason.None;
+            if (_suppressReasons.Contains("gameMode")) result |= Core.TopBar.TopBarSuppressionReason.GameMode;
+            if (_suppressReasons.Contains("desktopIcons")) result |= Core.TopBar.TopBarSuppressionReason.DesktopIconsVisible;
+            return result;
+        }
+    }
+
+    private static string ReasonKey(Core.TopBar.TopBarSuppressionReason reason) => reason switch
+    {
+        Core.TopBar.TopBarSuppressionReason.GameMode => "gameMode",
+        Core.TopBar.TopBarSuppressionReason.DesktopIconsVisible => "desktopIcons",
+        _ => string.Empty
+    };
+
     /// <summary>
     /// 按原因请求隐藏或恢复顶栏。多个原因同时成立时顶栏保持隐藏，
     /// 只有全部原因解除后才恢复，避免两处逻辑互相覆盖。
@@ -178,7 +207,8 @@ internal sealed class TopBarHost : IDisposable
     internal void Apply()
     {
         if (_disposed || _applying) return;
-        if (_suppressReasons.Count > 0)
+IsCloseDeferred = false;
+        if (IsSuppressed)
         {
             Close();
             AvailabilityChanged?.Invoke();
@@ -191,6 +221,12 @@ internal sealed class TopBarHost : IDisposable
             var targets = SurfaceMonitorTargetResolver.ResolveTargets(
                 _state.MonitorKey, _state.IsEnabled,
                 ReadScreenPreferences?.Invoke(), preferences => preferences.TopBarEnableMode);
+            // A preset can disable the last tray entry before Explorer has restored its own.
+            if (targets.Count == 0 && HasWindow && IsTaskbarRestorePending?.Invoke() == true)
+            {
+                IsCloseDeferred = true;
+                return;
+            }
             var desired = targets.Select(target => target.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var key in _windows.Keys.Where(key => !desired.Contains(key)).ToArray())
             {

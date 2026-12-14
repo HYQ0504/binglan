@@ -169,6 +169,32 @@ internal static class Program
             failures.ForEach(Console.Error.WriteLine);
             return failures.Count == 0 ? 0 : 1;
         }
+        if (Environment.GetCommandLineArgs().Contains("--file-box-selection-tests"))
+        {
+            Run("分组盒 Ctrl/Shift 多选与选中保持", TestFileBoxMultiSelect, failures);
+            failures.ForEach(Console.Error.WriteLine);
+            return failures.Count == 0 ? 0 : 1;
+        }
+        if (Environment.GetCommandLineArgs().Contains("--shell-surface-tests"))
+        {
+            Run("系统入口选择与 Dock 开始菜单开关", () => ShellSurfaceTests.Run(ShowAndPump, Pump, PumpUntil), failures);
+            failures.ForEach(Console.Error.WriteLine);
+            return failures.Count == 0 ? 0 : 1;
+        }
+        if (Environment.GetCommandLineArgs().Contains("--first-run-tests"))
+        {
+            Run("首次引导完成后每种卡片只有一张", FirstRunCardsTests.Run, failures);
+            Run("作者同款应用与撤销", AuthorLookWindowTests.Run, failures);
+            Run("展开待办时隐藏被盖住的卡片", TodoUnfoldTests.Run, failures);
+            failures.ForEach(Console.Error.WriteLine);
+            return failures.Count == 0 ? 0 : 1;
+        }
+        if (Environment.GetCommandLineArgs().Contains("--frosted-card-tests"))
+        {
+            Run("磨砂卡片底图跟随位置并可退回半透明", FrostedCardTests.Run, failures);
+            failures.ForEach(Console.Error.WriteLine);
+            return failures.Count == 0 ? 0 : 1;
+        }
         if (Environment.GetCommandLineArgs().Contains("--multi-screen-tests"))
         {
             Run("多屏档案、旧档迁移、混合缩放和拓扑恢复", () => MultiScreenUiTests.Run(ShowAndPump, Pump), failures);
@@ -278,6 +304,10 @@ internal static class Program
         Run("今日待办字体覆盖列表、周历、当日浮层与编辑窗", TestTodoFontFamily, failures);
         Run("今日待办字号缩放与字体跟随设置页", TestTodoFontScaleFollowsSetting, failures);
         Run("周历与底部统计跟随文字颜色，当日浮层保持固定配色", TestTodoTextColorFollowsAppearance, failures);
+        Run("磨砂卡片底图跟随位置并可退回半透明", FrostedCardTests.Run, failures);
+        Run("首次引导完成后每种卡片只有一张", FirstRunCardsTests.Run, failures);
+        Run("作者同款应用与撤销", AuthorLookWindowTests.Run, failures);
+        Run("展开待办时隐藏被盖住的卡片", TodoUnfoldTests.Run, failures);
         Run("新建与启动时待办卡立即使用组件外观", TestTodoTakesComponentLookOnCreate, failures);
         Run("组件设置隐藏不生效的信息密度与字体选项", TestComponentEditorHidesUnusedOptions, failures);
         Run("逐像素透明 HWND 与单一可调圆角", TestUnifiedCornerAndSettings, failures);
@@ -389,7 +419,11 @@ internal static class Program
         Run("内存优化回归：动态缓存、图标去重、待办共享菜单与懒加载", () => MemoryOptimizationTests.Run(ShowAndPump, Pump, PumpUntil), failures);
         Run("便签尺寸输入后自动生效", TestAppearancePanelSizeAppliesOnItsOwn, failures);
         Run("首次使用引导完成时应用设置，重开引导只应用改动", TestOnboardingWizard, failures);
+        Run("开机启动受限时引导可完成，设置显示实际状态", TestStartupAccessFailure, failures);
         Run("卡片拖动吸附到相邻卡片且不会被系统吸附成半屏", () => SnapMoveTests.Run(ShowAndPump, Pump), failures);
+        Run("远程桌面与本机控制台的切换事件", DisplaySessionTests.TestConnectionReasons, failures);
+        Run("隐藏切屏后重新显示和信息卡刷新顺序", DisplaySessionTests.TestCardRecovery, failures);
+        Run("切屏期间修改尺寸保留目标屏位置和缩放", DisplaySessionTests.TestResizeDuringDisplayChange, failures);
         Run("显示器排列切换后卡片回到该排列下的位置", () => DisplayLayoutWindowTests.Run(ShowAndPump, Pump), failures);
         Run("多屏独立卡片方案、负Y混合DPI落点、跨屏迁移与热拔插彻底销毁", () => MultiScreenUiTests.Run(ShowAndPump, Pump), failures);
         Run("Dock 隐藏把手的窗口样式、拖动与显隐", () => DockHandleTests.Run(ShowAndPump, Pump), failures);
@@ -400,6 +434,7 @@ internal static class Program
         Run("界面卡顿写入本地日志：卡住时的任务与恢复时长", () => UiDiagnosticsTests.Run(Pump, PumpUntil), failures);
         Run("Dock 最大化状态钩子的过滤与即时通知", () => MaximizeStateWatcherTests.Run(ShowAndPump, Pump, PumpUntil), failures);
         Run("顶端信息条的窗口样式、模块与点击深链", () => TopBarWindowTests.Run(Pump), failures);
+        Run("顶栏各模块在不同高度下垂直对齐", TopBarWindowTests.ModulesShareOneCenterLine, failures);
         Run("顶栏搜索重新激活后忽略排队的失焦关闭", () => TopBarWindowTests.SearchPopupIgnoresStaleDeactivation(Pump), failures);
         Run("Explorer 图标查询超时不积压重复调用", BugFixRegressionTests.TestDesktopVisibilityTimeoutKeepsShellSerialized, failures);
         Run("文件盒旧批次不能覆盖手动刷新的图标", FileTileProbeTests.Run, failures);
@@ -1878,7 +1913,7 @@ internal static class Program
             ShowAndPump(target);
             var sourceHandle = new WindowInteropHelper(source).Handle;
             var targetHandle = new WindowInteropHelper(target).Handle;
-            DockNativeMethods.GetWindowThreadProcessId(targetHandle, out var processId);
+            NativeMethods.GetWindowThreadProcessId(targetHandle, out var processId);
             foreach (var minimized in new[] { false, true })
             {
                 if (minimized)
@@ -1887,7 +1922,7 @@ internal static class Program
                 }
                 source.Activate();
                 PumpUntil(() => DockNativeMethods.GetForegroundWindow() == sourceHandle
-                    && DockNativeMethods.IsIconic(targetHandle) == minimized, "测试窗口前台或最小化状态未就绪");
+                    && NativeMethods.IsIconic(targetHandle) == minimized, "测试窗口前台或最小化状态未就绪");
 
                 var focus = WindowCommandService.FocusAsync(
                     new TrackedWindow(targetHandle, processId, target.Title, null, null, false, minimized),
@@ -1895,7 +1930,7 @@ internal static class Program
                 PumpUntil(() => focus.IsCompleted, "Dock 切换窗口未完成");
                 Assert(focus.GetAwaiter().GetResult().Succeeded
                     && DockNativeMethods.GetForegroundWindow() == targetHandle
-                    && !DockNativeMethods.IsIconic(targetHandle), "Dock 报告成功时目标窗口应已经可见且取得前台");
+                    && !NativeMethods.IsIconic(targetHandle), "Dock 报告成功时目标窗口应已经可见且取得前台");
             }
         }
         finally
@@ -3808,6 +3843,9 @@ internal static class Program
             _ => Task.FromResult<IReadOnlySet<string>>(System.Collections.Frozen.FrozenSet<string>.Empty));
         watcher.UpdateWatchedDirectories(
             FileMappingService.CollectExistingParentDirectories(state.Items.Select(item => item.Path)));
+        var registered = watcher.WaitForWatchersAsync();
+        PumpUntil(() => registered.IsCompleted, "目录身份和文件监听应完成注册");
+        registered.GetAwaiter().GetResult();
         try
         {
             Assert(list.Items.Count == 1, "测试开始时分组盒应有一项映射");
@@ -4045,6 +4083,9 @@ internal static class Program
             });
         watcher.UpdateWatchedDirectories([otherDir]);
         watcher.UpdateImportDirectories([importDir]);
+        var registered = watcher.WaitForWatchersAsync();
+        PumpUntil(() => registered.IsCompleted, "桌面与其他目录的监听应完成注册");
+        registered.GetAwaiter().GetResult();
         try
         {
             var partialFile = Path.Combine(importDir, "下载中.part");
@@ -4378,6 +4419,15 @@ internal static class Program
             });
             Pump();
             Assert(window.SelectedTiles().Count == 0, "点击空白处应清空选中");
+
+            // 按在可拖动的空白处（如标题栏）时，基类先开始拖动并把事件标为已处理，选中仍应清空。
+            window.HandleTilePointerSelect(Tile(paths[1]), ModifierKeys.None);
+            window.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent,
+                Handled = true
+            });
+            Assert(window.SelectedTiles().Count == 0, "点击可拖动的空白处应清空选中");
 
             // 右键多选项换批量菜单，右键未选中项保持单项菜单。
             window.HandleTilePointerSelect(Tile(paths[0]), ModifierKeys.None);
@@ -5303,6 +5353,8 @@ internal static class Program
             {
                 appState.DesktopExperience.GetComponent(kind).IsVisible = false;
             }
+            // The colour is read from the backing brush, which the frosted backing replaces with a picture.
+            appState.Style.CardBacking = CardBacking.Translucent;
             var todoComponent = appState.DesktopExperience.GetComponent(DesktopComponentKind.Todo);
             todoComponent.IsVisible = true;
             todoComponent.Appearance.TextColor = "#FFFFFF";
@@ -6216,6 +6268,92 @@ internal static class Program
         }
     }
 
+    private static void TestStartupAccessFailure()
+    {
+        // Use a read-only, unrelated subtree. No access to the user's real Run key.
+        using var root = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion")
+            ?? throw new InvalidOperationException("缺少测试所需的只读注册表项");
+        var startup = new StartupRegistration(root, Environment.ProcessPath!, canModify: true);
+        Assert(startup.ReadStatus() == (false, false) && startup.TrySetEnabled(false),
+            "关闭不存在的启动项无需写入权限");
+        foreach (var initial in new bool?[] { true, false, null })
+        {
+            bool? applied = null;
+            var completed = 0;
+            var guide = new OnboardingWindow(new OnboardingActions
+            {
+                CanChangeStartup = true,
+                InitialStartupEnabled = initial,
+                SetStartupEnabled = value => applied = startup.TrySetEnabled(value),
+                Complete = () => completed++
+            });
+            ShowAndPump(guide);
+            try
+            {
+                var toggle = Require<CheckBox>(guide, "StartupCheckBox");
+                Assert(toggle.IsEnabled == initial.HasValue && toggle.IsChecked == initial,
+                    "读取失败时应禁用启动开关并保留未知状态");
+                var next = Require<Button>(guide, "NextButton");
+                for (var step = 0; step < OnboardingFlowRules.TotalSteps; step++)
+                {
+                    next.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    Pump();
+                }
+                Assert(completed == 1 && !guide.IsVisible && (initial.HasValue ? applied == !initial.Value : applied is null),
+                    "启动项写入被拒或无法读取时均应完成引导，未知状态不写入");
+            }
+            finally
+            {
+                if (guide.IsVisible)
+                {
+                    Require<Button>(guide, "ConfirmExitAppButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                }
+            }
+        }
+
+        bool? startupEnabled = false;
+        var writes = 0;
+        var settings = new SettingsWindow(
+            new CityLookupService(), new InformationWidgetState(), DesktopExperienceRules.CreateDefault(),
+            (_, _) => { }, _ => { }, _ => { }, maintenance: new SettingsMaintenance
+            {
+                CanChangeStartup = true,
+                IsStartupEnabled = () => startupEnabled,
+                TrySetStartupEnabled = enabled =>
+                {
+                    writes++;
+                    return startup.TrySetEnabled(enabled);
+                }
+            });
+        ShowAndPump(settings);
+        try
+        {
+            var toggle = Require<CheckBox>(settings, "StartupCheckBox");
+            toggle.IsChecked = true;
+            Pump();
+            Assert(toggle.IsChecked == false && toggle.IsEnabled &&
+                Require<SettingsRow>(settings, "StartupRow").Description.Contains("未能更改"),
+                "写入被拒后应回读真实状态，说明失败并允许重试");
+            Assert(writes == 1, "回读启动项时不应再次尝试写入");
+            startupEnabled = null;
+            settings.LoadPrivacySettings();
+            Pump();
+            Assert(toggle.IsChecked is null && !toggle.IsEnabled && writes == 1
+                    && Require<SettingsRow>(settings, "StartupRow").Description.Contains("无法读取"),
+                "读取失败时不应误报已关闭或再次写入");
+            startupEnabled = false;
+            settings.LoadPrivacySettings();
+            toggle.IsChecked = true;
+            Pump();
+            Assert(writes == 2 && toggle.IsChecked == false && toggle.IsEnabled,
+                "读取权限恢复后应能重试，写入仍被拒时应显示真实状态");
+        }
+        finally
+        {
+            settings.Close();
+        }
+    }
+
     private static void TestOnboardingWizard()
     {
         DesktopLayoutPreset? preset = null;
@@ -6279,7 +6417,7 @@ internal static class Program
             Require<CheckBox>(window, "OpenSettingsCheckBox").IsChecked = true;
             next.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Pump();
-            Assert(preset == DesktopLayoutPreset.TransparentApple && glass == GlassMode.Light && mode == DesktopMode.AppleStyle,
+            Assert(preset == DesktopLayoutPreset.Snow && glass == GlassMode.Light && mode == DesktopMode.AppleStyle,
                 "完成首次引导应应用默认方案、对应布局与材质");
             Assert(greeting == "新称呼", "完成时应保存去除空白后的称呼");
             Assert(pinned is { Count: 1 } && pinned[0] == app && downloads == Path.GetTempPath(),
@@ -6411,6 +6549,20 @@ internal static class Program
             var afterReturn = new WindowPlacement();
             note.CopyPlacementTo(afterReturn);
             Assert(Math.Abs(afterReturn.Top - saved.Top) < 0.5, "回到原位后保存位置应与原位一致");
+
+            var layout = WindowScreenRecovery.CurrentLayout();
+            note.ApplyReservedEdges(rect => rect with { Top = rect.Top - 60, Bottom = rect.Bottom - 60 });
+            Pump();
+            var corner = note.DisplacedFrom(layout) ?? throw new InvalidOperationException("应保留避让前的矩形");
+            Assert(note.DisplacedFrom("另一种显示器排列") is null, "改尺寸不能借用旧排列的角点");
+            var resized = corner with { Right = corner.Right + 40 };
+            note.ApplyReservedEdges(rect => rect with { Top = rect.Top - 60, Bottom = rect.Bottom - 60 }, layout, resized);
+            Pump();
+            note.ApplyReservedEdges(rect => rect);
+            Pump();
+            GetWindowRect(handle, out var afterResize);
+            Assert(afterResize.Top == original.Top && afterResize.Left == original.Left
+                && afterResize.Right == resized.Right, "只改尺寸后解除避让应回到原角点并保持新宽度");
 
             // Another arrangement of monitors: the old pixel spot is dropped instead of
             // pulling the card back to coordinates of the previous arrangement.
@@ -8020,6 +8172,28 @@ internal static class Program
             Pump();
             Assert(dock.ControlCenterOnLeft && dockApplied == beforePositionChange + 1,
                 "控制中心左侧位置应保存并立即应用");
+            var clockDisplay = Require<ComboBox>(window, "DockClockDisplayComboBox");
+            dock.ShowDateWidget = dock.ShowTrayClockWidget = true;
+            window.RefreshDockSettings();
+            Assert(clockDisplay.SelectedItem is ComboBoxItem { Tag: "TimeAndDate" } && clockDisplay.Items.Count == 3,
+                "旧配置双开时日期与时间应显示时间和日期，且只有三档");
+            var clockSeconds = Require<CheckBox>(window, "DockClockSecondsCheckBox");
+            Assert(clockSeconds.IsEnabled && clockSeconds.IsChecked == false, "Dock 时间默认不显示秒");
+            clockSeconds.IsChecked = true;
+            Pump();
+            Assert(dock.ShowClockSeconds, "Dock 显示秒开关应立即写入设置");
+            foreach (var mode in Enum.GetValues<DockClockDisplayMode>())
+            {
+                var beforeClockChange = dockApplied;
+                clockDisplay.SelectedItem = clockDisplay.Items.OfType<ComboBoxItem>()
+                    .Single(item => Equals(item.Tag, mode.ToString()));
+                Pump();
+                Assert(DockWidgetRules.ClockDisplayMode(dock) == mode && dockApplied == beforeClockChange + 1
+                    && dock.ShowControlCenterButton && dock.ControlCenterOnLeft,
+                    "日期与时间每档应单独应用并保留控制中心开关与位置");
+                Assert(clockSeconds.IsEnabled == (mode == DockClockDisplayMode.TimeAndDate)
+                    && dock.ShowClockSeconds, "仅显示时间时可切换秒数，其他模式保留偏好");
+            }
             var edge = Require<ComboBox>(window, "DockEdgeComboBox");
             edge.SelectedItem = edge.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, "Left"));
             Pump();

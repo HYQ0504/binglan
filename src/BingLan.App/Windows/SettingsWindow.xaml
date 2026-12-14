@@ -410,6 +410,21 @@
                         </Grid>
                     </Border>
 
+                    <!-- 作者同款：一键换成演示视频里的桌面，可撤销 -->
+                    <local:SettingsGroup Margin="0,12,0,0">
+                        <local:SettingsRow x:Name="AuthorLookRow" Header="作者同款" Description="换成演示视频里的通透桌面，并把桌面文件归进收纳盒。不移动原文件，可随时撤销"
+                                           local:SettingsSearch.Keywords="作者 同款 视频 一键 通透 小雨">
+                            <StackPanel Orientation="Horizontal">
+                                <CheckBox x:Name="AuthorLookTaskbarCheckBox" VerticalAlignment="Center" IsChecked="True" Content="隐藏任务栏"/>
+                                <CheckBox x:Name="AuthorLookIconsCheckBox" Margin="12,0,0,0" VerticalAlignment="Center" IsChecked="True" Content="隐藏桌面图标"/>
+                                <Button x:Name="UndoAuthorLookButton" Margin="14,0,0,0" Content="撤销" AutomationProperties.Name="撤销作者同款" Visibility="Collapsed" Click="UndoAuthorLook_Click"/>
+                                <Button x:Name="ApplyAuthorLookButton" Margin="8,0,0,0" Content="一键应用" AutomationProperties.Name="应用作者同款" Click="ApplyAuthorLook_Click"/>
+                            </StackPanel>
+                        </local:SettingsRow>
+                        <TextBlock x:Name="AuthorLookStatusText" Margin="18,0,18,10" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+                    </local:SettingsGroup>
+
                     <!-- 紧凑当前状态胶囊条（点击直达对应模块子页） -->
                     <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="当前模块状态"/>
                     <UniformGrid x:Name="SchemeSummaryGroup" Columns="3" local:SettingsSearch.Exclude="True">
@@ -1009,6 +1024,11 @@
                                         <CheckBox x:Name="Use24HourClockCheckBox" Style="{StaticResource ToggleSwitchStyle}"
                                                   Checked="DisplaySettings_Changed" Unchecked="DisplaySettings_Changed"/>
                                     </local:SettingsRow>
+                                    <local:SettingsRow x:Name="ShowClockSecondsRow" Header="显示秒" Description="同时用于顶部信息条" local:SettingsSearch.Keywords="时钟 时间 秒数 秒针 顶栏">
+                                        <CheckBox x:Name="ShowClockSecondsCheckBox" AutomationProperties.Name="显示秒"
+                                                  Style="{StaticResource ToggleSwitchStyle}"
+                                                  Checked="DisplaySettings_Changed" Unchecked="DisplaySettings_Changed"/>
+                                    </local:SettingsRow>
                                     <local:SettingsRow x:Name="ShowClockDateRow" Header="显示日期" local:SettingsSearch.Keywords="日期 星期">
                                         <CheckBox x:Name="ShowClockDateCheckBox" AutomationProperties.Name="显示日期"
                                                   Style="{StaticResource ToggleSwitchStyle}"
@@ -1602,10 +1622,16 @@
                                 <StackPanel x:Name="FileBoxCollectPanel" Visibility="Collapsed" Margin="0,12,0,0"
                                             local:SettingsSearch.Scope="FileBox" local:SettingsSearch.Title="文件收纳盒">
                                     <TextBlock Style="{StaticResource SectionHeaderStyle}" Margin="2,4,0,8" Text="自动整理收纳类型"
-                                               local:SettingsSearch.Keywords="自动整理 类型 扩展名"/>
+                                               local:SettingsSearch.Keywords="自动整理 文件类型 扩展名 文档 Word Excel PPT PowerPoint TXT PDF WPS"/>
                                     <Border Style="{StaticResource SettingsPanelStyle}">
                                         <StackPanel>
-                                            <WrapPanel x:Name="FileBoxCollectTypes"/>
+                                            <WrapPanel x:Name="FileBoxCollectTypes">
+                                                <CheckBox x:Name="FileBoxCollectFolders" Content="文件夹" Margin="0,4,18,4" Click="FileBoxCollect_Changed"/>
+                                            </WrapPanel>
+                                            <WrapPanel x:Name="FileBoxDocumentTypes" Margin="0,4,0,0">
+                                                <CheckBox x:Name="FileBoxAllDocuments" Content="全部文档" Margin="0,4,18,4"
+                                                          ToolTip="全选或取消本行的文档类型" Click="FileBoxCollect_Changed"/>
+                                            </WrapPanel>
                                             <StackPanel Margin="0,10,0,0" Orientation="Horizontal">
                                                 <TextBlock Width="84" VerticalAlignment="Center" Text="其他扩展名"/>
                                                 <TextBox x:Name="FileBoxExtraExtensionsEditor" Width="300" AutomationProperties.Name="其他扩展名"
@@ -1929,17 +1955,21 @@
                                     <local:SettingsRow x:Name="DockWeatherWidgetRow" Header="天气小组件" Description="在 Dock 右端显示天气和温度，点开看逐小时预报" local:SettingsSearch.Keywords="天气 温度 预报 小组件">
                                         <CheckBox x:Name="DockWeatherWidgetCheckBox" AutomationProperties.Name="显示天气小组件" Style="{StaticResource ToggleSwitchStyle}" Checked="DockSetting_Changed" Unchecked="DockSetting_Changed"/>
                                     </local:SettingsRow>
-                                    <local:SettingsRow x:Name="DockDateWidgetRow" Header="日期小组件" Description="在 Dock 右端显示今天的日期，点开看月历" local:SettingsSearch.Keywords="日期 日历 月历 小组件">
-                                        <CheckBox x:Name="DockDateWidgetCheckBox" AutomationProperties.Name="显示日期小组件" Style="{StaticResource ToggleSwitchStyle}" Checked="DockSetting_Changed" Unchecked="DockSetting_Changed"/>
+                                    <local:SettingsRow x:Name="DockClockDisplayRow" Header="日期与时间" Description="点击日期或时间打开日历" local:SettingsSearch.Keywords="日期 日历 月历 时间 时钟 小组件">
+                                        <ComboBox x:Name="DockClockDisplayComboBox" Width="200" AutomationProperties.Name="日期与时间" SelectionChanged="DockSetting_Changed">
+                                            <ComboBoxItem Content="关闭" Tag="Off"/>
+                                            <ComboBoxItem Content="仅日期" Tag="DateOnly"/>
+                                            <ComboBoxItem Content="时间和日期" Tag="TimeAndDate"/>
+                                        </ComboBox>
+                                    </local:SettingsRow>
+                                    <local:SettingsRow x:Name="DockClockSecondsRow" Header="显示秒" Description="在 Dock 显示时间时生效" local:SettingsSearch.Keywords="Dock 时钟 时间 秒数 小组件">
+                                        <CheckBox x:Name="DockClockSecondsCheckBox" AutomationProperties.Name="Dock 时钟显示秒" Style="{StaticResource ToggleSwitchStyle}" Checked="DockSetting_Changed" Unchecked="DockSetting_Changed"/>
                                     </local:SettingsRow>
                                     <local:SettingsRow x:Name="DockCpuWidgetRow" Header="CPU 小组件" Description="在 Dock 右端显示 CPU 占用，点开看 CPU、内存和网速" local:SettingsSearch.Keywords="CPU 处理器 占用 性能 小组件">
                                         <CheckBox x:Name="DockCpuWidgetCheckBox" AutomationProperties.Name="显示 CPU 小组件" Style="{StaticResource ToggleSwitchStyle}" Checked="DockSetting_Changed" Unchecked="DockSetting_Changed"/>
                                     </local:SettingsRow>
                                     <local:SettingsRow x:Name="DockNetSpeedWidgetRow" Header="网速小组件" Description="在 Dock 右端常驻显示上传和下载速度" local:SettingsSearch.Keywords="网速 上传 下载 网络 小组件">
                                         <CheckBox x:Name="DockNetSpeedWidgetCheckBox" AutomationProperties.Name="显示网速小组件" Style="{StaticResource ToggleSwitchStyle}" Checked="DockSetting_Changed" Unchecked="DockSetting_Changed"/>
-                                    </local:SettingsRow>
-                                    <local:SettingsRow x:Name="DockTrayClockWidgetRow" Header="托盘和时间小组件" Description="在 Dock 右端显示时间，点箭头打开托盘图标，点时间打开日历" local:SettingsSearch.Keywords="托盘 时间 日期 日历 时钟 小组件">
-                                        <CheckBox x:Name="DockTrayClockWidgetCheckBox" AutomationProperties.Name="显示托盘和时间小组件" Style="{StaticResource ToggleSwitchStyle}" Checked="DockSetting_Changed" Unchecked="DockSetting_Changed"/>
                                     </local:SettingsRow>
                                     <local:SettingsRow Header="图标过多时自动缩小">
                                         <CheckBox x:Name="DockAutoIconSizeCheckBox" IsChecked="True" AutomationProperties.Name="Dock 自动缩小图标" Style="{StaticResource ToggleSwitchStyle}" Checked="DockAutoIconSize_Changed" Unchecked="DockAutoIconSize_Changed"/>
@@ -2053,7 +2083,7 @@
                                     <local:SettingsRow Header="显示桌面图标时隐藏顶栏" local:SettingsSearch.Keywords="桌面图标 隐藏顶栏 清爽桌面">
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                             <TextBlock x:Name="TopBarHideDesktopIconsHintText" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="12"
-                                                       Foreground="{DynamicResource SettingsFaintInkBrush}" Text="全隐藏任务栏期间不生效" Visibility="Collapsed"/>
+                                                       Foreground="{DynamicResource SettingsFaintInkBrush}" Text="隐藏顶栏时恢复任务栏" Visibility="Collapsed"/>
                                             <CheckBox x:Name="TopBarHideWhenDesktopIconsVisibleCheckBox" AutomationProperties.Name="显示桌面图标时隐藏顶栏"
                                                       Style="{StaticResource ToggleSwitchStyle}" Checked="TopBarSetting_Changed" Unchecked="TopBarSetting_Changed"/>
                                         </StackPanel>
@@ -2065,10 +2095,15 @@
                         <!-- Tab 2: 模块编排与搜索行为 -->
                         <StackPanel x:Name="TopBarModulesTabPanel" Visibility="Collapsed" local:SettingsSearch.TabKey="TopBar:Modules">
                             <local:SettingsGroup Margin="0,0,0,12">
-                                <local:SettingsRow Header="显示冰蓝菜单按钮" Description="在信息条最左侧显示冰蓝图标，点击可打开设置或退出冰蓝。"
+                                <local:SettingsRow x:Name="TopBarAppMenuRow" Header="显示冰蓝菜单按钮" Description="点击冰蓝图标可打开设置或退出冰蓝。"
                                                    local:SettingsSearch.Keywords="冰蓝菜单 冰蓝设置 设置按钮 设置入口 打开设置 冰蓝图标 布局">
                                     <CheckBox x:Name="TopBarAppMenuButtonCheckBox" AutomationProperties.Name="显示冰蓝菜单按钮"
                                               Style="{StaticResource ToggleSwitchStyle}" Checked="TopBarSetting_Changed" Unchecked="TopBarSetting_Changed"/>
+                                </local:SettingsRow>
+                                <local:SettingsRow x:Name="TopBarAppMenuPositionRow" Header="冰蓝菜单按钮位置" Description="选择左右两侧及模块之间的位置。"
+                                                   local:SettingsSearch.Keywords="冰蓝菜单 冰蓝设置 设置按钮 移动 位置 左侧 右侧 顺序">
+                                    <ComboBox x:Name="TopBarAppMenuPositionComboBox" Width="230" AutomationProperties.Name="冰蓝菜单按钮位置"
+                                              SelectionChanged="TopBarAppMenuPosition_Changed"/>
                                 </local:SettingsRow>
                             </local:SettingsGroup>
                             <Border x:Name="TopBarVisualEditorPanel" Style="{StaticResource SettingsPanelStyle}" Padding="16,14"
@@ -2096,18 +2131,7 @@
                                                 <ColumnDefinition Width="1.85*"/>
                                             </Grid.ColumnDefinitions>
                                             <Border x:Name="TopBarVisualLeftZone" Grid.Column="0" MinHeight="34" Padding="4,3" CornerRadius="7" BorderThickness="1" BorderBrush="Transparent" Background="Transparent" AllowDrop="True" DragOver="TopBarVisualZone_DragOver" DragLeave="TopBarVisualZone_DragLeave" Drop="TopBarVisualLeftZone_Drop">
-                                                <DockPanel>
-                                                    <Image x:Name="TopBarAppMenuPreview" Width="16" Height="16" Margin="2,0,6,0"
-                                                           Source="{Binding Source, ElementName=SettingsBrandIcon}" RenderOptions.BitmapScalingMode="HighQuality"
-                                                           AutomationProperties.Name="冰蓝菜单按钮预览" ToolTip="冰蓝菜单固定在最左侧">
-                                                        <Image.Visibility>
-                                                            <Binding ElementName="TopBarAppMenuButtonCheckBox" Path="IsChecked">
-                                                                <Binding.Converter><BooleanToVisibilityConverter/></Binding.Converter>
-                                                            </Binding>
-                                                        </Image.Visibility>
-                                                    </Image>
-                                                    <WrapPanel x:Name="TopBarVisualLeftHost" VerticalAlignment="Center"/>
-                                                </DockPanel>
+                                                <WrapPanel x:Name="TopBarVisualLeftHost" VerticalAlignment="Center"/>
                                             </Border>
                                             <Border x:Name="TopBarVisualCenterZone" Grid.Column="1" MinWidth="112" MinHeight="34" VerticalAlignment="Center" Margin="6,0" Padding="6,3" CornerRadius="7" BorderThickness="1" BorderBrush="{DynamicResource SettingsSurfaceBorderBrush}" Background="Transparent" AllowDrop="True" DragOver="TopBarVisualCenterZone_DragOver" DragLeave="TopBarVisualZone_DragLeave" Drop="TopBarVisualCenterZone_Drop">
                                                 <StackPanel x:Name="TopBarVisualCenterHost" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -2662,6 +2686,14 @@
                                     </StackPanel>
                                 </Border>
                             </local:SettingsRow>
+                            <local:SettingsRow x:Name="CardBackingRow" Header="卡片背景" Description="磨砂用模糊后的壁纸衬底，杂乱壁纸上更清楚；使用动态壁纸时显示为半透明" local:SettingsSearch.Keywords="磨砂 毛玻璃 模糊 半透明 高斯">
+                                <Border Style="{StaticResource SegmentHostStyle}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <RadioButton x:Name="CardBackingFrostedRadio" GroupName="CardBacking" Style="{StaticResource SegmentRadioStyle}" Content="磨砂" AutomationProperties.Name="磨砂卡片背景" Checked="CardBacking_Changed"/>
+                                        <RadioButton x:Name="CardBackingTranslucentRadio" GroupName="CardBacking" Style="{StaticResource SegmentRadioStyle}" Content="半透明" AutomationProperties.Name="半透明卡片背景" Checked="CardBacking_Changed"/>
+                                    </StackPanel>
+                                </Border>
+                            </local:SettingsRow>
                             <local:SettingsRow x:Name="RecommendedClearLookRow" Header="纯透明推荐效果"
                                                Description="切为纯透明、开启柔和文字阴影并适配白色文字"
                                                local:SettingsSearch.Keywords="无底板推荐效果 纯透明推荐 裸文字">
@@ -2773,8 +2805,14 @@
                                             BorderBrush="{DynamicResource SettingsSurfaceBorderBrush}" BorderThickness="1" CornerRadius="10" ClipToBounds="True">
                                         <Image x:Name="PresetPreviewImage" Stretch="Uniform"/>
                                     </Border>
-                                    <UniformGrid Columns="4">
-                                        <RadioButton x:Name="QuietInformationPresetRadio" AutomationProperties.Name="静谧信息层布局" Margin="0,0,6,0" GroupName="LayoutPreset" Style="{StaticResource ChoiceCardStyle}" Tag="QuietInformation" Checked="PresetRadio_Checked">
+                                    <UniformGrid Columns="5">
+                                        <RadioButton x:Name="SnowPresetRadio" AutomationProperties.Name="晴雪布局" ToolTip="时间、天气、性能和待办在右侧排成一列" Margin="0,0,6,0" GroupName="LayoutPreset" Style="{StaticResource ChoiceCardStyle}" Tag="Snow" Checked="PresetRadio_Checked">
+                                            <StackPanel>
+                                                <Border Height="72" CornerRadius="6" ClipToBounds="True"><Image x:Name="SnowPresetThumb" Stretch="Uniform"/></Border>
+                                                <TextBlock Margin="0,6,0,0" HorizontalAlignment="Center" FontSize="12" Text="晴雪"/>
+                                            </StackPanel>
+                                        </RadioButton>
+                                        <RadioButton x:Name="QuietInformationPresetRadio" AutomationProperties.Name="静谧信息层布局" Margin="3,0" GroupName="LayoutPreset" Style="{StaticResource ChoiceCardStyle}" Tag="QuietInformation" Checked="PresetRadio_Checked">
                                             <StackPanel>
                                                 <Border Height="72" CornerRadius="6" ClipToBounds="True"><Image x:Name="QuietPresetThumb" Stretch="Uniform"/></Border>
                                                 <TextBlock Margin="0,6,0,0" HorizontalAlignment="Center" FontSize="12" Text="静谧信息层"/>
@@ -2880,7 +2918,7 @@
                         </Border>
 
                         <local:SettingsGroup>
-                            <local:SettingsRow Header="登录 Windows 时自动启动" local:SettingsSearch.Keywords="开机启动 自启 开机">
+                            <local:SettingsRow x:Name="StartupRow" Header="登录 Windows 时自动启动" local:SettingsSearch.Keywords="开机启动 自启 开机">
                                 <CheckBox x:Name="StartupCheckBox" AutomationProperties.Name="登录 Windows 时启动冰蓝桌面"
                                           Style="{StaticResource ToggleSwitchStyle}" Checked="StartupCheckBox_Changed" Unchecked="StartupCheckBox_Changed"/>
                             </local:SettingsRow>
@@ -2905,7 +2943,12 @@
                                 <CheckBox x:Name="AutoCheckUpdatesCheckBox" AutomationProperties.Name="每天自动检查更新"
                                           Style="{StaticResource ToggleSwitchStyle}" Checked="AutoCheckUpdates_Changed" Unchecked="AutoCheckUpdates_Changed"/>
                             </local:SettingsRow>
-                            <local:SettingsRow Header="免打扰（游戏模式）" Description="临时收起顶栏、Dock 与贴边盒，重启自动恢复"
+                            <local:SettingsRow Header="全屏时自动开启游戏模式" Description="游戏、视频等进入全屏时自动免打扰，退出全屏后恢复"
+                                               local:SettingsSearch.Keywords="游戏模式 免打扰 自动 全屏 演示">
+                                <CheckBox x:Name="AutomaticGameModeCheckBox" AutomationProperties.Name="全屏时自动开启游戏模式"
+                                          Style="{StaticResource ToggleSwitchStyle}" Checked="GameModeCheckBox_Changed" Unchecked="GameModeCheckBox_Changed"/>
+                            </local:SettingsRow>
+                            <local:SettingsRow x:Name="GameModeRow" Header="免打扰（游戏模式）" Description="可为窗口化游戏临时开启，重启后恢复"
                                                local:SettingsSearch.Keywords="游戏模式 免打扰 全屏 窗口化 演示">
                                 <CheckBox x:Name="GameModeCheckBox" AutomationProperties.Name="免打扰（游戏模式）"
                                           Style="{StaticResource ToggleSwitchStyle}" Checked="GameModeCheckBox_Changed" Unchecked="GameModeCheckBox_Changed"/>
@@ -2915,7 +2958,6 @@
                                 <Button x:Name="ReplayOnboardingButton" Content="重新运行引导" Click="ReplayOnboarding_Click"/>
                             </local:SettingsRow>
                         </local:SettingsGroup>
-                        <TextBlock x:Name="StartupNoteText" Margin="4,4,0,0" Style="{StaticResource CaptionStyle}" Visibility="Collapsed"/>
 
                         <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="应用管理与关于"/>
                         <local:SettingsGroup>
@@ -2929,7 +2971,11 @@
                             </local:SettingsRow>
                             <TextBlock x:Name="UninstallStatusText" Margin="18,4,18,8" Style="{StaticResource CaptionStyle}"
                                        AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
-                            <local:SettingsRow Header="官网与开源仓库" Description="binglan.win&#10;github.com/keros68/binglan"
+                            <local:SettingsRow x:Name="AuthorRow" Header="作者" Description="小雨的 AI 小灶（全网同名）。觉得好用，欢迎在 GitHub 点个星"
+                                               local:SettingsSearch.Keywords="抖音 小雨 关注 点星 Star 支持">
+                                <Button Content="去 GitHub 点星" AutomationProperties.Name="打开 GitHub 仓库点星" Click="OpenRepository_Click"/>
+                            </local:SettingsRow>
+                            <local:SettingsRow Header="官网与源代码" Description="binglan.win&#10;github.com/keros68/binglan"
                                                local:SettingsSearch.Keywords="官网 主页 仓库 GitHub 关于 keros68">
                                 <StackPanel Orientation="Horizontal">
                                     <Button Content="打开官网" AutomationProperties.Name="打开冰蓝桌面官方网站" Click="OpenWebsite_Click"/>
@@ -3005,6 +3051,13 @@
                         <TextBlock Style="{StaticResource SectionHeaderStyle}" Margin="2,0,0,10" Text="备份与数据" local:SettingsSearch.Keywords="备份 恢复 还原 数据目录"/>
                         <Border Style="{StaticResource SettingsPanelStyle}">
                             <StackPanel>
+                                <StackPanel x:Name="PendingRestorePanel" Visibility="Collapsed" Margin="0,0,0,12">
+                                    <TextBlock Text="上次恢复未完成。保留当前设置会把待恢复内容存入备份列表。" TextWrapping="Wrap"/>
+                                    <WrapPanel Margin="0,8,0,0">
+                                        <Button Content="重试恢复…" Click="RetryRestore_Click"/>
+                                        <Button Margin="8,0,0,0" Content="保留当前" Click="KeepCurrent_Click"/>
+                                    </WrapPanel>
+                                </StackPanel>
                                 <ListBox x:Name="BackupList" MinHeight="88" MaxHeight="140" AutomationProperties.Name="已有备份" DisplayMemberPath="Label"/>
                                 <TextBlock x:Name="BackupEmptyText" Margin="0,6,0,0" Style="{StaticResource CaptionStyle}" Text="还没有备份。"/>
                                 <WrapPanel Margin="0,10,0,0">

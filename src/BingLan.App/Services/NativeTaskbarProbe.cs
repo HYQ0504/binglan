@@ -22,7 +22,7 @@ internal static class NativeTaskbarProbe
             return false;
         }
 
-        if (!DockNativeMethods.IsWindowVisible(bar))
+        if (!NativeMethods.IsWindowVisible(bar))
         {
             return true;
         }

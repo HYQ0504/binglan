@@ -4,15 +4,21 @@
 
 # BingLan Desktop
 
-**Manage desktop info cards, to-dos, file groups, a dock, and the taskbar on Windows 11 from one lightweight app.**
+**A messy desktop, tidy and good-looking in one click.** For Windows 11, free for personal use.
 
-[Website & Demo](https://binglan.win) · [Download v1.3.0](https://github.com/keros68/binglan/releases/tag/v1.3.0) · [User Guide (ZH)](docs/USER-GUIDE.md) · [Development (ZH)](docs/DEVELOPMENT.md) · [简体中文](README.md)
+[Website & Demo](https://binglan.win) · [Download v1.5.1](https://github.com/keros68/binglan/releases/tag/v1.5.1) · [User Guide (ZH)](docs/USER-GUIDE.md) · [Development (ZH)](docs/DEVELOPMENT.md) · [简体中文](README.md)
 
 </div>
 
 <p align="center">
-  <img src="docs/images/desktop.jpg" alt="BingLan Desktop 1.0: top bar, folded file groups and to-dos, clock, performance and weather cards, peripheral battery strip, and dock">
+  <img src="docs/images/before-after.webp" width="860" alt="The same desktop before and after: scattered icons filed into boxes, with the clock, weather, performance, spectrum and dock in place">
 </p>
+
+- **One click**: apply the author's look under "桌面方案". Desktop files and apps are filed into boxes, and the cards, top bar and dock fall into place.
+- **Originals stay put**: boxes only record paths. Settings are backed up first, and one click undoes the change.
+- **Restored on exit**: no administrator rights needed; the taskbar and desktop icons come back when the app exits.
+
+The picture shows the real interface with sample files.
 
 BingLan Desktop (冰蓝桌面) is a .NET 10 / WPF app that provides desktop cards, file groups, a dock, and taskbar styling in one process with one settings window. Core features need no administrator rights, and the taskbar and desktop icons are restored on exit. Demo and mirror downloads: **[binglan.win](https://binglan.win)**.
 
@@ -43,7 +49,7 @@ BingLan Desktop (冰蓝桌面) is a .NET 10 / WPF app that provides desktop card
 ## Download & quick start
 
 - **Website**: **[binglan.win](https://binglan.win)** (direct mirror downloads for installer and portable builds).
-- **GitHub Releases**: [v1.3.0](https://github.com/keros68/binglan/releases/tag/v1.3.0) · [Installer](https://github.com/keros68/binglan/releases/download/v1.3.0/BingLan-Setup-1.3.0.exe) · [Portable](https://github.com/keros68/binglan/releases/download/v1.3.0/BingLan-1.3.0-portable.zip) · [Online installer](https://github.com/keros68/binglan/releases/download/v1.3.0/BingLan-OnlineSetup-1.3.0.exe) · `SHA256SUMS.txt`
+- **GitHub Releases**: [v1.5.1](https://github.com/keros68/binglan/releases/tag/v1.5.1) · [Installer](https://github.com/keros68/binglan/releases/download/v1.5.1/BingLan-Setup-1.5.1.exe) · [Portable](https://github.com/keros68/binglan/releases/download/v1.5.1/BingLan-1.5.1-portable.zip) · [Online installer](https://github.com/keros68/binglan/releases/download/v1.5.1/BingLan-OnlineSetup-1.5.1.exe) · `SHA256SUMS.txt`
 
 Stable version: [v0.9.3](https://github.com/keros68/binglan/releases/tag/v0.9.3) · [Website](https://binglan.win) · [Installer](https://github.com/keros68/binglan/releases/download/v0.9.3/BingLan-Setup-0.9.3.exe) · [Portable](https://github.com/keros68/binglan/releases/download/v0.9.3/BingLan-0.9.3-portable.zip).
 
@@ -67,7 +73,7 @@ Requires the .NET 10 SDK and PowerShell 7; packaging also needs Inno Setup 6 and
 ```powershell
 dotnet build .\BingLan.slnx -c Release
 dotnet run --project .\tests\BingLan.SmokeTests\BingLan.SmokeTests.csproj -c Release
-pwsh -NoProfile -File .\installer\build.ps1 -Version 1.3.0
+pwsh -NoProfile -File .\installer\build.ps1 -Version 1.5.1
 ```
 
 See [Development notes (Chinese)](docs/DEVELOPMENT.md) and [Installer guide (Chinese)](docs/INSTALLER.md) for details.

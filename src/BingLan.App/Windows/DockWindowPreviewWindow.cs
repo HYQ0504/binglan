@@ -479,7 +479,7 @@ internal sealed class DockWindowPreviewWindow : Window
         bool dwmEnabled,
         List<ThumbnailSlot> pendingSlots)
     {
-        var isMinimized = DockNativeMethods.IsIconic(window.Handle);
+        var isMinimized = NativeMethods.IsIconic(window.Handle);
         var isCloaked = !isMinimized && NativeMethods.IsWindowCloaked(window.Handle);
         var eligibility = DockPreviewRules.ResolveThumbnailEligibility(isMinimized, isCloaked, dwmEnabled);
         var fallbackKind = DockPreviewRules.ResolveFallbackReason(isMinimized, isCloaked);
@@ -543,7 +543,7 @@ internal sealed class DockWindowPreviewWindow : Window
             Background = palette.CardFill,
             BorderBrush = palette.CardBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(7),
+            CornerRadius = new CornerRadius(8),
             Cursor = Cursors.Hand,
             Child = stack
         };
@@ -565,7 +565,7 @@ internal sealed class DockWindowPreviewWindow : Window
         for (var index = 0; index < windows.Count; index++)
         {
             var window = windows[index];
-            var isMinimized = DockNativeMethods.IsIconic(window.Handle);
+            var isMinimized = NativeMethods.IsIconic(window.Handle);
             var row = new DockPanel
             {
                 Margin = new Thickness(8, 6, 8, 6)
@@ -608,7 +608,7 @@ internal sealed class DockWindowPreviewWindow : Window
             {
                 Text = FormatWindowTitle(window),
                 Foreground = palette.Text,
-                FontSize = 12.5,
+                FontSize = 13,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
             });
@@ -867,7 +867,7 @@ internal sealed class DockWindowPreviewWindow : Window
         {
             Text = label,
             Foreground = palette.MutedText,
-            FontSize = 11.5,
+            FontSize = 12,
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap
         });

@@ -11,6 +11,8 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Interop;
 using System.Windows.Automation;
+using BingLan.App.Interop;
+using BingLan.Core.Dock;
 using BingLan.Core.TopBar;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
@@ -65,7 +67,8 @@ internal static class TrayIconArtwork
         string? ExecutablePath = null);
     internal sealed record LoadResult(
         IReadOnlyDictionary<string, Artwork> Artworks,
-        string[] UnmatchedRegisteredKeys,
+        string[] PendingRegistrationKeys,
+        int RegisteredIconCount,
         bool HasUnresolvedOverflowArtwork = false);
 
     internal static IReadOnlyDictionary<string, Artwork> Load(IReadOnlyList<TrayEntry> entries) =>
@@ -74,7 +77,8 @@ internal static class TrayIconArtwork
     internal static LoadResult LoadWithDiagnostics(IReadOnlyList<TrayEntry> entries)
     {
         var result = new Dictionary<string, Artwork>(StringComparer.Ordinal);
-        var unmatchedRegistered = Array.Empty<string>();
+        var pendingRegistrations = Array.Empty<string>();
+        var registeredIconCount = 0;
         var hasUnresolvedOverflowArtwork = false;
         try
         {
@@ -82,12 +86,9 @@ internal static class TrayIconArtwork
             var running = ReadRunningProcesses(snapshots);
             var runningPaths = running.Values.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var located = LocateRegisteredIcons(snapshots, running, out var processWindowTitlesByPath);
-            if (entries.Count == 0)
-            {
-                unmatchedRegistered = located.Select(item => item.RegistrationKey)
-                    .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-                return new LoadResult(result, unmatchedRegistered, hasUnresolvedOverflowArtwork);
-            }
+            var liveKeys = located.Select(item => item.RegistrationKey).Distinct(StringComparer.Ordinal).ToArray();
+            registeredIconCount = liveKeys.Length;
+            if (entries.Count == 0) return new LoadResult(result, liveKeys, registeredIconCount);
 
             var locatedPaths = located.Select(item => item.Icon.Path)
                 .Where(path => path.Length > 0)
@@ -100,9 +101,8 @@ internal static class TrayIconArtwork
                 .ToDictionary(group => group.Key,
                     group => group.Select(item => item.OwnerWindowTitle).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
                     StringComparer.Ordinal);
-            var matchedRegistrationKeys = new HashSet<string>(StringComparer.Ordinal);
+            var registrationCandidates = new Dictionary<string, string[]>(StringComparer.Ordinal);
             var taskbarClaimedRegistrationKeys = new HashSet<string>(StringComparer.Ordinal);
-            var matchedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var unmatchedOverflowEntries = new List<(TrayEntry Entry, TrayActivationOwner? Owner, uint ResolvedPid, string? ResolvedExecutable)>();
             var pngCache = new Dictionary<string, (byte[] Bytes, string Digest)>(StringComparer.Ordinal);
             var aliasCache = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
@@ -259,6 +259,20 @@ internal static class TrayIconArtwork
                 return null;
             }
 
+            // Shared artwork or a common tooltip cannot identify several buttons at once.
+            void RecordMatch(TrayEntry entry, IEnumerable<LocatedIcon> candidates)
+            {
+                var keys = candidates.Select(item => item.RegistrationKey).Distinct(StringComparer.Ordinal).ToArray();
+                if (keys.Length == 0) return;
+                if (registrationCandidates.TryGetValue(entry.Key, out var direct))
+                {
+                    keys = direct.Intersect(keys, StringComparer.Ordinal).ToArray();
+                    if (keys.Length == 0) return;
+                }
+                registrationCandidates[entry.Key] = keys;
+                if (entry.Source == "taskbar" && keys.Length == 1) taskbarClaimedRegistrationKeys.Add(keys[0]);
+            }
+
             foreach (var entry in entries)
             {
                 if (entry.Name.Length > 4096) continue;
@@ -268,12 +282,7 @@ internal static class TrayIconArtwork
                     if (ResolveUnnamed(entry, located, ReadPng, out var matchedUnnamed) is { } resolved)
                     {
                         result[entry.Key] = resolved;
-                        foreach (var item in matchedUnnamed)
-                        {
-                            matchedRegistrationKeys.Add(item.RegistrationKey);
-                            if (entry.Source == "taskbar") taskbarClaimedRegistrationKeys.Add(item.RegistrationKey);
-                            if (item.Icon.Path.Length > 0) matchedPaths.Add(item.Icon.Path);
-                        }
+                        RecordMatch(entry, matchedUnnamed);
                     }
                     continue;
                 }
@@ -300,27 +309,30 @@ internal static class TrayIconArtwork
                 {
                     directMatches = MatchLocatedForEntry(entry, located);
                 }
+                // The Bluetooth button has a system glyph and no stored tooltip. Count only
+                // a unique shell registration after confirming its live Explorer owner.
+                if (directMatches.Length == 0 && IsBluetoothContextMenuLabel(entry.Name))
+                {
+                    var shell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                    var candidates = located.Where(item => item.Icon.IconGuid != Guid.Empty
+                        && item.Icon.Path.Equals(shell, StringComparison.OrdinalIgnoreCase))
+                        .DistinctBy(item => item.RegistrationKey).Take(2).ToArray();
+                    if (candidates.Length == 1 && ResolveBluetoothContextMenuOwner(entry) is not null)
+                        RecordMatch(entry, candidates);
+                }
                 var (resolvedPid, resolvedExecutable) = ResolveUniqueOwnerIdentity(entry, directMatches, owner);
                 if (IsOneDriveAccountName(firstLine))
                 {
                     result[entry.Key] = new Artwork(entry.Name, CreateOneDriveArtwork(), owner, resolvedPid, resolvedExecutable);
-                    foreach (var item in located.Where(item => Product(item.Icon.Application).Equals("OneDrive", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        matchedRegistrationKeys.Add(item.RegistrationKey);
-                        if (entry.Source == "taskbar") taskbarClaimedRegistrationKeys.Add(item.RegistrationKey);
-                    }
+                    RecordMatch(entry, directMatches.Length > 0 ? directMatches : located.Where(item =>
+                        Product(item.Icon.Application).Equals("OneDrive", StringComparison.OrdinalIgnoreCase)));
                     continue;
                 }
 
                 // Prefer direct registration/bounds match for live tiles before falling back to tooltip text.
                 if (directMatches.Length > 0)
                 {
-                    foreach (var item in directMatches)
-                    {
-                        matchedRegistrationKeys.Add(item.RegistrationKey);
-                        if (entry.Source == "taskbar") taskbarClaimedRegistrationKeys.Add(item.RegistrationKey);
-                        if (item.Icon.Path.Length > 0) matchedPaths.Add(item.Icon.Path);
-                    }
+                    RecordMatch(entry, directMatches);
                     var directProducts = directMatches.Select(item => Product(item.Icon.Application))
                         .Where(product => product.Length > 0)
                         .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -428,12 +440,8 @@ internal static class TrayIconArtwork
                     }
                 }
 
-                foreach (var snapshot in best)
-                {
-                    if (snapshot.Path.Length > 0) matchedPaths.Add(snapshot.Path);
-                    foreach (var live in located.Where(item => item.Icon.SubKeyName == snapshot.SubKeyName))
-                        matchedRegistrationKeys.Add(live.RegistrationKey);
-                }
+                if (!registrationCandidates.TryGetValue(entry.Key, out var directKeys) || directKeys.Length > 1)
+                    RecordMatch(entry, located.Where(item => best.Any(snapshot => item.Icon.SubKeyName == snapshot.SubKeyName)));
 
                 if (ResolveImageFromSnapshots(best, resolvedPid) is { } image)
                 {
@@ -456,16 +464,11 @@ internal static class TrayIconArtwork
             hasUnresolvedOverflowArtwork = unmatchedOverflowEntries
                 .Any(item => !Normalize(item.Entry.Name).Equals("冰蓝桌面", StringComparison.Ordinal));
 
-            unmatchedRegistered = located
-                .Where(item => !matchedRegistrationKeys.Contains(item.RegistrationKey)
-                    && (item.Icon.Path.Length == 0 || !matchedPaths.Contains(item.Icon.Path)))
-                .Select(item => item.RegistrationKey)
-                .Distinct(StringComparer.Ordinal)
-                .Order(StringComparer.Ordinal)
-                .ToArray();
+            pendingRegistrations = TrayOverflowBootstrapRules.PendingRegistrationKeys(
+                liveKeys, registrationCandidates.Values.ToArray());
         }
         catch (Exception exception) when (IsReadFailure(exception)) { }
-        return new LoadResult(result, unmatchedRegistered, hasUnresolvedOverflowArtwork);
+        return new LoadResult(result, pendingRegistrations, registeredIconCount, hasUnresolvedOverflowArtwork);
     }
 
     private static (uint ProcessId, string? ExecutablePath) ResolveUniqueOwnerIdentity(
@@ -497,31 +500,43 @@ internal static class TrayIconArtwork
         return (0, null);
     }
 
-    internal static bool VerifyEntryBelongsToProcesses(TrayEntry entry, IReadOnlySet<uint> targetProcessIds)
+    // A wake needs live buttons and registrations only. Avoid reading unrelated application
+    // artwork, shortcuts and aliases on the click path.
+    internal static TrayPanelEntry[] ReadAppButtons(IReadOnlyList<TrayEntry> entries, TrayAppRequest request)
     {
-        if (targetProcessIds.Count == 0) return false;
-        if (entry.Registration is { ProcessId: > 0 } registered)
-        {
-            return targetProcessIds.Contains(registered.ProcessId);
-        }
         try
         {
-            var snapshots = ReadSnapshots();
-            var running = ReadRunningProcesses(snapshots);
-            var located = LocateRegisteredIcons(snapshots, running);
-            var matches = MatchLocatedForEntry(entry, located);
-            if (matches.Length == 0 && entry.Source == "existing-overflow")
+            var snapshots = ReadSnapshots().Where(icon => TrayAppProfile.ForExecutable(icon.Path) == request.Profile).ToArray();
+            var located = LocateRegisteredIcons(snapshots, ReadRunningProcesses(snapshots));
+            var sameInstallation = located.Count > 0 && located.All(icon =>
+                TrayAppProfile.SameInstallation(request.ExecutablePath, icon.Icon.Path));
+            var buttons = new List<TrayPanelEntry>();
+            var overflowVisible = entries.Count > 0 && TrayReader.IsVisibleOverflowWindow(entries[0].ExplorerProcessId);
+            foreach (var button in entries)
             {
-                var firstLine = Normalize(FirstLine(entry.Name));
-                matches = ResolveCachedOverflowMatches(entry, firstLine, located, taskbarClaimedRegistrationKeys: null);
+                var matches = button.Source == "existing-overflow" && !overflowVisible
+                    ? [] : MatchLocatedForEntry(button, located);
+                if (matches.Length == 0 && button.Source == "existing-overflow")
+                    matches = ResolveCachedOverflowMatches(button, Normalize(FirstLine(button.Name)), located, null);
+                var (pid, _) = ResolveUniqueOwnerIdentity(button, matches, owner: null);
+                if (pid != 0
+                    ? !request.Hierarchy.Any(entry => entry.IsIdentityVerified && entry.ProcessId == pid)
+                    : !sameInstallation || !request.Profile.MatchesTrayLabel(button.Name))
+                    continue;
+                buttons.Add(new TrayPanelEntry(button.Identity, button.Name, button.Source, null,
+                    OwnerProcessId: pid, ExecutablePath: request.ExecutablePath));
             }
-            var (pid, _) = ResolveUniqueOwnerIdentity(entry, matches, owner: null);
-            return pid != 0 && targetProcessIds.Contains(pid);
+            if (sameInstallation && buttons.Count(button => button.OwnerProcessId == 0) == 1)
+            {
+                var owners = located.DistinctBy(icon => icon.RegistrationKey).Select(icon => icon.ProcessId).ToArray();
+                var siblings = buttons.Where(button => button.OwnerProcessId != 0).Select(button => button.OwnerProcessId).ToArray();
+                var remaining = TrayAppRevealRules.RemainingOwner(request.Hierarchy, owners, siblings);
+                var index = buttons.FindIndex(button => button.OwnerProcessId == 0);
+                buttons[index] = buttons[index] with { OwnerProcessId = remaining };
+            }
+            return buttons.ToArray();
         }
-        catch (Exception exception) when (IsReadFailure(exception))
-        {
-            return false;
-        }
+        catch (Exception exception) when (IsReadFailure(exception)) { return []; }
     }
 
     private static LocatedIcon[] MatchLocatedForEntry(
@@ -1083,10 +1098,11 @@ internal static class TrayIconArtwork
         try { displayName = FileVersionInfo.GetVersionInfo(icon.Path).ProductName?.Trim(); }
         catch (Exception ex) when (IsReadFailure(ex) || ex is System.ComponentModel.Win32Exception) { }
         if (string.IsNullOrWhiteSpace(displayName)) displayName = icon.Application;
-        if (displayName.Equals("Feishu", StringComparison.OrdinalIgnoreCase)) displayName = "飞书";
+        var app = TrayAppProfile.ForExecutable(icon.Path);
+        if (app?.MatchesTrayLabel(displayName) == true) displayName = app.DisplayName;
         var owner = matchingLocations is [var match] && match.Owner != 0 && match.ProcessId != 0
             && icon.Uid is { } uid && icon.Tooltip.Length == 0
-            && icon.Application.Equals("Feishu", StringComparison.OrdinalIgnoreCase)
+            && app?.MainWindowClass is not null
             ? new TrayActivationOwner(match.Owner, match.ProcessId, uid, icon.Path) : null;
         var resolvedPid = owner?.ProcessId ?? (matchingLocations is [var onlyMatch] ? onlyMatch.ProcessId : 0u);
         var bytes = readPng(icon).Bytes;
@@ -1298,7 +1314,7 @@ internal static class TrayIconArtwork
             return image;
         }
         catch (Exception exception) when (IsReadFailure(exception)) { return null; }
-        finally { if (large[0] != 0) DestroyIcon(large[0]); }
+        finally { if (large[0] != 0) DockNativeMethods.DestroyIcon(large[0]); }
     }
 
     private static BitmapSource? ExtractApplicationIcon(string path)
@@ -1317,7 +1333,7 @@ internal static class TrayIconArtwork
             return image;
         }
         catch (Exception exception) when (IsReadFailure(exception)) { return null; }
-        finally { if (info.Icon != 0) DestroyIcon(info.Icon); }
+        finally { if (info.Icon != 0) DockNativeMethods.DestroyIcon(info.Icon); }
     }
 
     private static byte[]? ReadSnapshot(RegistryKey key)
@@ -1362,9 +1378,6 @@ internal static class TrayIconArtwork
     private static extern nint SHGetFileInfoW(string path, uint attributes, ref ShellFileInfo info, uint size, uint flags);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern uint ExtractIconExW(string fileName, int iconIndex, nint[]? largeIcons, nint[]? smallIcons, uint iconCount);
-    [DllImport("user32.dll", ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool DestroyIcon(nint icon);
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct ShellFileInfo
     {

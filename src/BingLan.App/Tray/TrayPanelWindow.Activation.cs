@@ -22,7 +22,7 @@ internal sealed partial class TrayPanelWindow
     internal static Task<bool?> ActivateTrayAppAsync(TrayActivationOwner owner, CancellationToken cancellation) =>
         TrayIconArtwork.IsClashVergeExecutable(owner.ExecutablePath)
             ? ActivateClashVergeAsync(owner, cancellation)
-            : ActivateFeishuAsync(owner.ProcessId, owner.ExecutablePath, cancellation);
+            : ActivateMainWindowAsync(owner.ProcessId, owner.ExecutablePath, cancellation);
 
     private static async Task<bool?> ActivateClashVergeAsync(TrayActivationOwner owner, CancellationToken cancellation)
     {
@@ -79,7 +79,7 @@ internal sealed partial class TrayPanelWindow
 
     private static bool IsClashVergeWindow(nint window, uint processId)
     {
-        if (DockNativeMethods.GetWindowThreadProcessId(window, out var ownerPid) == 0 || ownerPid != processId
+        if (NativeMethods.GetWindowThreadProcessId(window, out var ownerPid) == 0 || ownerPid != processId
             || DockNativeMethods.GetAncestor(window, DockNativeMethods.GaRootOwner) != window
             || NativeMethods.IsWindowCloaked(window))
         {
@@ -125,9 +125,10 @@ internal sealed partial class TrayPanelWindow
         return found;
     }
 
-    private static async Task<bool?> ActivateFeishuAsync(uint processId, string executablePath, CancellationToken cancellation)
+    private static async Task<bool?> ActivateMainWindowAsync(uint processId, string executablePath, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
+        if (TrayAppProfile.ForExecutable(executablePath) is not { MainWindowClass: not null } app) return null;
         var processMainWindow = ReadProcessMainWindow(processId);
         if (processMainWindow == 0)
         {
@@ -148,7 +149,7 @@ internal sealed partial class TrayPanelWindow
         return await dispatcher.InvokeAsync(async Task<bool?> () =>
         {
             cancellation.ThrowIfCancellationRequested();
-            if (DockNativeMethods.GetWindowThreadProcessId(target.Handle, out var currentProcessId) == 0
+            if (NativeMethods.GetWindowThreadProcessId(target.Handle, out var currentProcessId) == 0
                 || currentProcessId != processId
                 || !WindowCatalog.ShouldInclude(target.Handle, DockNativeMethods.GetShellWindow()))
             {
@@ -157,20 +158,16 @@ internal sealed partial class TrayPanelWindow
 
             var title = new StringBuilder(8);
             DockNativeMethods.GetWindowTextW(target.Handle, title, title.Capacity);
-            if (!IsFeishuMainWindow(title.ToString(), Native.ClassName(target.Handle)))
+            if (!app.MatchesMainWindow(title.ToString(), Native.ClassName(target.Handle)))
             {
                 return null;
             }
 
             var result = await WindowCommandService.FocusAsync(
-                target, DockNativeMethods.IsIconic(target.Handle), flashOnFailure: false);
+                target, NativeMethods.IsIconic(target.Handle), flashOnFailure: false);
             return result.Succeeded;
         }, DispatcherPriority.Input, cancellation).Task.Unwrap();
     }
-
-    // The class is shared with other Feishu surfaces. Require the exact observed primary title too.
-    internal static bool IsFeishuMainWindow(string title, string windowClass) =>
-        title == "飞书" && windowClass == "Chrome_WidgetWin_1";
 
     private static nint ReadProcessMainWindow(uint processId)
     {

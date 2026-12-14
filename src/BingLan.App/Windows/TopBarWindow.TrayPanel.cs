@@ -219,7 +219,7 @@ public partial class TopBarWindow
         result = default;
         if (!anchor.IsLoaded || PresentationSource.FromVisual(anchor) is null) return false;
         var scale = VisualTreeHelper.GetDpi(anchor);
-        var workArea = DockAppBarController.GetLiveWorkingArea(monitor);
+        var workArea = MonitorCatalog.GetLiveWorkingArea(monitor);
         if (!workArea.HasArea) workArea = monitor.Bounds;
         if (!workArea.HasArea) return false;
 
@@ -298,7 +298,7 @@ public partial class TopBarWindow
         }
 
         var scale = VisualTreeHelper.GetDpi(anchor);
-        var workArea = DockAppBarController.GetLiveWorkingArea(monitor);
+        var workArea = MonitorCatalog.GetLiveWorkingArea(monitor);
         if (!workArea.HasArea) workArea = monitor.Bounds;
         var shadowMargin = panel.SurfaceCard.Margin;
         var marginX = TrayPanelScreenMargin * scale.DpiScaleX;

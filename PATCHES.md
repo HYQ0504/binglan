@@ -336,3 +336,57 @@ v1.3.0 把外设电量收窄成「只支持 Windows 原生」，删了 `TopBar/B
 
 - `CUSTOM-INTRUSIONS.md` 基线改 v1.3.0，数字重算为 103 文件、+13038 / -1357（不含误提交的 `publish-0914/`）
 - 官方这几个文件是 CRLF：`TopBarWindow.TrayPanel.cs`、`FileBoxWindow.Expansion.cs`、`Core/Models/InformationSnapshot.cs`；其余是 LF。改写时按原文件行尾写，否则整篇 diff
+
+---
+
+## 二十三、v1.5.1 合并（2026-12-14）
+
+上游从 `v1.3.0` 连跳 `v1.3.1` / `v1.3.2` / `v1.4.0` / `v1.4.1` / `v1.5.0` / `v1.5.1`，直接合到 `v1.5.1`（merge-base `7115adc`，原 HEAD `2a5a58b`）。备份：分支 `backup-before-1.5.1`、标签 `pre-merge-1.5.1`。
+
+### 官方这一版的主要变化
+
+- 顶栏电源 Flyout + 二次确认状态机（`TopBarWindow.SystemFlyouts.Power.cs`、`PowerConfirmStateMachine`）
+- 晴雪天气布局、计时卡片、作者同款布局、在线安装包
+- 频谱不透明度 / 彩虹 / 免打扰暂停；外设电量收窄为「只读 Windows 原生」
+- 大类全部拆成 partial 分部文件（`WidgetCoordinator.*`、`FileBoxWindow.*`、`SettingsWindow.*`、`IceBlueDockWindow.*`、`TopBarWindow.*`），主文件只剩骨架
+
+### 文件取舍表
+
+| 文件 | 取舍 |
+| --- | --- |
+| `WidgetCoordinator.cs`、`FileBoxWindow.xaml.cs`、`SettingsWindow.xaml.cs`、`IceBlueDockWindow.xaml.cs`、`TopBarWindow.xaml.cs` | 一律取官方主文件（`--theirs`），官方新拆的 58 个分部文件用 `git show v1.5.1:<path>` 补齐；自研成员整体抽到 5 个新的 `*.Custom.cs`（见下），不去碰官方骨架 |
+| `WidgetCoordinator.Custom.cs` | 33 方法 + 21 字段；手工补 `using System.Diagnostics/System.Runtime.InteropServices/System.Windows`、`_goneUndo` 字段与 `LastInputInfo` 结构体 |
+| `FileBoxWindow.Custom.cs` | 42 方法 + 8 字段；补 `using System.IO`、`System.Diagnostics`，手工补 `ExpectRemoval` 属性与 `TakeGoneMappings`/`RemoveGoneMappings`（`RemoveGoneMappings` 官方 `FileBoxWindow.Loading.cs` 已有，重复定义删一份） |
+| `TopBarWindow.Custom.cs` | 20 方法 + 12 字段；删掉已无人调用的自研电源卡片块（`BuildPowerCard`/`CreatePowerActionRow`/`RunPowerActionAsync(Func<Task<bool>>,string)`/`ClosePowerFlyout`，约 115 行）与重复字段 `_powerFlyout`，电源界面统一走官方 |
+| `IceBlueDockWindow.Custom.cs` | 8 方法 + 3 字段；补 `using System.Windows.Media.Animation`；新增 `TryInvokeTrayByAttentionPidsAsync` 承接原 `TrayReader.TryInvokeUniqueByProcessIdsAsync` |
+| `SettingsWindow.Custom.cs` | 1 方法；补 `using System.Windows.Controls` |
+| `TopBar/TopBarHost.cs` | 官方改成 `SetSuppressed(string, bool)` + `IsSuppressedBy(string)`、删 `SuppressionReasons`；在文件内加枚举重载与 `ReasonKey()` 映射（`GameMode→"gameMode"`、`DesktopIconsVisible→"desktopIcons"`），并新增 `SuppressionReasons` 反推属性，自研 4 个调用点零改动 |
+| `Windows/TopBarWindow.SystemFlyouts.cs` | 整文件取官方 v1.5.1。我们旧版是「v1.3.0 减掉电源块」，对该文件只有删除无新增 |
+| `Windows/SettingsWindow.ComponentEditor.cs` | 自研「预报天数 1–7」的读写代码贴回官方文件（加载侧 `Math.Clamp(CoerceForecastDays(...), 1, MaximumForecastDays) - 1`、提交侧 `SelectedIndex + 1`） |
+| `Windows/SettingsMaintenance.cs` | 官方删了 `BuildDiagnosticSummaryAsync`，自研两个诊断按钮还在用，补回 `public Func<Task<string>>? BuildDiagnosticSummaryAsync { get; init; }` |
+| `Windows/WidgetCoordinator.DesktopIcons.cs` | 官方双击事件改 `Action<DesktopDoubleClickEvidence>`，回调改收 `evidence`，内部改用 `evidence.X/Y` |
+| `Dock/WindowCommandService.cs`、`Services/{FileBoxDragRaiseWatcher,HiddenWindowWaker,NativeTaskbarProbe}.cs`、`Taskbar/TaskbarFullHideController.cs` | `DockNativeMethods.{ShowWindowAsync,IsWindowVisible,GetWindowThreadProcessId,EnumWindows,IsIconic}` 全部改到 `NativeMethods.*` |
+| `README.md`、`README_en.md`、`docs/USER-GUIDE.md` | 三处冲突一律取 ours（官方新特性文字尚未补入） |
+
+### 测试怎么对齐的
+
+- **DockTests**：自研提交 `838dd2f` 把 `DockItem.IsRunning` 改成「有窗口或托盘图标」语义（白点只代表能唤回），与官方断言相反。保留自研代码、改测试断言（`TestDockBackgroundRunning`、`TestSeparateRunningPins` 等 4 组），并在用例里注明「定制版规则」
+- **UiScaleTests**：统一刻度扫描抓到 8 处自研越界，按刻度改正：`DockMinimizeFlight` 圆角 18→16、`ImageViewerWindow` 标题 14→15、`FileBoxWindow.xaml` 字体 14→15 / 圆角 9→8 / 字体 10→11、`TopBarWindow.Custom.cs` 时钟 30→24 / 日历日号 12.5→13 / 农历 9.5→11 / 图标字 16→15
+- **InformationTests**：① 天气 URL 断言改完整 `daily=` 串（官方形状 + 自研 `forecast_days`）；② 预报天数下拉原先抽漏，靠回填 `SettingsWindow.ComponentEditor.cs` 修好
+
+### 编译期暴露的坑
+
+- `_extract_custom.py` 用「标识符是否出现过（含调用处）」判重会漏抽，必须只认声明行，且遍历 `class_name*.cs` 时要排除 `*.Custom.cs` 自身，否则第二次生成必为 0 条
+- 多行签名（返回类型换行）与多行字段仍会漏，`TakeGoneMappings`、`TaskbarAutoHideMarkerPath`、`DropDebugLogPath` 三个是手工补的
+- `_dedupe.py` 按名字删重复方法会改坏表达式体成员，慎用
+
+### 验证与部署
+
+- `dotnet build src\BingLan.App\BingLan.App.csproj -c Release -r win-x64` → 0 个错误
+- SmokeTests 203/203、InformationTests 76/76、NoteTests 8/8、DockTests 115/115 全通过
+- UiSmokeTests 141 通过 / 8 失败；用 `git worktree` 起了 HEAD 基线（`2a5a58b`）对照，基线是 129 通过 / 11 失败 → 本轮修好 5 条，官方另新增 9 条用例。唯一新暴露的「磨砂卡片底图跟随位置并可退回半透明」已查明是本机 Windows「透明效果」关闭导致 `WallpaperFrostService.TransparencyEnabled()=False`（诊断打印 `transparency=False` 恒定），属环境限制，代码无回归；其余 7 条基线就有
+- 自包含发布到 `D:\BingLanCustom\publish-151`（252 个文件 / 148 MB），`deploy.ps1` 覆盖 `D:\BingLan` 并启动，`startup.log` 记到 `[1.5.1+2a5a58b…]`，3 秒就绪
+
+### 部署时踩的坑
+
+- 第一次部署报「进程没能在 20 秒内退出」：旧实例被 `BingLan.TaskbarGuard` 拉了起来，`deploy.ps1` 只杀 `BingLan` 进程。处理：`Get-Process BingLan* | Stop-Process -Force` 一次性连 guard 一起杀，等 4 秒确认无重生再跑脚本

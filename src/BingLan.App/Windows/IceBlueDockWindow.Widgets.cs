@@ -19,8 +19,7 @@ namespace BingLan.App.Windows;
 
 /// <summary>
 /// The music and the tray and time widgets at the Dock's trailing end. Music follows the
-/// shared SMTC service's events; the clock re-renders once a minute on its own aligned timer,
-/// the same way the top bar and the time card keep their minute.
+/// shared SMTC service's events. The time, date and weather widgets share one aligned timer.
 /// </summary>
 public partial class IceBlueDockWindow
 {
@@ -37,6 +36,8 @@ public partial class IceBlueDockWindow
     private bool _minuteWidgets;
     private TextBlock? _clockTime;
     private TextBlock? _clockDate;
+    private CalendarPanel? _calendar;
+    private long _lastWidgetMinute;
 
     private double WidgetCellLength => _effectiveIconSize + 24;
 
@@ -172,7 +173,7 @@ public partial class IceBlueDockWindow
         }
     }
 
-    private FrameworkElement BuildTrayClockWidget()
+    private FrameworkElement BuildClockWidget()
     {
         var vertical = IsVertical;
         _clockTime = new TextBlock
@@ -192,68 +193,50 @@ public partial class IceBlueDockWindow
         var clock = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         clock.Children.Add(_clockTime);
         clock.Children.Add(_clockDate);
-        UpdateClockTexts();
+        UpdateClockTexts(DateTime.Now);
         _minuteWidgets = true;
         ArmClockTimer();
 
+        // Across its two cells, or with seconds, the clock keeps its own text size and only shrinks
+        // when it does not fit; a single cell without seconds is sized like the command icons.
+        var button = !vertical || _state.ShowClockSeconds
+            ? InfoButton(new Viewbox { Child = clock, StretchDirection = StretchDirection.DownOnly }, "时间和日期", "日历")
+            : BuildDockCommandButton(clock, "时间和日期", "日历");
+        button.Click += (_, _) => OpenCalendar(button);
         if (vertical)
         {
-            // One cell: the time opens the tray, the calendar stays a step away in its tooltip.
-            var button = BuildDockCommandButton(clock, "托盘图标和时间", "托盘图标");
-            button.Click += (_, _) => OpenTrayFromWidget(button);
             return button;
         }
-
-        var row = new Grid();
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var trayButton = WidgetIconButton("", "打开托盘图标", () => { });
-        trayButton.Click += (_, _) => OpenTrayFromWidget(trayButton);
-        trayButton.VerticalAlignment = VerticalAlignment.Stretch;
-        trayButton.Width = _effectiveIconSize * 0.62;
-        var timeButton = new Button
-        {
-            Content = clock,
-            Style = (Style)Resources["DockItemButtonStyle"],
-            Focusable = true,
-            ToolTip = "日历"
-        };
-        AutomationProperties.SetName(timeButton, "打开日历");
-        timeButton.Click += (_, _) => OpenCalendar(timeButton);
-        Grid.SetColumn(timeButton, 1);
-        row.Children.Add(trayButton);
-        row.Children.Add(timeButton);
-        var frame = WidgetFrame(row, DockWidgetRules.TrayClockCells(vertical: false));
-        AutomationProperties.SetName(frame, "托盘图标和时间");
+        button.Width = double.NaN;
+        button.Height = double.NaN;
+        button.Margin = new Thickness(0);
+        // Centred in its own tile.
+        button.Padding = new Thickness(0);
+        var frame = WidgetFrame(button, DockWidgetRules.ClockCells(vertical: false));
+        AutomationProperties.SetName(frame, "时间和日期");
         return frame;
     }
 
-    private void OpenTrayFromWidget(Button anchor)
-    {
-        if (ControlCenterServices is { } services)
-        {
-            OpenTraySurface(anchor, services);
-        }
-    }
-
-    private void UpdateClockTexts()
+    private void UpdateClockTexts(DateTime now)
     {
         if (_clockTime is null || _clockDate is null)
         {
             return;
         }
-        var now = DateTime.Now;
-        _clockTime.Text = DockWidgetRules.ClockTime(now, CultureInfo.CurrentCulture);
+        _clockTime.Text = DockWidgetRules.ClockTime(now, CultureInfo.CurrentCulture, _state.ShowClockSeconds);
         _clockDate.Text = DockWidgetRules.ClockDate(now);
     }
 
     private void ArmClockTimer()
     {
-        _clockTimer ??= new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
-        _clockTimer.Tick -= OnClockTick;
-        _clockTimer.Tick += OnClockTick;
+        if (_clockTimer is null)
+        {
+            _clockTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
+            _clockTimer.Tick += OnClockTick;
+        }
         var now = DateTime.Now;
-        _clockTimer.Interval = TimeSpan.FromMilliseconds(60_000 - (now.Second * 1000 + now.Millisecond) + 50);
+        var seconds = IsVisible && _clockTime is not null && _state.ShowClockSeconds;
+        _clockTimer.Interval = ClockLayoutRules.NextTickDelay(now, seconds);
         _clockTimer.Start();
     }
 
@@ -264,9 +247,16 @@ public partial class IceBlueDockWindow
         {
             return;
         }
-        UpdateClockTexts();
-        UpdateDateWidget();
-        UpdateWeatherWidget(refreshIfDue: true);
+        var now = DateTime.Now;
+        UpdateClockTexts(now);
+        _calendar?.Update(now);
+        var minute = now.Ticks / TimeSpan.TicksPerMinute;
+        if (_lastWidgetMinute != minute)
+        {
+            _lastWidgetMinute = minute;
+            UpdateDateWidget();
+            UpdateWeatherWidget(refreshIfDue: true);
+        }
         ArmClockTimer();
     }
 
@@ -275,6 +265,7 @@ public partial class IceBlueDockWindow
     {
         _clockTimer?.Stop();
         _minuteWidgets = false;
+        _lastWidgetMinute = DateTime.Now.Ticks / TimeSpan.TicksPerMinute;
         ResetInfoWidgets();
         _clockTime = null;
         _clockDate = null;
@@ -332,15 +323,18 @@ public partial class IceBlueDockWindow
 
     private void OpenCalendar(Button anchor) => ToggleWidgetPanel(anchor, "calendar", menu =>
     {
-        var month = new TimeTileView
+        var calendar = new CalendarPanel(menu.TextBrush, (Style)Resources["DockItemButtonStyle"],
+            now => DockWidgetRules.ClockTime(now, CultureInfo.CurrentCulture, _clockTime is not null && _state.ShowClockSeconds));
+        // The popup sizes itself from the content's height; every month takes the same six rows.
+        calendar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        calendar.Height = calendar.DesiredSize.Height;
+        _calendar = calendar;
+        menu.Closed += (_, _) =>
         {
-            Width = CardTileRules.Size(CardTile.Large, 1).Width,
-            Height = CardTileRules.Size(CardTile.Large, 1).Height
+            if (ReferenceEquals(_calendar, calendar)) _calendar = null;
         };
-        // The time card's month tile: today highlighted, lunar dates, the same look as the card.
-        month.Configure(CardTile.Large, 2, menu.TextBrush, Muted(menu.TextBrush), IceBlue, null, 0, null, true, true, true);
-        AutomationProperties.SetName(month, "日历");
-        return month;
+        AutomationProperties.SetName(calendar, "日历");
+        return calendar;
     });
 
     private static readonly SolidColorBrush IceBlue = FrozenBrush(Color.FromRgb(0x1E, 0xA9, 0xFF));
@@ -372,8 +366,9 @@ public partial class IceBlueDockWindow
         var frame = new Grid
         {
             Width = cells * WidgetCellLength - 8,
-            Height = _effectiveIconSize + 16,
-            Margin = new Thickness(4, 0, 4, 0),
+            // Shorter by the running dot's room, so the tile shares the app icons' centre line.
+            Height = _effectiveIconSize + 9,
+            Margin = new Thickness(4, 0, 4, 7),
             VerticalAlignment = VerticalAlignment.Center
         };
         frame.Children.Add(tile);

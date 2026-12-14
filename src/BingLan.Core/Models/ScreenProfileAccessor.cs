@@ -352,13 +352,14 @@ public static class ScreenProfileAccessor
             PixelRect targetWorkAreaPx,
             uint targetDpi,
             string? currentLayoutKey = null,
-            bool audioSpectrumVisible = false)
+            bool audioSpectrumVisible = false,
+            double cardScale = CardTileRules.DefaultCardScale)
     {
         var scale = ResolveScale(targetDpi);
         var localWidthDip = targetWorkAreaPx.HasArea ? Math.Max(1d, targetWorkAreaPx.Width / scale) : 1920d;
         var localHeightDip = targetWorkAreaPx.HasArea ? Math.Max(1d, targetWorkAreaPx.Height / scale) : 1040d;
         var localPresets = DesktopExperienceRules.PresetPlacements(
-            preset, 0d, 0d, localWidthDip, localHeightDip, audioSpectrumVisible);
+            preset, 0d, 0d, localWidthDip, localHeightDip, audioSpectrumVisible, cardScale);
 
         var result = new Dictionary<DesktopComponentKind, (WindowPlacement Placement, PixelRect PixelBounds)>(localPresets.Count);
         foreach (var (kind, local) in localPresets)
@@ -493,40 +494,22 @@ public static class ScreenProfileAccessor
         }
 
         var computed = ComputePresetPlacementsForMonitor(preset, targetWorkAreaPx, targetDpi, currentLayoutKey,
-            experience.GetComponent(DesktopComponentKind.AudioVisualizer).IsVisible);
+            experience.GetComponent(DesktopComponentKind.AudioVisualizer).IsVisible, experience.CardScale);
+        var localScale = ResolveScale(targetDpi);
+        SnowLayoutRules.ApplyCards(
+            experience,
+            preset,
+            SnowLayoutRules.Plan(0d, 0d, targetWorkAreaPx.HasArea ? targetWorkAreaPx.Width / localScale : 1920d,
+                targetWorkAreaPx.HasArea ? targetWorkAreaPx.Height / localScale : 1040d, experience.CardScale));
         var pixelMap = new Dictionary<DesktopComponentKind, PixelRect>(computed.Count);
         foreach (var (kind, entry) in computed)
         {
             var component = experience.GetComponent(kind);
-            var existingLayouts = component.Placement.DisplayLayouts;
             if (normalizedKey is null)
             {
                 entry.Placement.MonitorLocal = null;
             }
-            component.Placement = entry.Placement;
-            if (existingLayouts is { Count: > 0 })
-            {
-                var merged = new List<DisplayLayoutPlacement>(existingLayouts.Count + component.Placement.DisplayLayouts.Count);
-                foreach (var old in existingLayouts)
-                {
-                    if (old is not null && old.Layout != currentLayoutKey)
-                    {
-                        merged.Add(old);
-                    }
-                }
-                foreach (var current in component.Placement.DisplayLayouts)
-                {
-                    if (current is not null)
-                    {
-                        merged.Add(current);
-                    }
-                }
-                if (merged.Count > DisplayLayoutRules.MaximumRememberedLayouts)
-                {
-                    merged.RemoveRange(0, merged.Count - DisplayLayoutRules.MaximumRememberedLayouts);
-                }
-                component.Placement.DisplayLayouts = merged;
-            }
+            DisplayLayoutRules.ApplyPresetPlacement(component, entry.Placement, currentLayoutKey);
             pixelMap[kind] = entry.PixelBounds;
         }
 
@@ -593,7 +576,8 @@ public static class ScreenProfileAccessor
             AppState state,
             (string? Key, PixelRect WorkArea, uint Dpi) source,
             (string? Key, PixelRect WorkArea, uint Dpi) target,
-            string? layoutKey = null)
+            string? layoutKey = null,
+            string? sourceLayoutKey = null)
     {
         ArgumentNullException.ThrowIfNull(state);
         if (MatchesScreen(source.Key, target.Key))
@@ -647,7 +631,7 @@ public static class ScreenProfileAccessor
             foreach (var component in copiedExperience.Components)
             {
                 var sourcePlacement = sourceExperience.GetComponent(component.Kind).Placement;
-                if (GetSourceCardBounds(sourcePlacement, source.WorkArea, source.Dpi, layoutKey) is not { } sourceBounds)
+                if (GetSourceCardBounds(sourcePlacement, source.WorkArea, source.Dpi, sourceLayoutKey ?? layoutKey) is not { } sourceBounds)
                 {
                     continue;
                 }
@@ -759,7 +743,7 @@ public static class ScreenProfileAccessor
         {
             todo.Placement.MonitorLocal = null;
         }
-        todo.Placement.DisplayLayouts = [];
+        DisplayLayoutRules.ClearLegacyPositions(todo.Placement);
         if (!string.IsNullOrEmpty(currentLayoutKey))
         {
             DisplayLayoutRules.Remember(todo.Placement, currentLayoutKey, targetPx);
@@ -821,7 +805,7 @@ public static class ScreenProfileAccessor
         {
             note.Placement.MonitorLocal = null;
         }
-        note.Placement.DisplayLayouts = [];
+        DisplayLayoutRules.ClearLegacyPositions(note.Placement);
         if (!string.IsNullOrEmpty(currentLayoutKey))
         {
             DisplayLayoutRules.Remember(note.Placement, currentLayoutKey, targetPx);
@@ -888,7 +872,7 @@ public static class ScreenProfileAccessor
         {
             box.Placement.MonitorLocal = null;
         }
-        box.Placement.DisplayLayouts = [];
+        DisplayLayoutRules.ClearLegacyPositions(box.Placement);
         if (!string.IsNullOrEmpty(currentLayoutKey))
         {
             DisplayLayoutRules.Remember(box.Placement, currentLayoutKey, targetPx);
@@ -1147,6 +1131,19 @@ public static class ScreenProfileAccessor
         };
     }
 
+    /// <summary>Where a card at <paramref name="boundsPx"/> belongs on another monitor, by its spot in the work area.</summary>
+    public static PixelRect? ProjectBetweenWorkAreas(
+        PixelRect boundsPx,
+        PixelRect sourceWorkAreaPx,
+        uint sourceDpi,
+        PixelRect targetWorkAreaPx,
+        uint targetDpi)
+    {
+        var relative = new WindowPlacement();
+        RecordMonitorLocalPlacement(relative, boundsPx, sourceWorkAreaPx, sourceDpi);
+        return ResolveMonitorLocalBounds(relative, targetWorkAreaPx, targetDpi);
+    }
+
     public static PixelRect? ResolveMonitorLocalBounds(
         WindowPlacement placement,
         PixelRect targetWorkAreaPx,
@@ -1374,6 +1371,8 @@ public static class ScreenProfileAccessor
             .Select(entry => new DisplayLayoutPlacement
             {
                 Layout = entry.Layout,
+                IsAutomatic = entry.IsAutomatic,
+                Source = entry.Source,
                 Left = entry.Left,
                 Top = entry.Top,
                 Right = entry.Right,

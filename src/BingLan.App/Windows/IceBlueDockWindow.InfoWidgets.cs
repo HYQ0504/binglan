@@ -24,7 +24,7 @@ public partial class IceBlueDockWindow
     private IPerformanceSamplingService? _performanceSampler;
     private PerformanceSnapshot? _lastPerformance;
 
-    private Path? _weatherIcon;
+    private WeatherGlyph? _weatherIcon;
     private TextBlock? _weatherTemperature;
     private FrameworkElement? _weatherWidget;
     private TextBlock? _dateMonth;
@@ -82,7 +82,8 @@ public partial class IceBlueDockWindow
         {
             ItemPanel.Children.Add(BuildWeatherWidget());
         }
-        if (_state.ShowDateWidget)
+        var dateOnly = DockWidgetRules.ClockDisplayMode(_state) == DockClockDisplayMode.DateOnly;
+        if (dateOnly)
         {
             ItemPanel.Children.Add(BuildDateWidget());
         }
@@ -94,7 +95,7 @@ public partial class IceBlueDockWindow
         {
             ItemPanel.Children.Add(BuildNetSpeedWidget());
         }
-        if (_state.ShowWeatherWidget || _state.ShowDateWidget)
+        if (_state.ShowWeatherWidget || dateOnly)
         {
             _minuteWidgets = true;
             ArmClockTimer();
@@ -110,6 +111,7 @@ public partial class IceBlueDockWindow
         var button = new Button
         {
             Content = content,
+            Padding = RunningDotPadding(),
             Width = _effectiveIconSize + 16,
             Height = _effectiveIconSize + 16,
             Margin = IsVertical ? new Thickness(0, 4, 0, 4) : new Thickness(4, 0, 4, 0),
@@ -140,18 +142,13 @@ public partial class IceBlueDockWindow
     private FrameworkElement BuildWeatherWidget()
     {
         var size = _effectiveIconSize;
-        _weatherIcon = new Path
+        _weatherIcon = new WeatherGlyph
         {
             Width = size * 0.46,
             Height = size * 0.46,
-            Stretch = Stretch.Uniform,
-            StrokeThickness = 1.6,
-            StrokeStartLineCap = PenLineCap.Round,
-            StrokeEndLineCap = PenLineCap.Round,
-            StrokeLineJoin = PenLineJoin.Round,
             HorizontalAlignment = HorizontalAlignment.Center
         };
-        _weatherIcon.SetResourceReference(Shape.StrokeProperty, "DockRunningDotBrush");
+        _weatherIcon.SetResourceReference(WeatherGlyph.InkProperty, "DockRunningDotBrush");
         _weatherTemperature = InkText(Math.Clamp(size * 0.3, 10, 15), FontWeights.SemiBold);
         var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         stack.Children.Add(_weatherIcon);
@@ -175,7 +172,7 @@ public partial class IceBlueDockWindow
             environment.RefreshWeatherIfDue();
         }
         var weather = environment.ReadWeather();
-        _weatherIcon.Data = Geometry.Parse(WeatherIconRules.GetPathData(weather?.Condition ?? string.Empty));
+        _weatherIcon.Kind = WeatherIconRules.FromCondition(weather?.Condition, weather?.IsDay);
         _weatherTemperature.Text = DockWidgetRules.Temperature(weather?.TemperatureCelsius);
         var name = weather is null
             ? "天气：还没有数据，请在天气设置里选择城市"
@@ -204,7 +201,7 @@ public partial class IceBlueDockWindow
         var size = _effectiveIconSize;
         _dateMonth = new TextBlock
         {
-            FontSize = Math.Clamp(size * 0.2, 8, 11),
+            FontSize = Math.Clamp(size * 0.23, 8, 14),
             FontWeight = FontWeights.Bold,
             Foreground = Brushes.White,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -212,21 +209,21 @@ public partial class IceBlueDockWindow
         };
         _dateDay = new TextBlock
         {
-            FontSize = Math.Clamp(size * 0.44, 13, 22),
+            FontSize = Math.Clamp(size * 0.51, 13, 30),
             FontWeight = FontWeights.SemiBold,
             Foreground = new SolidColorBrush(Color.FromRgb(0x10, 0x28, 0x3C)),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        // A small calendar page: a coloured strip with the month over the day.
-        var page = new Grid { Width = size * 0.86, Height = size * 0.86, ClipToBounds = true };
-        page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(size * 0.26) });
+        // A calendar page as large as an app icon: a coloured strip with the month over the day.
+        var page = new Grid { Width = size, Height = size, ClipToBounds = true };
+        page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(size * 0.3) });
         page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        var paper = new Border { CornerRadius = new CornerRadius(size * 0.18), Background = Brushes.White };
+        var paper = new Border { CornerRadius = new CornerRadius(size * 0.21), Background = Brushes.White };
         Grid.SetRowSpan(paper, 2);
         var strip = new Border
         {
-            CornerRadius = new CornerRadius(size * 0.18, size * 0.18, 0, 0),
+            CornerRadius = new CornerRadius(size * 0.21, size * 0.21, 0, 0),
             Background = new SolidColorBrush(Color.FromRgb(0xE0, 0x45, 0x6A)),
             Child = _dateMonth
         };

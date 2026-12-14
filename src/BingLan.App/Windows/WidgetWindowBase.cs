@@ -12,7 +12,6 @@ using BingLan.App.Dock;
 using BingLan.App.Interop;
 using BingLan.App.Services;
 using BingLan.Core.Models;
-using BingLan.Core.Services;
 using ContextMenu = System.Windows.Controls.ContextMenu;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
@@ -24,7 +23,6 @@ using MenuItem = System.Windows.Controls.MenuItem;
 using Point = System.Windows.Point;
 using ScrollBar = System.Windows.Controls.Primitives.ScrollBar;
 using Separator = System.Windows.Controls.Separator;
-using SystemColors = System.Windows.SystemColors;
 using TextBoxBase = System.Windows.Controls.Primitives.TextBoxBase;
 
 namespace BingLan.App.Windows;
@@ -40,7 +38,7 @@ public enum ResizeEdges
     Bottom = 8
 }
 
-public class WidgetWindowBase : Window
+public partial class WidgetWindowBase : Window
 {
     /// <summary>The gap snapped cards keep between each other; part of the desktop style.</summary>
     internal static double CardSpacingDip { get; set; } = DesktopStyleRules.DefaultCardSpacing;
@@ -333,6 +331,7 @@ public class WidgetWindowBase : Window
     // program's docked toolbar) pushed it aside, in pixels. Saved positions keep this
     // spot, and the card returns to it once the edge is free again.
     private BingLan.Core.Dock.PixelRect? _displacedFrom;
+    private BingLan.Core.Dock.PixelRect _displacedTo;
     // The arrangement of monitors the spot above belongs to; another arrangement drops it.
     private string? _displacedLayout;
     private bool _isApplyingReservedEdges;
@@ -367,6 +366,7 @@ public class WidgetWindowBase : Window
         SnapsToDevicePixels = true;
 
         SourceInitialized += OnSourceInitialized;
+        HookFrost();
         IsVisibleChanged += (_, e) =>
         {
             if (e.NewValue is true && _source is { IsDisposed: false })
@@ -537,6 +537,7 @@ public class WidgetWindowBase : Window
     protected void RequestMarqueeFileBox() => MarqueeFileBoxRequested?.Invoke();
     internal event Action<WidgetWindowBase>? ShellRecovered;
     internal event Action<WidgetWindowBase>? DragCompleted;
+    internal event Action<WidgetWindowBase, string>? PlacementCommitted;
 
     public bool IsWidgetLocked { get; private set; }
 
@@ -761,22 +762,22 @@ public class WidgetWindowBase : Window
         }
     }
 
+    internal bool CanCapturePlacement => _suppressPlacementCaptureDepth == 0
+        && WindowScreenRecovery.CanCapturePlacement(IsVisible, WindowState);
+
     public void CopyPlacementTo(WindowPlacement placement)
     {
-        if (_suppressPlacementCaptureDepth > 0 || WindowState != WindowState.Normal)
+        if (!CanCapturePlacement)
         {
             return;
         }
-        if (_displacedFrom is { } spot)
+        if (_displacedFrom is not null && DisplacedFrom(WindowScreenRecovery.CurrentLayout()) is { } spot)
         {
             // The saved position stays the user's spot; the arrangement still learns it.
             WindowScreenRecovery.RememberLayout(this, placement, spot);
             return;
         }
-        placement.Left = Left;
-        placement.Top = Top;
-        placement.Width = _savedWidthBelowMin ?? Width;
-        placement.Height = _savedHeightBelowMin ?? Height;
+        BingLan.Core.Dock.PixelRect? bounds = null;
         if ((_savedWidthBelowMin is not null || _savedHeightBelowMin is not null)
             && _source?.Handle is { } handle
             && handle != 0
@@ -789,17 +790,17 @@ public class WidgetWindowBase : Window
             var rememberedHeight = _savedHeightBelowMin is { } savedHeight
                 ? Math.Max(1, (int)Math.Round(savedHeight * scale.DpiScaleY))
                 : native.Bottom - native.Top;
-            WindowScreenRecovery.RememberLayout(
-                this,
-                placement,
-                new BingLan.Core.Dock.PixelRect(
-                    native.Left,
-                    native.Top,
-                    native.Left + rememberedWidth,
-                    native.Top + rememberedHeight));
-            return;
+            bounds = new BingLan.Core.Dock.PixelRect(
+                native.Left, native.Top, native.Left + rememberedWidth, native.Top + rememberedHeight);
         }
-        WindowScreenRecovery.RememberLayout(this, placement);
+        // A mode change must preserve the DIP fallback as well as the pixel history.
+        if (WindowScreenRecovery.RememberLayout(this, placement, bounds))
+        {
+            placement.Left = Left;
+            placement.Top = Top;
+            placement.Width = _savedWidthBelowMin ?? Width;
+            placement.Height = _savedHeightBelowMin ?? Height;
+        }
     }
 
     /// <summary>
@@ -886,309 +887,6 @@ public class WidgetWindowBase : Window
         }
     }
 
-    internal static (Brush Brush, Thickness Thickness) ResolveSurfaceBorder(
-        WidgetAppearanceState appearance) =>
-        ResolveSurfaceBorder(appearance.BackgroundColor, appearance.BackgroundOpacity);
-
-    internal static (Brush Brush, Thickness Thickness) ResolveSurfaceBorder(
-        string backgroundColor,
-        double backgroundOpacity)
-    {
-        if (AccessibilityThemeManager.IsHighContrastEnabled)
-        {
-            return (SystemColors.WindowTextBrush, new Thickness(1));
-        }
-
-        if (backgroundOpacity <= WidgetAppearanceRules.MinimumBackgroundOpacity + 0.005d)
-        {
-            return (Brushes.Transparent, new Thickness(0));
-        }
-
-        var isDark = ColorContrastRules.RelativeLuminance(backgroundColor) < 0.25d;
-        if (LitRimEnabled && backgroundOpacity >= DesktopStyleRules.MinimumGlassDensity)
-        {
-            // A bright top edge that fades into a faint ice tint around the rest of the card;
-            // drawn inside the border, so neighbouring cards do not glow into each other.
-            var tint = isDark ? Color.FromArgb(0x29, 0x8C, 0xD2, 0xFF) : Color.FromArgb(0x38, 0x1E, 0xA9, 0xFF);
-            var rim = new LinearGradientBrush(
-                new GradientStopCollection
-                {
-                    new(isDark ? Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF) : Colors.White, 0d),
-                    new(tint, 0.18d),
-                    new(tint, 1d)
-                },
-                new Point(0, 0),
-                new Point(0, 1));
-            rim.Freeze();
-            return (rim, new Thickness(1));
-        }
-        var top = (Color)System.Windows.Media.ColorConverter.ConvertFromString(isDark ? "#38FFFFFF" : "#99FFFFFF")!;
-        var bottom = (Color)System.Windows.Media.ColorConverter.ConvertFromString(isDark ? "#18FFFFFF" : "#4DFFFFFF")!;
-        var brush = new LinearGradientBrush(top, bottom, new Point(0, 0), new Point(0, 1));
-        brush.Freeze();
-        return (brush, new Thickness(1));
-    }
-
-    private void RefreshAppearanceBrushes()
-    {        if (AccessibilityThemeManager.IsHighContrastEnabled)
-        {
-            SetValue(WidgetBorderBrushPropertyKey, SystemColors.WindowTextBrush);
-            SetValue(WidgetBorderThicknessPropertyKey, new Thickness(1));
-            SetValue(WidgetBackgroundBrushPropertyKey, SystemColors.WindowBrush);
-            SetValue(WidgetHeaderBrushPropertyKey, SystemColors.ControlBrush);
-            SetValue(WidgetTextBrushPropertyKey, SystemColors.WindowTextBrush);
-            SetValue(WidgetSecondaryTextBrushPropertyKey, SystemColors.WindowTextBrush);
-            SetValue(WidgetDisabledTextBrushPropertyKey, SystemColors.WindowTextBrush);
-            SetValue(WidgetDividerBrushPropertyKey, SystemColors.WindowTextBrush);
-            ClearManagedSurfaceOverrides();
-            ApplyEffectiveCardShadow(CardShadow.None);
-            OnAppearanceRefreshed();
-            return;
-        }
-
-        var rendered = DesktopStyleRules.ResolveRenderedCard(WidgetAppearance, _currentStyle);
-        // 子类可以让底色单独换一档浓度（收纳盒展开时更实），不影响外观里存的那档。
-        var surfaceOpacity = SurfaceBackgroundOpacityOverride ?? rendered.BackgroundOpacity;
-        var (borderBrush, borderThickness) = ResolveSurfaceBorder(
-            rendered.BackgroundColor,
-            surfaceOpacity);
-        SetValue(WidgetBorderBrushPropertyKey, borderBrush);
-        SetValue(WidgetBorderThicknessPropertyKey, borderThickness);
-        SetValue(
-            WidgetBackgroundBrushPropertyKey,
-            CreateAppearanceBrush(
-                rendered.BackgroundColor,
-                surfaceOpacity));
-        SetValue(
-            WidgetHeaderBrushPropertyKey,
-            CreateAppearanceBrush(
-                WidgetAppearance.HeaderColor,
-                WidgetAppearance.HeaderOpacity));
-        SetValue(
-            WidgetTextBrushPropertyKey,
-            CreateAppearanceBrush(WidgetAppearance.TextColor, 1d));
-        SetValue(
-            WidgetSecondaryTextBrushPropertyKey,
-            CreateAppearanceBrush(WidgetAppearance.TextColor, rendered.SecondaryTextAlpha));
-        SetValue(
-            WidgetDisabledTextBrushPropertyKey,
-            CreateAppearanceBrush(WidgetAppearance.TextColor, ColorContrastRules.DisabledTextAlpha));
-        var isClear = rendered.BackgroundOpacity <= WidgetAppearanceRules.MinimumBackgroundOpacity + 0.005d;
-        SetValue(
-            WidgetDividerBrushPropertyKey,
-            isClear ? Brushes.Transparent : CreateAppearanceBrush(WidgetAppearance.TextColor, 0.14d));
-        ApplyRenderedSurfaceOverrides(rendered);
-        ApplyEffectiveCardShadow(rendered.EffectiveShadow);
-        OnAppearanceRefreshed();
-    }
-
-    protected void ApplyRenderedSurfaceOverrides(RenderedCardLook rendered)
-    {
-        if (AccessibilityThemeManager.IsHighContrastEnabled)
-        {
-            ClearManagedSurfaceOverrides();
-            return;
-        }
-
-        var global = DesktopStyleRules.ResolveRenderedCard(_currentStyle);
-        RefreshManagedBrushOverride(
-            ref _managedItemSurfaceBrush,
-            "WidgetItemSurfaceBrush",
-            rendered.ItemSurfaceColor,
-            global.ItemSurfaceColor);
-        RefreshManagedBrushOverride(
-            ref _managedNoteBodySurfaceBrush,
-            "WidgetNoteBodySurfaceBrush",
-            rendered.NoteBodySurfaceColor,
-            global.NoteBodySurfaceColor);
-        RefreshManagedBrushOverride(
-            ref _managedSubtleControlBrush,
-            "WidgetSubtleControlBrush",
-            rendered.SubtleControlColor,
-            global.SubtleControlColor);
-        RefreshManagedBrushOverride(
-            ref _managedControlBrush,
-            "WidgetControlBrush",
-            rendered.ControlColor,
-            global.ControlColor);
-    }
-
-    private void RefreshManagedBrushOverride(
-        ref Brush? managedBrush,
-        string resourceKey,
-        string resolvedColor,
-        string globalColor)
-    {
-        if (Resources.Contains(resourceKey)
-            && !ReferenceEquals(Resources[resourceKey], managedBrush))
-        {
-            return;
-        }
-
-        var parsedResolved = (Color)System.Windows.Media.ColorConverter.ConvertFromString(resolvedColor)!;
-        var matchesAppResource =
-            System.Windows.Application.Current?.TryFindResource(resourceKey) is SolidColorBrush appBrush
-            && appBrush.Color == parsedResolved;
-
-        if (string.Equals(resolvedColor, globalColor, StringComparison.OrdinalIgnoreCase)
-            && matchesAppResource)
-        {
-            ClearManagedBrushOverride(ref managedBrush, resourceKey);
-            return;
-        }
-
-        managedBrush = CreateHexBrush(resolvedColor);
-        Resources[resourceKey] = managedBrush;
-    }
-
-    private void ClearManagedSurfaceOverrides()
-    {
-        ClearManagedBrushOverride(ref _managedItemSurfaceBrush, "WidgetItemSurfaceBrush");
-        ClearManagedBrushOverride(ref _managedNoteBodySurfaceBrush, "WidgetNoteBodySurfaceBrush");
-        ClearManagedBrushOverride(ref _managedSubtleControlBrush, "WidgetSubtleControlBrush");
-        ClearManagedBrushOverride(ref _managedControlBrush, "WidgetControlBrush");
-    }
-
-    private void ClearManagedBrushOverride(ref Brush? managedBrush, string resourceKey)
-    {
-        if (managedBrush is not null
-            && Resources.Contains(resourceKey)
-            && ReferenceEquals(Resources[resourceKey], managedBrush))
-        {
-            Resources.Remove(resourceKey);
-        }
-        managedBrush = null;
-    }
-
-    private static Brush CreateHexBrush(string value)
-    {
-        var color = (Color)System.Windows.Media.ColorConverter.ConvertFromString(value)!;
-        var brush = new SolidColorBrush(color);
-        brush.Freeze();
-        return brush;
-    }
-
-    protected virtual void OnAppearanceRefreshed()
-    {
-    }
-
-    private void AccessibilityThemeManager_HighContrastChanged(object? sender, EventArgs e)
-    {
-        RefreshAppearanceBrushes();
-        RefreshBackdrop();
-    }
-
-    private void RefreshTitleTypography()
-    {
-        var family = InstalledFontCatalog.Resolve(WidgetAppearance.TitleFontFamily);
-        SetValue(WidgetTitleFontFamilyPropertyKey, InstalledFontCatalog.Create(family));
-        SetValue(
-            WidgetTitleFontWeightPropertyKey,
-            WidgetAppearance.TitleFontBold
-                ? FontWeights.Bold
-                : InstalledFontCatalog.WeightOf(family, FontWeights.Normal));
-        SetValue(
-            WidgetTitleFontStylePropertyKey,
-            WidgetAppearance.TitleFontItalic ? FontStyles.Italic : FontStyles.Normal);
-    }
-
-    private static Brush CreateAppearanceBrush(string value, double opacity)
-    {
-        var color = (Color)System.Windows.Media.ColorConverter.ConvertFromString(value)!;
-        color.A = (byte)Math.Round(Math.Clamp(opacity, 0d, 1d) * byte.MaxValue);
-        var brush = new SolidColorBrush(color);
-        brush.Freeze();
-        return brush;
-    }
-
-    /// <summary>The card's title box, for cards that have a title.</summary>
-    protected virtual System.Windows.Controls.TextBox? TitleEditorBox => null;
-
-    /// <summary>Writes the text in the title box to the card's state.</summary>
-    protected virtual void CommitTitleEdit()
-    {
-    }
-
-    /// <summary>
-    /// Optional provider returning titles of other cards of the same kind (excluding self)
-    /// so committing a rename or blank fallback avoids colliding with sibling cards.
-    /// </summary>
-    internal Func<IEnumerable<string>>? SameKindOtherTitles { get; set; }
-
-    /// <summary>
-    /// Updates an editable card's title from outside (e.g. SettingsWindow), syncing its
-    /// title editor and notifying listeners. Returns whether the stored title changed.
-    /// </summary>
-    public virtual bool ApplyWidgetTitle(string? title, IEnumerable<string>? otherSameKindTitles = null) => false;
-
-    /// <summary>
-    /// Makes the title editable in place. The title is otherwise part of the drag area,
-    /// so editing starts on a double-click or F2 and ends on Enter, Esc or leaving the box.
-    /// </summary>
-    public void BeginTitleEdit()
-    {
-        if (TitleEditorBox is not { } editor || IsTitleEditing)
-        {
-            return;
-        }
-
-        if (!_titleEditorHooked)
-        {
-            _titleEditorHooked = true;
-            editor.LostKeyboardFocus += (_, _) => EndTitleEdit(commit: true);
-            editor.PreviewKeyDown += (_, e) =>
-            {
-                if (e.Key is Key.Enter or Key.Escape)
-                {
-                    EndTitleEdit(commit: e.Key == Key.Enter);
-                    e.Handled = true;
-                }
-            };
-        }
-
-        _titleBeforeEdit = editor.Text;
-        SetValue(IsTitleEditingPropertyKey, true);
-        OnTitleEditingChanged(true);
-        Activate();
-        editor.Focus();
-        editor.SelectAll();
-    }
-
-    /// <summary>Ends title editing, keeping the typed title or putting the previous one back.</summary>
-    public void EndTitleEdit(bool commit)
-    {
-        if (TitleEditorBox is not { } editor || !IsTitleEditing)
-        {
-            return;
-        }
-
-        SetValue(IsTitleEditingPropertyKey, false);
-        if (!commit && _titleBeforeEdit is not null)
-        {
-            editor.Text = _titleBeforeEdit;
-        }
-        CommitTitleEdit();
-        OnTitleEditingChanged(false);
-        if (editor.IsKeyboardFocused)
-        {
-            Keyboard.ClearFocus();
-        }
-    }
-
-    /// <summary>Starts title editing when the point is on the title; used for a double-click.</summary>
-    internal bool TryBeginTitleEditAt(Point point)
-    {
-        if (IsTitleEditing ||
-            TitleEditorBox is not { IsVisible: true } editor ||
-            !new Rect(editor.TranslatePoint(new Point(), this), editor.RenderSize).Contains(point))
-        {
-            return false;
-        }
-
-        BeginTitleEdit();
-        return true;
-    }
-
     /// <summary>
     /// Whether a press at this point moves the card: the card is unlocked and the point is
     /// on its surface but not on a control, so typing, ticking and buttons keep working.
@@ -1234,101 +932,6 @@ public class WidgetWindowBase : Window
     };
 
     protected void Settings_Click(object sender, RoutedEventArgs e) => RequestAppSettings();
-
-    /// <summary>
-    /// 底色可单独换一档不透明度；null 表示用外观里存的那档（默认）。
-    /// </summary>
-    protected virtual double? SurfaceBackgroundOpacityOverride => null;
-
-    /// <summary>重算底色，供子类在折叠/展开等只影响显示的地方调用。</summary>
-    protected void RefreshSurfaceAppearance() => RefreshAppearanceBrushes();
-
-    protected void ApplyAppearance(WidgetAppearanceState appearance)
-    {
-        WidgetAppearance = appearance;
-        WidgetAppearance.BackgroundColor = WidgetAppearance.BackgroundColor;
-        WidgetAppearance.BackgroundOpacity = WidgetAppearance.BackgroundOpacity;
-        WidgetAppearance.HeaderColor = WidgetAppearance.HeaderColor;
-        WidgetAppearance.HeaderOpacity = WidgetAppearance.HeaderOpacity;
-        WidgetAppearance.TextColor = WidgetAppearance.TextColor;
-        WidgetAppearance.TitleFontFamily = InstalledFontCatalog.Resolve(
-            WidgetAppearance.TitleFontFamily);
-        RefreshAppearanceBrushes();
-        RefreshTitleTypography();
-    }
-
-    public void SetWidgetBackgroundColor(string value)
-    {
-        WidgetAppearance.BackgroundColor = value;
-        RefreshAppearanceBrushes();
-        NotifyAppearanceChanged();
-    }
-
-    public void SetWidgetHeaderColor(string value)
-    {
-        WidgetAppearance.HeaderColor = value;
-        RefreshAppearanceBrushes();
-        NotifyAppearanceChanged();
-    }
-
-    public void SetWidgetBackgroundOpacity(double value)
-    {
-        WidgetAppearance.BackgroundOpacity = value;
-        RefreshAppearanceBrushes();
-        NotifyAppearanceChanged();
-    }
-
-    public void SetWidgetHeaderOpacity(double value)
-    {
-        WidgetAppearance.HeaderOpacity = value;
-        RefreshAppearanceBrushes();
-        NotifyAppearanceChanged();
-    }
-
-    public void SetWidgetTextColor(string value)
-    {
-        WidgetAppearance.TextColor = value;
-        RefreshAppearanceBrushes();
-        NotifyAppearanceChanged();
-    }
-
-    public void SetWidgetTitleFontFamily(string value)
-    {
-        WidgetAppearance.TitleFontFamily = InstalledFontCatalog.Resolve(value);
-        RefreshTitleTypography();
-        NotifyAppearanceChanged();
-    }
-
-    public void SetWidgetTitleFontBold(bool value)
-    {
-        WidgetAppearance.TitleFontBold = value;
-        RefreshTitleTypography();
-        NotifyAppearanceChanged();
-    }
-
-    public void SetWidgetTitleFontItalic(bool value)
-    {
-        WidgetAppearance.TitleFontItalic = value;
-        RefreshTitleTypography();
-        NotifyAppearanceChanged();
-    }
-
-    public void ResetWidgetAppearance()
-    {
-        WidgetAppearance.BackgroundColor = WidgetAppearanceRules.DefaultBackgroundColor;
-        WidgetAppearance.BackgroundOpacity = WidgetAppearanceRules.DefaultBackgroundOpacity;
-        WidgetAppearance.HeaderColor = WidgetAppearanceRules.DefaultHeaderColor;
-        WidgetAppearance.HeaderOpacity = WidgetAppearanceRules.DefaultHeaderOpacity;
-        WidgetAppearance.TextColor = WidgetAppearanceRules.DefaultTextColor;
-        WidgetAppearance.TitleFontFamily = InstalledFontCatalog.Resolve(
-            WidgetAppearanceRules.DefaultTitleFontFamily);
-        WidgetAppearance.TitleFontBold = WidgetAppearanceRules.DefaultTitleFontBold;
-        WidgetAppearance.TitleFontItalic = WidgetAppearanceRules.DefaultTitleFontItalic;
-        WidgetCornerRadius = WidgetAppearanceRules.DefaultCornerRadius;
-        RefreshAppearanceBrushes();
-        RefreshTitleTypography();
-        NotifyAppearanceChanged();
-    }
 
     protected void RequestDesktopOrganization() => OrganizeDesktopRequested?.Invoke();
 
@@ -1399,6 +1002,11 @@ public class WidgetWindowBase : Window
     private void PlacementChanged()
     {
         if (_isApplyingReservedEdges || (_isApplyingPlacement && !IsVisible))
+        {
+            return;
+        }
+        // WPF can deliver SizeChanged after SetWindowPos has returned.
+        if (_displacedFrom is not null && MultiScreenHost.TryReadWindowPixelBounds(this) == _displacedTo)
         {
             return;
         }
@@ -1694,6 +1302,12 @@ public class WidgetWindowBase : Window
             return HandleHitTest(lParam, ref handled);
         }
 
+        if (message is DockNativeMethods.WmDisplayChange or DockNativeMethods.WmDpiChanged)
+        {
+            // A drag across monitors also raises WM_DPICHANGED, without changing the desktop.
+            WindowScreenRecovery.NotifyLayoutChangedIfNeeded(displayMessage: message == DockNativeMethods.WmDisplayChange);
+        }
+
         if (message == NativeMethods.WmSettingChange && wParam == NativeMethods.SpiSetWorkArea)
         {
             ApplyReservedEdges(BingLan.App.Services.WindowScreenRecovery.ReservedEdgeTarget);
@@ -1711,6 +1325,11 @@ public class WidgetWindowBase : Window
         if (message == NativeMethods.WmWindowPosChanging)
         {
             KeepOnDesktopLayer(lParam);
+        }
+        else if (message == NativeMethods.WmWindowPosChanged)
+        {
+            // Also covers moves WPF does not report, such as a scaling change that keeps the card's DIP position.
+            RefreshFrost(force: false);
         }
 
         if (!_isClosing && !_isChangingVisibilityByApp)
@@ -1834,245 +1453,6 @@ public class WidgetWindowBase : Window
     private static readonly System.Reflection.MethodInfo ReservedEdgeTargetMethod =
         ((Func<BingLan.Core.Dock.PixelRect, BingLan.Core.Dock.PixelRect?>)WindowScreenRecovery.ReservedEdgeTarget).Method;
 
-    internal void ApplyReservedEdges(
-        Func<BingLan.Core.Dock.PixelRect, BingLan.Core.Dock.PixelRect?> targetFor,
-        string? layout = null)
-    {
-        if (!KeepDragOutOfReservedEdges)
-        {
-            _displacedFrom = null;
-            return;
-        }
-
-        // A work area can change without moving the window, so centre again here.
-        ApplyHorizontalCentering();
-        layout ??= WindowScreenRecovery.CurrentLayout();
-        if (_displacedFrom is not null && _displacedLayout != layout)
-        {
-            // Pixel spots of another arrangement mean nothing here.
-            _displacedFrom = null;
-        }
-
-        var handle = new WindowInteropHelper(this).Handle;
-        if (handle == 0 || !IsVisible || WindowState != WindowState.Normal
-            || !DockNativeMethods.GetWindowRect(handle, out var native))
-        {
-            return;
-        }
-
-        var current = new BingLan.Core.Dock.PixelRect(native.Left, native.Top, native.Right, native.Bottom);
-        var wanted = _displacedFrom ?? current;
-        var resolvedTarget = PreferClampHeightAtBottomEdge
-            && targetFor.Target is null
-            && targetFor.Method == ReservedEdgeTargetMethod
-            ? WindowScreenRecovery.ReservedEdgeTargetClampingBottom(
-                wanted,
-                MinHeight > 0d ? (int)Math.Ceiling(MinHeight * VisualTreeHelper.GetDpi(this).DpiScaleY) : 1,
-                IsWidgetLocked)
-            : targetFor(wanted);
-        if (resolvedTarget is not { } target)
-        {
-            return;
-        }
-
-        if (target != current)
-        {
-            _isApplyingReservedEdges = true;
-            try
-            {
-                var sizeChanged = target.Width != current.Width || target.Height != current.Height;
-                var flags = NativeMethods.SwpNoZOrder | NativeMethods.SwpNoActivate
-                    | (sizeChanged ? 0u : NativeMethods.SwpNoSize);
-                NativeMethods.SetWindowPos(
-                    handle,
-                    0,
-                    target.Left,
-                    target.Top,
-                    sizeChanged ? target.Width : 0,
-                    sizeChanged ? target.Height : 0,
-                    flags);
-            }
-            finally
-            {
-                _isApplyingReservedEdges = false;
-            }
-        }
-        _displacedFrom = target == wanted ? null : wanted;
-        _displacedLayout = _displacedFrom is null ? null : layout;
-    }
-
-    // Moves arrive while Windows is still positioning the window, so centre afterwards.
-    private void QueueHorizontalCentering()
-    {
-        if (!_keepHorizontallyCentered || _centeringQueued || _drag is not null)
-        {
-            return;
-        }
-        _centeringQueued = true;
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
-        {
-            _centeringQueued = false;
-            ApplyHorizontalCentering();
-        });
-    }
-
-    private void ApplyHorizontalCentering()
-    {
-        if (!_keepHorizontallyCentered || _isClosing || _drag is not null
-            || _source is null || _source.IsDisposed || WindowState != WindowState.Normal
-            || !DockNativeMethods.GetWindowRect(_source.Handle, out var native))
-        {
-            return;
-        }
-
-        var current = new BingLan.Core.Dock.PixelRect(native.Left, native.Top, native.Right, native.Bottom);
-        if (!current.HasArea || MonitorAt(MonitorCatalog.GetAll(), current) is not { } monitor)
-        {
-            return;
-        }
-
-        var target = SnapRules.CenterHorizontally(current, monitor.WorkingArea);
-        if (target != current)
-        {
-            NativeMethods.SetWindowPos(_source.Handle, 0, target.Left, target.Top, 0, 0,
-                NativeMethods.SwpNoSize | NativeMethods.SwpNoZOrder | NativeMethods.SwpNoActivate);
-        }
-    }
-
-    // The monitor under the middle of the bounds, or the primary one.
-    private static MonitorSnapshot? MonitorAt(
-        IReadOnlyList<MonitorSnapshot> monitors, BingLan.Core.Dock.PixelRect bounds)
-    {
-        var centerX = (bounds.Left + bounds.Right) / 2;
-        var centerY = (bounds.Top + bounds.Bottom) / 2;
-        return monitors.FirstOrDefault(candidate =>
-                centerX >= candidate.Bounds.Left && centerX < candidate.Bounds.Right
-                && centerY >= candidate.Bounds.Top && centerY < candidate.Bounds.Bottom)
-            ?? monitors.FirstOrDefault(candidate => candidate.IsPrimary);
-    }
-
-    private void EnsureTaskbarSafeBounds(bool preferClampHeight = false, bool keepTopFixedOnBottom = false)
-    {
-        if (!KeepDragOutOfReservedEdges ||
-            _source is null ||
-            _source.IsDisposed ||
-            _isApplyingTaskbarSafeBounds ||
-            WindowState != WindowState.Normal)
-        {
-            return;
-        }
-
-        _isApplyingTaskbarSafeBounds = true;
-        try
-        {
-            if (preferClampHeight || PreferClampHeightAtBottomEdge)
-            {
-                var minHeightPx = MinHeight > 0d
-                    ? (int)Math.Ceiling(MinHeight * VisualTreeHelper.GetDpi(this).DpiScaleY)
-                    : 1;
-                TaskbarEdgeGuard.EnsureWindowBoundsClampingBottom(
-                    _source.Handle,
-                    minHeightPx,
-                    keepTopFixed: keepTopFixedOnBottom || IsWidgetLocked);
-            }
-            else
-            {
-                TaskbarEdgeGuard.EnsureWindowBounds(_source.Handle);
-            }
-        }
-        finally
-        {
-            _isApplyingTaskbarSafeBounds = false;
-        }
-    }
-
-    /// <summary>
-    /// Keeps the card fully inside the work area after the app itself grew it —
-    /// switching a card's view or unfolding a folded card extends the window to the
-    /// right and bottom, and a card parked near a screen edge would hang past it.
-    /// Only moves the card; unlike <see cref="WindowScreenRecovery.EnsureOnScreen"/>
-    /// it does not accept a partly visible card. Callers dispatch this after layout,
-    /// when the native rectangle reflects the new size.
-    /// </summary>
-    internal void EnsureFullyOnScreen()
-    {
-        if (!IsLoaded ||
-            _source is null ||
-            _source.IsDisposed ||
-            WindowState != WindowState.Normal ||
-            !DockNativeMethods.GetWindowRect(_source.Handle, out var native))
-        {
-            return;
-        }
-
-        var current = new BingLan.Core.Dock.PixelRect(native.Left, native.Top, native.Right, native.Bottom);
-        if (!current.HasArea)
-        {
-            return;
-        }
-
-        var centerX = (current.Left + current.Right) / 2;
-        var centerY = (current.Top + current.Bottom) / 2;
-        BingLan.Core.Dock.PixelRect work;
-        if (MonitorIdentityResolver.ResolveOverrideForTests is { } overrideResolver)
-        {
-            var overrideMonitors = overrideResolver();
-            if (overrideMonitors.Count == 0)
-            {
-                return;
-            }
-
-            var monitor = overrideMonitors.FirstOrDefault(candidate =>
-                    centerX >= candidate.Bounds.Left && centerX < candidate.Bounds.Right
-                    && centerY >= candidate.Bounds.Top && centerY < candidate.Bounds.Bottom)
-                ?? overrideMonitors.FirstOrDefault(candidate => candidate.IsPrimary)
-                ?? overrideMonitors[0];
-            work = monitor.WorkingArea;
-        }
-        else
-        {
-            var monitors = MonitorCatalog.GetAll();
-            if (monitors.Count == 0)
-            {
-                return;
-            }
-
-            var monitor = monitors.FirstOrDefault(candidate =>
-                    centerX >= candidate.Bounds.Left && centerX < candidate.Bounds.Right
-                    && centerY >= candidate.Bounds.Top && centerY < candidate.Bounds.Bottom)
-                ?? monitors.FirstOrDefault(candidate => candidate.IsPrimary)
-                ?? monitors[0];
-            work = PreferClampHeightAtBottomEdge
-                ? TaskbarEdgeGuard.AvoidNativeTaskbar(monitor.WorkingArea, monitor.Bounds)
-                : monitor.WorkingArea;
-        }
-        var minHeightPx = MinHeight > 0d
-            ? (int)Math.Ceiling(MinHeight * VisualTreeHelper.GetDpi(this).DpiScaleY)
-            : 1;
-        var fitted = BingLan.Core.Dock.PlacementResolver.FitExpandedWithinWorkArea(
-            current,
-            work,
-            minHeightPx,
-            anchorTop: PreferClampHeightAtBottomEdge,
-            isLocked: IsWidgetLocked);
-        if (fitted == current)
-        {
-            return;
-        }
-
-        var sizeChanged = fitted.Width != current.Width || fitted.Height != current.Height;
-        var flags = NativeMethods.SwpNoZOrder | NativeMethods.SwpNoActivate
-            | (sizeChanged ? 0u : NativeMethods.SwpNoSize);
-        NativeMethods.SetWindowPos(
-            _source.Handle,
-            0,
-            fitted.Left,
-            fitted.Top,
-            sizeChanged ? fitted.Width : 0,
-            sizeChanged ? fitted.Height : 0,
-            flags);
-    }
-
     // Nothing but the dragged card moves during a drag, so the monitors, the other cards
     // and the taskbar edges are read once when it starts instead of on every mouse step.
     private void BeginMoveSession()
@@ -2111,6 +1491,7 @@ public class WidgetWindowBase : Window
         internal int CursorX { get; } = cursorX;
         internal int CursorY { get; } = cursorY;
         internal BingLan.Core.Dock.PixelRect Start { get; } = start;
+        internal string StartLayout { get; } = WindowScreenRecovery.CurrentLayout();
         internal ResizeEdges Edges { get; } = edges;
         internal bool Moving { get; set; }
     }
@@ -2132,434 +1513,6 @@ public class WidgetWindowBase : Window
 
     /// <summary>Whether the card is currently floated above every window by the drag watcher.</summary>
     internal bool IsForegroundBoosted => _foregroundBoost;
-
-    /// <summary>
-    /// Puts the card behind all ordinary windows without activating it. Does nothing
-    /// while the card is raised for "show desktop": the bottom of the ordinary band
-    /// is behind the raised desktop surface there, so dropping would hide the card
-    /// until the next toggle. <see cref="ReturnBelowOrdinaryWindows"/> ends the state.
-    /// </summary>
-    internal void SendToBack()
-    {
-        if (_raisedAboveDesktop)
-        {
-            return;
-        }
-        SendToBackCore();
-    }
-
-    /// <summary>
-    /// Ends the raised state and puts the card back below every ordinary window, for
-    /// when the shell stops showing the desktop. Also runs for hidden cards, so a
-    /// card hidden while raised cannot keep the state and float when re-shown.
-    /// </summary>
-    internal void ReturnBelowOrdinaryWindows()
-    {
-        if (_foregroundBoost)
-        {
-            return;
-        }
-        _raisedAboveDesktop = false;
-        SendToBackCore();
-    }
-
-    internal static void ReturnBelowOrdinaryWindows(IReadOnlyList<WidgetWindowBase> windows)
-    {
-        if (windows.Count == 0)
-        {
-            return;
-        }
-
-        // 临时浮起的卡片不受“沉回桌面层”影响：watcher 会在指针离开时自己把它收回去。
-        var restack = windows.Where(window => !window._foregroundBoost).ToList();
-        if (restack.Count == 0)
-        {
-            return;
-        }
-
-        // Clear the desktop-layer flags before Win32 applies the shared Z-order change.
-        foreach (var window in restack)
-        {
-            window._raisedAboveDesktop = false;
-        }
-
-        // A temporary boost can leave the window in the topmost band; sending that window to the
-        // bottom of the topmost band would keep it above every ordinary window, so drop the band
-        // first. Not part of the deferred batch: that one only changes Z-order within a band.
-        foreach (var window in restack)
-        {
-            DesktopLayerArbiter.DemoteFromTopmost(window.WindowHandle);
-        }
-
-        var handles = restack.Select(window => window.WindowHandle).ToArray();
-        if (DesktopLayerArbiter.SendToBackBatch(handles))
-        {
-            return;
-        }
-
-        foreach (var window in restack)
-        {
-            window.SendToBackCore();
-        }
-    }
-
-    private void SendToBackCore()
-    {
-        if (_source is { IsDisposed: false } source)
-        {
-            DesktopLayerArbiter.SendToBack(source.Handle);
-        }
-    }
-
-    /// <summary>The card's window handle; 0 before the window exists or after it closed.</summary>
-    internal nint WindowHandle => _source is { IsDisposed: false } source ? source.Handle : 0;
-
-    /// <summary>
-    /// Places the card above the wallpaper in the shell desktop's current Z-order band.
-    /// </summary>
-    internal void RaiseAboveDesktop(nint insertAfter, bool topmost = true, bool keepDesktopOrder = false)
-    {
-        if (insertAfter == DockNativeMethods.HwndBottom)
-        {
-            ReturnBelowOrdinaryWindows();
-            return;
-        }
-
-        _raisedAboveDesktop = true;
-        _keepRaisedDesktopOrder = false;
-        if (_source is { IsDisposed: false } source)
-        {
-            if (NativeMethods.IsIconic(source.Handle) || !NativeMethods.IsWindowVisible(source.Handle))
-            {
-                NativeMethods.ShowWindow(source.Handle, NativeMethods.SwShowNoActivate);
-            }
-
-            DesktopLayerArbiter.RaiseAboveDesktop(source.Handle, insertAfter, topmost);
-        }
-        // 置顶摆放必须解除“保持桌面层顺序”，否则后续每个 WM_WINDOWPOSCHANGING 都会被塞
-        // SWP_NOZORDER，之后想再抬到 topmost 带就抬不动了。
-        _keepRaisedDesktopOrder = topmost ? false : keepDesktopOrder;
-        OnRaisedAboveDesktop();
-    }
-
-    /// <summary>
-    /// Called right after the card was pushed to the front of its band. Popups the card owns (the
-    /// right-click menu) have to be lifted again here: both end up in the topmost band, and whichever
-    /// was placed last wins, so a card that gets re-raised while its menu is open lands on top of the
-    /// menu and hides it until the menu closes.
-    /// </summary>
-    protected virtual void OnRaisedAboveDesktop()
-    {
-    }
-
-    /// <summary>
-    /// Starts following the pointer from a press at this screen position, in pixels: the
-    /// card moves, or with edges given, those edges follow the pointer and the card resizes.
-    /// </summary>
-    internal bool BeginDrag(int cursorX, int cursorY, ResizeEdges edges = ResizeEdges.None)
-    {
-        if (IsWidgetLocked || _source is null || _source.IsDisposed ||
-            !DockNativeMethods.GetWindowRect(_source.Handle, out var bounds))
-        {
-            return false;
-        }
-
-        var startBounds = new BingLan.Core.Dock.PixelRect(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
-        LastDragStartBounds = startBounds;
-        _drag = new DragState(
-            cursorX,
-            cursorY,
-            startBounds,
-            edges);
-        return true;
-    }
-
-    /// <summary>
-    /// Moves the card with the pointer, snapped to nearby cards and the work area and kept
-    /// off an auto-hidden taskbar edge. Small jitters before the drag starts are ignored.
-    /// </summary>
-    internal void DragTo(int cursorX, int cursorY)
-    {
-        if (_drag is not { } drag || _source is null || _source.IsDisposed)
-        {
-            return;
-        }
-
-        var dx = cursorX - drag.CursorX;
-        var dy = cursorY - drag.CursorY;
-        if (!drag.Moving)
-        {
-            if (Math.Abs(dx) < DragStartPixels && Math.Abs(dy) < DragStartPixels)
-            {
-                return;
-            }
-            drag.Moving = true;
-            if (drag.Edges == ResizeEdges.None)
-            {
-                EnableDragBitmapCache();
-                BeginMoveSession();
-            }
-        }
-
-        if (drag.Edges != ResizeEdges.None)
-        {
-            ResizeTo(drag, dx, dy);
-            return;
-        }
-
-        var proposedLeft = drag.Start.Left + dx;
-        var proposedTop = drag.Start.Top + dy;
-        var width = drag.Start.Width;
-        var height = drag.Start.Height;
-        if (DockNativeMethods.GetWindowRect(_source.Handle, out var liveBounds)
-            && liveBounds.Right > liveBounds.Left
-            && liveBounds.Bottom > liveBounds.Top)
-        {
-            width = liveBounds.Right - liveBounds.Left;
-            height = liveBounds.Bottom - liveBounds.Top;
-        }
-
-        var proposed = new BingLan.Core.Dock.PixelRect(
-            proposedLeft,
-            proposedTop,
-            proposedLeft + width,
-            proposedTop + height);
-        var snapped = Snap(proposed);
-        var target = new TaskbarEdgeGuard.PixelRect
-        {
-            Left = snapped.Left,
-            Top = snapped.Top,
-            Right = snapped.Right,
-            Bottom = snapped.Bottom
-        };
-        DragPointerBounds = new BingLan.Core.Dock.PixelRect(target.Left, target.Top, target.Right, target.Bottom);
-        TaskbarEdgeGuard.ConstrainRect(ref target);
-        DragPointerBounds = new BingLan.Core.Dock.PixelRect(target.Left, target.Top, target.Right, target.Bottom);
-        if (KeepDragOutOfReservedEdges && _moveSession is { } moveSession)
-        {
-            var kept = BingLan.Core.Dock.PlacementResolver.KeepDragOutOfReservedEdges(
-                new BingLan.Core.Dock.PixelRect(target.Left, target.Top, target.Right, target.Bottom),
-                moveSession.Areas);
-            target = new TaskbarEdgeGuard.PixelRect
-            {
-                Left = kept.Left,
-                Top = kept.Top,
-                Right = kept.Right,
-                Bottom = kept.Bottom
-            };
-        }
-        NativeMethods.SetWindowPos(
-            _source.Handle,
-            0,
-            target.Left,
-            target.Top,
-            0,
-            0,
-            NativeMethods.SwpNoSize | NativeMethods.SwpNoZOrder | NativeMethods.SwpNoActivate);
-        OnDragMoved(
-            new BingLan.Core.Dock.PixelRect(target.Left, target.Top, target.Right, target.Bottom),
-            (Keyboard.Modifiers & ModifierKeys.Alt) != 0);
-    }
-
-    // Moves the dragged edges with the pointer, never below the card's minimum size; the
-    // opposite edges stay where they are.
-    private void ResizeTo(DragState drag, int dx, int dy)
-    {
-        var scale = VisualTreeHelper.GetDpi(this);
-        var minimumWidth = (int)Math.Ceiling(MinWidth * scale.DpiScaleX);
-        var minimumHeight = (int)Math.Ceiling(MinHeight * scale.DpiScaleY);
-        var start = drag.Start;
-        var left = start.Left;
-        var top = start.Top;
-        var right = start.Right;
-        var bottom = start.Bottom;
-        if (drag.Edges.HasFlag(ResizeEdges.Left) || drag.Edges.HasFlag(ResizeEdges.Right))
-        {
-            _savedWidthBelowMin = null;
-        }
-        if (drag.Edges.HasFlag(ResizeEdges.Top) || drag.Edges.HasFlag(ResizeEdges.Bottom))
-        {
-            _savedHeightBelowMin = null;
-        }
-        if (drag.Edges.HasFlag(ResizeEdges.Left))
-        {
-            left = Math.Min(start.Left + dx, right - minimumWidth);
-        }
-        if (drag.Edges.HasFlag(ResizeEdges.Right))
-        {
-            right = Math.Max(start.Right + dx, left + minimumWidth);
-        }
-        if (drag.Edges.HasFlag(ResizeEdges.Top))
-        {
-            top = Math.Min(start.Top + dy, bottom - minimumHeight);
-        }
-        if (drag.Edges.HasFlag(ResizeEdges.Bottom))
-        {
-            bottom = Math.Max(start.Bottom + dy, top + minimumHeight);
-            if (!drag.Edges.HasFlag(ResizeEdges.Top))
-            {
-                var anchor = new TaskbarEdgeGuard.PixelRect
-                {
-                    Left = start.Left,
-                    Top = start.Top,
-                    Right = start.Right,
-                    Bottom = start.Bottom
-                };
-                if (TaskbarEdgeGuard.GetBottomResizeLimit(anchor, includeReservedWorkArea: PreferClampHeightAtBottomEdge) is { } bottomLimit
-                    && bottom > bottomLimit)
-                {
-                    bottom = Math.Max(top + minimumHeight, bottomLimit);
-                }
-            }
-        }
-        NativeMethods.SetWindowPos(
-            _source!.Handle,
-            0,
-            left,
-            top,
-            right - left,
-            bottom - top,
-            NativeMethods.SwpNoZOrder | NativeMethods.SwpNoActivate);
-    }
-
-    internal void EndDrag(bool committed = false)
-    {
-        if (_drag is not { } drag)
-        {
-            return;
-        }
-
-        _drag = null;
-        Cursor = null;
-        var wasMoving = drag.Moving && drag.Edges == ResizeEdges.None;
-        var altHeld = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
-        if (drag.Moving)
-        {
-            _moveSession = null;
-            TaskbarEdgeGuard.EndMove();
-            SnapGuideOverlay.HideGuides();
-            SnapGridOverlay.HideGrid();
-            EnsureTaskbarSafeBounds(
-                preferClampHeight: drag.Edges != ResizeEdges.None,
-                keepTopFixedOnBottom: drag.Edges.HasFlag(ResizeEdges.Bottom) && !drag.Edges.HasFlag(ResizeEdges.Top));
-        }
-        if (_placementChangedDuringDrag)
-        {
-            _placementChangedDuringDrag = false;
-            if (IsLoaded)
-            {
-                WidgetChanged?.Invoke(this);
-            }
-        }
-        if (drag.Moving && drag.Edges != ResizeEdges.None)
-        {
-            OnResizeEnded();
-        }
-        OnDragMoveEnded(wasMoving && committed, altHeld);
-        QueueHorizontalCentering();
-        ScheduleDragBitmapCacheRelease();
-        OnDragEnded();
-        DragPointerBounds = null;
-    }
-
-    protected virtual void OnResizeEnded()
-    {
-    }
-
-    // Moving a transparent window under software rendering redraws it on every step; enabling
-    // BitmapCache only during active drags preserves drag smoothness while freeing the duplicate
-    // offscreen pixel surface once the card comes to rest.
-    private void EnableDragBitmapCache()
-    {
-        _dragCacheReleaseTimer?.Stop();
-        if (!IsBodyCacheInUse && Content is UIElement content && content.CacheMode is null)
-        {
-            content.CacheMode = new System.Windows.Media.BitmapCache { SnapsToDevicePixels = true };
-        }
-    }
-
-    private void ScheduleDragBitmapCacheRelease()
-    {
-        if (IsBodyCacheInUse || Content is not UIElement { CacheMode: not null })
-        {
-            return;
-        }
-
-        if (_dragCacheReleaseTimer is null)
-        {
-            _dragCacheReleaseTimer = new DispatcherTimer(
-                DragBitmapCacheReleaseDelay,
-                DispatcherPriority.Background,
-                (_, _) =>
-                {
-                    _dragCacheReleaseTimer?.Stop();
-                    if (_drag is null && !IsBodyCacheInUse && Content is UIElement content)
-                    {
-                        content.CacheMode = null;
-                    }
-                },
-                Dispatcher);
-        }
-
-        _dragCacheReleaseTimer.Stop();
-        _dragCacheReleaseTimer.Start();
-    }
-
-    private void ReleaseDragBitmapCacheImmediately()
-    {
-        _dragCacheReleaseTimer?.Stop();
-        _dragCacheReleaseTimer = null;
-        if (!IsBodyCacheInUse && Content is UIElement content)
-        {
-            content.CacheMode = null;
-        }
-    }
-
-    // Snaps a proposed position to nearby cards and the work area and shows the matching
-    // guides, or to the desktop grid while grid alignment is on. Holding Alt moves freely.
-    private BingLan.Core.Dock.PixelRect Snap(BingLan.Core.Dock.PixelRect moving)
-    {
-        _moveSession ??= CreateMoveSession();
-        var session = _moveSession;
-        var monitor = MonitorAt(session.Monitors, moving);
-        if (_keepHorizontallyCentered && monitor is not null)
-        {
-            moving = SnapRules.CenterHorizontally(moving, monitor.WorkingArea);
-        }
-
-        if ((Keyboard.Modifiers & ModifierKeys.Alt) != 0)
-        {
-            SnapGuideOverlay.HideGuides();
-            SnapGridOverlay.HideGrid();
-            return moving;
-        }
-
-        if (monitor is null)
-        {
-            return moving;
-        }
-
-        var scale = monitor.Dpi / 96d;
-        if (GridSnapEnabled)
-        {
-            var cell = (int)Math.Round(DesktopStyleRules.GridCellDip * scale);
-            SnapGridOverlay.ShowGrid(monitor, cell);
-            var onGrid = SnapRules.SnapToGrid(moving, monitor.WorkingArea.Left, monitor.WorkingArea.Top, cell);
-            return _keepHorizontallyCentered
-                ? SnapRules.CenterHorizontally(onGrid, monitor.WorkingArea)
-                : onGrid;
-        }
-
-        var result = SnapRules.Snap(
-            moving,
-            session.Others,
-            monitor.WorkingArea,
-            threshold: (int)Math.Round(SnapThresholdDip * scale),
-            gap: (int)Math.Round(CardSpacingDip * scale),
-            reach: (int)Math.Round(SnapReachDip * scale));
-        SnapGuideOverlay.ShowGuides(monitor, result.Guides);
-        return result.Bounds;
-    }
 
     protected virtual bool IsHitTestPointInside(Point point) =>
         !_isOccludedByExpandedBox && IsInsideRoundedSurface(point);

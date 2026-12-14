@@ -1,5 +1,6 @@
 using System.Windows.Interop;
 using System.Windows.Threading;
+using BingLan.App.Interop;
 using BingLan.App.Windows;
 using BingLan.Core.Models;
 using BingLan.Core.Services;
@@ -8,8 +9,6 @@ namespace BingLan.App;
 
 public sealed partial class WidgetCoordinator
 {
-    private const int WmDeviceChange = 0x0219;
-    private const long DbtDevNodesChanged = 0x0007;
     private const int WsExToolWindow = 0x00000080;
     private const int WsExNoActivate = 0x08000000;
 
@@ -206,7 +205,7 @@ public sealed partial class WidgetCoordinator
 
     private void OnPeripheralRefreshTimerTick(object? sender, EventArgs e)
     {
-        if (_isExiting || _sessionEndedHandled || _gameModeActive)
+        if (_isExiting || _sessionEndedHandled || IsManualGameMode)
         {
             return;
         }
@@ -215,8 +214,8 @@ public sealed partial class WidgetCoordinator
 
     private nint PeripheralDeviceChangeHook(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
     {
-        if (msg == WmDeviceChange
-            && wParam.ToInt64() == DbtDevNodesChanged
+        if (msg == NativeMethods.WmDeviceChange
+            && wParam.ToInt64() == NativeMethods.DbtDevNodesChanged
             && _peripheralDeviceDebounceTimer is { } timer)
         {
             timer.Stop();
@@ -228,7 +227,7 @@ public sealed partial class WidgetCoordinator
     private void OnPeripheralDeviceChangeSettled(object? sender, EventArgs e)
     {
         _peripheralDeviceDebounceTimer?.Stop();
-        if (_isExiting || _sessionEndedHandled || _gameModeActive)
+        if (_isExiting || _sessionEndedHandled || IsManualGameMode)
         {
             return;
         }

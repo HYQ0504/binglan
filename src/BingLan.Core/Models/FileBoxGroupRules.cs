@@ -491,6 +491,8 @@ public static class FileBoxGroupRules
             .Select(layout => new DisplayLayoutPlacement
             {
                 Layout = layout.Layout,
+                IsAutomatic = layout.IsAutomatic,
+                Source = layout.Source,
                 Left = layout.Left,
                 Top = layout.Top,
                 Right = layout.Right,

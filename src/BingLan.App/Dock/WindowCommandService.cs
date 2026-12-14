@@ -22,7 +22,8 @@ internal sealed record WindowCommandResult(
     uint BlockedWindowProcessId = 0,
     string BlockedDisplayName = "",
     ElevatedWindowOperation BlockedOperation = ElevatedWindowOperation.None,
-    IReadOnlySet<uint>? DirectTrayProcessIds = null)
+    IReadOnlySet<uint>? DirectTrayProcessIds = null,
+    Tray.TrayAppRequest? TrayChoices = null)
 {
     internal static WindowCommandResult TrayRevealFailed(
         string displayName,
@@ -77,22 +78,22 @@ internal static class WindowCommandService
         // A minimized foreground is either stale (the pointer has not moved on yet) or
         // an already-minimized window the system still names; both mean "restore".
         var foregroundIsMinimized = foregroundInGroup is { } active
-            && (DockNativeMethods.IsIconic(active.Handle) || cooldown.RecentlyMinimized(active.Handle));
+            && (NativeMethods.IsIconic(active.Handle) || cooldown.RecentlyMinimized(active.Handle));
         var action = WindowActionPolicy.Decide(
             foregroundInGroup is not null,
             foregroundIsMinimized,
-            DockNativeMethods.IsIconic(target.Handle));
+            NativeMethods.IsIconic(target.Handle));
         if (action == DockClickAction.MinimizeForeground)
         {
             var handle = foregroundInGroup!.Handle;
             var elevation = ShellSurfaceNativeMethods.GetWindowElevationStatus(handle);
-            // The dock draws its own flight to the icon; a window the helper cannot reach
+// The dock draws its own flight to the icon; a window the helper cannot reach
             // never minimizes, so it gets no animation at all.
             if (elevation == WindowElevationStatus.Normal || allowElevatedWindowControl)
             {
                 onMinimizing?.Invoke(handle);
             }
-            var minimizeAccepted = DockNativeMethods.ShowWindowAsync(handle, DockNativeMethods.SwShowMinNoActive);
+            var minimizeAccepted = NativeMethods.ShowWindowAsync(handle, DockNativeMethods.SwShowMinNoActive);
             if (!minimizeAccepted)
             {
                 return await HandleMinimizeBlockedAsync(
@@ -108,7 +109,7 @@ internal static class WindowCommandService
                 {
                     return new WindowCommandResult(false, string.Empty);
                 }
-                if (DockNativeMethods.IsWindow(handle) && !DockNativeMethods.IsIconic(handle))
+                if (DockNativeMethods.IsWindow(handle) && !NativeMethods.IsIconic(handle))
                 {
                     return await HandleMinimizeBlockedAsync(
                         handle, name, elevation, cooldown, elevatedHelper, allowElevatedWindowControl, cancellationToken);
@@ -174,11 +175,11 @@ internal static class WindowCommandService
         var originalForeground = GetRootOwnerOrSelf(DockNativeMethods.GetForegroundWindow());
         var inputTick = ShellSurfaceNativeMethods.GetLastInputTick();
         var deadline = Environment.TickCount64 + ForegroundRequestLifetimeMs;
-        var needsRestore = restore || DockNativeMethods.IsIconic(handle);
+        var needsRestore = restore || NativeMethods.IsIconic(handle);
         var restoreAccepted = true;
         if (needsRestore)
         {
-            restoreAccepted = DockNativeMethods.ShowWindowAsync(handle, DockNativeMethods.SwRestore);
+            restoreAccepted = NativeMethods.ShowWindowAsync(handle, DockNativeMethods.SwRestore);
             if (!restoreAccepted)
             {
                 var targetElevation = ShellSurfaceNativeMethods.GetWindowElevationStatus(handle);
@@ -208,7 +209,7 @@ internal static class WindowCommandService
 
             var foreground = DockNativeMethods.GetForegroundWindow();
             var foregroundRoot = GetRootOwnerOrSelf(foreground);
-            var minimized = DockNativeMethods.IsIconic(handle);
+            var minimized = NativeMethods.IsIconic(handle);
             if (!minimized && WindowActivationRules.IsWindowOrOwnedPopup(handle, foreground, ReadWindowOwner))
             {
                 return new WindowCommandResult(true, $"已切换到 {name}");
@@ -256,7 +257,7 @@ internal static class WindowCommandService
             {
                 if (minimized && pass == 1 && !restoreAccepted)
                 {
-                    restoreAccepted = DockNativeMethods.ShowWindowAsync(handle, DockNativeMethods.SwRestore);
+                    restoreAccepted = NativeMethods.ShowWindowAsync(handle, DockNativeMethods.SwRestore);
                 }
                 if (!minimized)
                 {
@@ -285,7 +286,7 @@ internal static class WindowCommandService
         }
 
         return await HandleFocusBlockedAsync(
-            handle, name, flashOnFailure, stillMinimized: DockNativeMethods.IsIconic(handle),
+            handle, name, flashOnFailure, stillMinimized: NativeMethods.IsIconic(handle),
             elevatedHelper, allowElevatedWindowControl, cancellationToken);
     }
 
@@ -305,7 +306,7 @@ internal static class WindowCommandService
 
         if (expectedPid == 0)
         {
-            DockNativeMethods.GetWindowThreadProcessId(handle, out expectedPid);
+            NativeMethods.GetWindowThreadProcessId(handle, out expectedPid);
         }
         if (expectedPid == 0)
         {
@@ -341,7 +342,7 @@ internal static class WindowCommandService
         bool allowElevatedWindowControl,
         CancellationToken cancellationToken)
     {
-        DockNativeMethods.GetWindowThreadProcessId(handle, out var targetPid);
+        NativeMethods.GetWindowThreadProcessId(handle, out var targetPid);
         var decision = ElevatedWindowControlRules.DecideWhenBlocked(
             Environment.IsPrivilegedProcess,
             allowElevatedWindowControl,
@@ -397,7 +398,7 @@ internal static class WindowCommandService
         CancellationToken cancellationToken)
     {
         var fallback = BuildFocusFailureResult(handle, name, flashOnFailure, stillMinimized);
-        DockNativeMethods.GetWindowThreadProcessId(handle, out var targetPid);
+        NativeMethods.GetWindowThreadProcessId(handle, out var targetPid);
         var targetElevation = ShellSurfaceNativeMethods.GetWindowElevationStatus(ResolvePopupOrSelf(handle));
         var decision = ElevatedWindowControlRules.DecideWhenBlocked(
             Environment.IsPrivilegedProcess,
@@ -471,7 +472,7 @@ internal static class WindowCommandService
                             displayName,
                             WindowElevationStatus.Elevated,
                             WindowElevationStatus.Normal,
-                            stillMinimized: DockNativeMethods.IsIconic(handle)),
+                            stillMinimized: NativeMethods.IsIconic(handle)),
                     OfferTaskbarReveal: operation == ElevatedWindowOperation.RestoreAndFocus,
                     BlockedByElevation: WindowElevationStatus.Elevated,
                     OfferEnableElevatedControl: true,
@@ -516,11 +517,11 @@ internal static class WindowCommandService
             return;
         }
 
-        var target = group.Windows.FirstOrDefault(window => !DockNativeMethods.IsIconic(window.Handle))
+        var target = group.Windows.FirstOrDefault(window => !NativeMethods.IsIconic(window.Handle))
             ?? group.Windows[0];
-        if (DockNativeMethods.IsIconic(target.Handle))
+        if (NativeMethods.IsIconic(target.Handle))
         {
-            DockNativeMethods.ShowWindowAsync(target.Handle, DockNativeMethods.SwRestore);
+            NativeMethods.ShowWindowAsync(target.Handle, DockNativeMethods.SwRestore);
         }
 
         if (DockNativeMethods.SetForegroundWindow(target.Handle))
@@ -599,12 +600,8 @@ internal static class WindowCommandService
         return new WindowCommandResult(false, $"找不到 {displayName} 的程序文件");
     }
 
-    // A pinned app closed to the tray still runs with its windows hidden, but those
-    // windows must NOT be shown from outside: the app still believes they are hidden,
-    // so forcing SW_SHOW yields a blank or input-dead shell (verified with WeChat 4.x
-    // in issue #12 - its tray ghost window showed up empty, and the real Qt main
-    // window ignores input when force-shown). Launching the executable lets the app's
-    // own single-instance logic raise its window properly.
+    // Explicit launch, including the "启动新实例" command. Ordinary Dock clicks go through
+    // RevealOrLaunchAsync so tray-resident apps can restore their own hidden windows.
     internal static async Task<WindowCommandResult> LaunchAsync(DockPinnedApp app)
     {
         if (DockPinRules.IsPathPin(app))
@@ -715,14 +712,36 @@ internal static class WindowCommandService
             : new WindowCommandResult(false, $"无法打开 {item.DisplayName}：{failure.Message}");
     }
 
-    // Apps like WeChat and QQ close to the tray with hidden windows that must not be force-shown
-    // from outside. Restore a verified instance through its own tray icon; multiple instances
-    // and uncertain process identity are left to the tray panel.
+    // Forcing SW_SHOW on a hidden Qt window can leave it blank or unable to receive input.
+    // Ask the app to restore itself through its own tray icon.
     internal static async Task<WindowCommandResult> RevealOrLaunchAsync(
         DockPinnedApp app,
         uint? preferredProcessId = null,
         DockLaunchCooldown? launchCooldown = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        RecentTrayProcesses? recentApps = null,
+        string? runningTrayPath = null)
+    {
+        var executablePath = TrayAppRevealRules.ResolvePinnedExecutable(app, runningTrayPath);
+        var result = await RevealOrLaunchCoreAsync(app, executablePath, preferredProcessId, launchCooldown,
+            cancellationToken, recentApps);
+        if (result.OpenTrayRecommended && result.TrayChoices is null && Tray.Windows10TrayOverflow.IsSupported)
+        {
+            var opened = await Tray.Windows10TrayOverflow.TryOpenAsync(cancellationToken);
+            RuntimeDiagnostics.Record("Dock.Wake", $"path=Windows10Tray result={(opened ? "opened" : "unavailable")}");
+            if (opened)
+                return result with { OpenTrayRecommended = false, Message = string.Empty };
+        }
+        return result;
+    }
+
+    private static async Task<WindowCommandResult> RevealOrLaunchCoreAsync(
+        DockPinnedApp app,
+        string? executablePath,
+        uint? preferredProcessId,
+        DockLaunchCooldown? launchCooldown,
+        CancellationToken cancellationToken,
+        RecentTrayProcesses? recentApps)
     {
         if (cancellationToken.IsCancellationRequested)
         {
@@ -735,7 +754,6 @@ internal static class WindowCommandService
 
         var targetPid = preferredProcessId.GetValueOrDefault();
         HashSet<uint>? instancePids = null;
-        var executablePath = app.ExecutablePath;
         if (targetPid != 0)
         {
             var preferred = await Task.Run(() => ResolveInstanceInfo(targetPid, executablePath));
@@ -745,7 +763,7 @@ internal static class WindowCommandService
             }
             instancePids = preferred.ProcessIds;
             executablePath = TrayAppRevealRules.ResolveRevealExecutable(executablePath, preferred.RootExecutablePath);
-            if (TrayAppRevealRules.IsWeChatHelperExecutable(executablePath))
+            if (TrayAppProfile.ForHelper(executablePath) is not null)
             {
                 var targetExited = instancePids.Count == 0
                     && await Task.Run(() => ReadParentProcessIds([targetPid]) is { Count: 0 });
@@ -755,14 +773,13 @@ internal static class WindowCommandService
                 }
                 return targetExited
                     ? new WindowCommandResult(false, $"{app.DisplayName} 的提醒窗口已关闭", NoLiveWindows: true)
-                    : new WindowCommandResult(false, TrayAppRevealRules.FormatChooseTrayInstanceHint(app.DisplayName),
-                        OpenTrayRecommended: true);
+                    : new WindowCommandResult(false,
+                        TrayAppRevealRules.FormatChooseTrayInstanceHint(app.DisplayName), OpenTrayRecommended: true);
             }
         }
 
         var cooldownKey = executablePath ?? app.AppUserModelId;
-        var preventsRelaunch = TrayAppRevealRules.PreventsRelaunchWhenRunning(executablePath);
-        if (!preventsRelaunch)
+        if (TrayAppProfile.ForExecutable(executablePath) is not { } profile)
         {
             if (launchCooldown is not null && !launchCooldown.TryAcquire(cooldownKey))
             {
@@ -781,26 +798,24 @@ internal static class WindowCommandService
         // If a specific flashing instance was targeted (e.g. from the top bar or dock attention),
         // check all processes belonging to that root instance (an alert may come from a hidden
         // helper process while the main process has a window).
-        if (instancePids is not null)
+        var windowPids = instancePids ?? processIds;
+        if (windowPids.Count > 0)
         {
-            var preferredShown = FindShownWindow(instancePids);
-            if (preferredShown != 0)
-            {
-                DockNativeMethods.GetWindowThreadProcessId(preferredShown, out var shownPid);
-                return await FocusRevealedHandleAsync(preferredShown, shownPid, app);
-            }
-        }
-        else if (processIds.Count > 0)
-        {
-            var shown = FindShownWindow(processIds);
+            var shown = FindShownWindow(windowPids);
             if (shown != 0)
             {
-                DockNativeMethods.GetWindowThreadProcessId(shown, out var shownPid);
+                NativeMethods.GetWindowThreadProcessId(shown, out var shownPid);
                 return await FocusRevealedHandleAsync(shown, shownPid, app);
             }
         }
 
         var rootCount = TrayAppRevealRules.CountRootInstances(hierarchy);
+        var recentPid = TrayAppRevealRules.RecentTarget(executablePath, hierarchy, recentApps?.For(executablePath), targetPid);
+        if (recentPid != 0)
+        {
+            targetPid = recentPid;
+            instancePids = TrayAppRevealRules.InstanceProcessIdsFor(hierarchy, recentPid);
+        }
         var unresolvedTarget = instancePids is not null && !instancePids.Overlaps(processIds);
         var preferredInstanceExited = false;
         if (unresolvedTarget)
@@ -826,14 +841,6 @@ internal static class WindowCommandService
             : null;
         switch (decision)
         {
-            case TrayRevealAction.NotifyTrayInstanceChoiceRequired:
-                return new WindowCommandResult(false, TrayAppRevealRules.FormatChooseTrayInstanceHint(app.DisplayName),
-                    OpenTrayRecommended: true);
-            case TrayRevealAction.NotifyMultiInstanceInTray:
-                return new WindowCommandResult(
-                    false,
-                    TrayAppRevealRules.FormatMultiInstanceTrayHint(app.DisplayName),
-                    OpenTrayRecommended: true);
             case TrayRevealAction.NotifyTargetUnavailable:
                 return new WindowCommandResult(false, $"{app.DisplayName} 的提醒窗口已关闭", NoLiveWindows: true);
             case TrayRevealAction.LaunchNewProcess:
@@ -848,21 +855,22 @@ internal static class WindowCommandService
         {
             return new WindowCommandResult(false, string.Empty);
         }
-        if (directTrayProcessIds is not null)
+        var request = new Tray.TrayAppRequest(profile, executablePath!, hierarchy, targetPid);
+        await request.FindButtonsAsync(directTrayProcessIds, cancellationToken);
+        if (cancellationToken.IsCancellationRequested) return new WindowCommandResult(false, string.Empty);
+        if (directTrayProcessIds is not null && request.UniqueButton(directTrayProcessIds) is { } button)
         {
-            var woke = await Tray.TrayReader.TryInvokeUniqueByProcessIdsAsync(directTrayProcessIds, cancellationToken);
-            if (cancellationToken.IsCancellationRequested)
-            {
-                return new WindowCommandResult(false, string.Empty);
-            }
+            var woke = await Tray.TrayReader.TryInvokeAppAsync(request, button, directTrayProcessIds, cancellationToken);
+            if (cancellationToken.IsCancellationRequested) return new WindowCommandResult(false, string.Empty);
             RuntimeDiagnostics.Record("Dock.Wake",
                 $"target={Path.GetFileName(executablePath)} path=DirectTray pids={directTrayProcessIds.Count} result={(woke ? "ok" : "fallback")}");
-            if (woke)
-            {
-                return new WindowCommandResult(true, $"已唤回 {app.DisplayName}");
-            }
+            if (woke) return new WindowCommandResult(true, $"已唤回 {app.DisplayName}");
+            return WindowCommandResult.TrayRevealFailed(app.DisplayName, directTrayProcessIds);
         }
-        return WindowCommandResult.TrayRevealFailed(app.DisplayName, directTrayProcessIds);
+        return WindowCommandResult.TrayRevealFailed(app.DisplayName, directTrayProcessIds) with
+        {
+            TrayChoices = TrayAppRevealRules.ShouldOfferChoice(profile, rootCount, request.Buttons.Length) ? request : null
+        };
     }
 
     internal static Task EnsureRevealedWindowFocusedAsync(
@@ -873,12 +881,12 @@ internal static class WindowCommandService
         {
             return Task.CompletedTask;
         }
-        var minimized = DockNativeMethods.IsIconic(handle);
+        var minimized = NativeMethods.IsIconic(handle);
         if (!minimized && DockNativeMethods.GetForegroundWindow() == handle)
         {
             return Task.CompletedTask;
         }
-        DockNativeMethods.GetWindowThreadProcessId(handle, out var processId);
+        NativeMethods.GetWindowThreadProcessId(handle, out var processId);
         var tracked = new TrackedWindow(
             handle,
             processId,
@@ -902,7 +910,7 @@ internal static class WindowCommandService
             app.AppUserModelId,
             app.ExecutablePath,
             false,
-            DockNativeMethods.IsIconic(handle));
+            NativeMethods.IsIconic(handle));
         return FocusAsync(tracked, tracked.IsMinimized, app.DisplayName);
     }
 
@@ -918,7 +926,7 @@ internal static class WindowCommandService
             return new WindowCommandResult(false, "未能确认目标窗口进程，已取消关闭。");
         }
 
-        DockNativeMethods.GetWindowThreadProcessId(window.Handle, out var currentProcessId);
+        NativeMethods.GetWindowThreadProcessId(window.Handle, out var currentProcessId);
         if (currentProcessId == 0 || currentProcessId != window.ProcessId)
         {
             return new WindowCommandResult(true, "窗口已关闭");
@@ -1241,12 +1249,12 @@ internal static class WindowCommandService
     {
         var handle = window.Handle;
         if (handle == 0 || !DockNativeMethods.IsWindow(handle)
-            || !DockNativeMethods.IsWindowVisible(handle) || NativeMethods.IsWindowCloaked(handle))
+            || !NativeMethods.IsWindowVisible(handle) || NativeMethods.IsWindowCloaked(handle))
         {
             return false;
         }
 
-        DockNativeMethods.GetWindowThreadProcessId(handle, out var currentProcessId);
+        NativeMethods.GetWindowThreadProcessId(handle, out var currentProcessId);
         return currentProcessId != 0 && (window.ProcessId == 0 || window.ProcessId == currentProcessId);
     }
 
@@ -1311,11 +1319,11 @@ internal static class WindowCommandService
                 continue;
             }
 
-            var isMinimized = DockNativeMethods.IsIconic(handle);
+            var isMinimized = NativeMethods.IsIconic(handle);
             var isEnabled = DockNativeMethods.IsWindowEnabled(handle);
             var popup = ResolvePopupOrSelf(handle);
             var hasEnabledPopup = popup != handle
-                && DockNativeMethods.IsWindowVisible(popup)
+                && NativeMethods.IsWindowVisible(popup)
                 && DockNativeMethods.IsWindowEnabled(popup);
             var hasTitle = !string.IsNullOrWhiteSpace(window.Title)
                 || DockNativeMethods.GetWindowTextLengthW(handle) > 0;
@@ -1354,7 +1362,7 @@ internal static class WindowCommandService
     }
 
     private static bool IsVisibleEnabledPopup(nint window, nint popup) => popup != window
-        && DockNativeMethods.IsWindowVisible(popup)
+        && NativeMethods.IsWindowVisible(popup)
         && !NativeMethods.IsWindowCloaked(popup)
         && DockNativeMethods.IsWindowEnabled(popup)
         && WindowActivationRules.IsWindowOrOwnedPopup(window, popup, ReadWindowOwner);
@@ -1399,7 +1407,12 @@ internal static class WindowCommandService
         HashSet<uint>? windowProcessIds = null;
         bool HasIndependentWindow(uint pid)
         {
-            windowProcessIds ??= new WindowCatalog().Capture().Select(window => window.ProcessId).ToHashSet();
+            if (windowProcessIds is null)
+            {
+                windowProcessIds = new WindowCatalog().Capture().Select(window => window.ProcessId).ToHashSet();
+                if (TrayAppProfile.ForExecutable(WindowCatalog.ExecutablePathOf(pid))?.CallbackClassSuffix is { } suffix)
+                    windowProcessIds.UnionWith(TrayCallbackOwners(suffix));
+            }
             return windowProcessIds.Contains(pid);
         }
 
@@ -1437,11 +1450,36 @@ internal static class WindowCommandService
         }
     }
 
-    private static List<ProcessHierarchyEntry> RunningProcessHierarchy(string executablePath)
+    internal static List<ProcessHierarchyEntry> RunningProcessHierarchy(string executablePath)
     {
         var ids = RunningProcessIds(executablePath);
-        return ReadRunningProcessHierarchy(ids,
-            path => DockQuitRules.MatchesExecutableOrVersionSibling(executablePath, path));
+        var hierarchy = ReadRunningProcessHierarchy(ids,
+            path => TrayAppProfile.SameInstallation(executablePath, path));
+        if (ids.Count > 1 && TrayAppProfile.ForExecutable(executablePath)?.CallbackClassSuffix is { } suffix)
+        {
+            var owners = TrayCallbackOwners(suffix, ids);
+            for (var i = 0; i < hierarchy.Count; i++)
+            {
+                if (owners.Contains(hierarchy[i].ProcessId))
+                    hierarchy[i] = hierarchy[i] with { ParentProcessId = 0 };
+            }
+        }
+        return hierarchy;
+    }
+
+    // A child with its own tray callback can represent an independent hidden account.
+    private static HashSet<uint> TrayCallbackOwners(string suffix, IReadOnlySet<uint>? candidates = null)
+    {
+        var owners = new HashSet<uint>();
+        NativeMethods.EnumWindows((window, _) =>
+        {
+            if (NativeMethods.GetWindowThreadProcessId(window, out var pid) != 0
+                && (candidates is null || candidates.Contains(pid))
+                && Tray.Native.ClassName(window).EndsWith(suffix, StringComparison.Ordinal))
+                owners.Add(pid);
+            return true;
+        }, 0);
+        return owners;
     }
 
     private static List<ProcessHierarchyEntry> ReadRunningProcessHierarchy(
@@ -1558,10 +1596,12 @@ internal static class WindowCommandService
             currentSessionId = current.SessionId;
         }
 
-        foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(normalizedTarget)))
+        if (TrayAppProfile.ForExecutable(normalizedTarget) is not { } profile) return ids;
+        foreach (var (name, process) in profile.ProcessNames().SelectMany(name => Process.GetProcessesByName(name), (name, found) => (name, found)))
         {
             using (process)
             {
+                var ownName = profile.IsOwnProcessName(name);
                 try
                 {
                     if (process.SessionId != currentSessionId)
@@ -1572,13 +1612,13 @@ internal static class WindowCommandService
                 catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
                 {
                     // Keep unreadable candidates until a fresh process snapshot confirms exit.
-                    ids.Add((uint)process.Id);
+                    if (ownName) ids.Add((uint)process.Id);
                     continue;
                 }
 
                 var candidatePath = WindowCatalog.ExecutablePathOf((uint)process.Id);
                 if (string.IsNullOrWhiteSpace(candidatePath)
-                    || DockQuitRules.MatchesExecutableOrVersionSibling(normalizedTarget, candidatePath))
+                    ? ownName : TrayAppProfile.SameInstallation(normalizedTarget, candidatePath))
                 {
                     ids.Add((uint)process.Id);
                 }
@@ -1593,9 +1633,9 @@ internal static class WindowCommandService
     {
         var shell = DockNativeMethods.GetShellWindow();
         var candidates = new List<TrackedWindow>();
-        DockNativeMethods.EnumWindows((window, _) =>
+        NativeMethods.EnumWindows((window, _) =>
         {
-            DockNativeMethods.GetWindowThreadProcessId(window, out var processId);
+            NativeMethods.GetWindowThreadProcessId(window, out var processId);
             if (processIds.Contains(processId) && WindowCatalog.ShouldInclude(window, shell))
             {
                 candidates.Add(new TrackedWindow(
@@ -1605,7 +1645,7 @@ internal static class WindowCommandService
                     null,
                     null,
                     false,
-                    DockNativeMethods.IsIconic(window)));
+                    NativeMethods.IsIconic(window)));
             }
             return true;
         }, 0);

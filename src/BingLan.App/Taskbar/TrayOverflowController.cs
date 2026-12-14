@@ -83,7 +83,7 @@ internal sealed class TrayOverflowController : IDisposable
              window != 0 && count < 8;
              window = NativeMethods.FindWindowExW(0, window, PanelClass, null), count++)
         {
-            if (!DockNativeMethods.IsWindowVisible(window) || NativeMethods.IsWindowCloaked(window))
+            if (!NativeMethods.IsWindowVisible(window) || NativeMethods.IsWindowCloaked(window))
                 continue;
             if (explorerPid != 0 && TaskbarFullHideWindows.PidOf(window) != explorerPid)
                 continue;
@@ -137,13 +137,14 @@ internal sealed class TrayOverflowController : IDisposable
     internal Task<string> OpenAnchoredAsync(TrayOverflowAnchor anchor, CancellationToken cancellationToken = default) =>
         OpenAsync(invokeButton: true, panel: 0, explorerProcessId: 0, onAttempt: null, cancellationToken, anchor: anchor);
 
-    internal async Task<(bool Closed, bool NoChevron)> BootstrapAsync(
+    internal async Task<(bool Closed, string Result)> BootstrapAsync(
         nint panel, uint explorerProcessId, Action onAttempt, CancellationToken cancellationToken)
     {
-        if (_disposed || _stopping || _opening != 0 || IsBootstrapping || IsInvoking) return (false, false);
+        if (_disposed || _stopping || _opening != 0 || IsBootstrapping || IsInvoking || HasPendingClaim)
+            return (false, "busy");
         var result = await OpenAsync(true, panel, explorerProcessId, onAttempt, cancellationToken, anchor: null);
         if (_lateBootstrapCleanup is { } cleanup) await cleanup.WaitAsync(cancellationToken);
-        return (!IsVisible, result == "no-chevron");
+        return (!IsVisible, result);
     }
 
     private async Task<string> OpenAsync(bool invokeButton, nint panel, uint explorerProcessId, Action? onAttempt,
@@ -249,7 +250,7 @@ internal sealed class TrayOverflowController : IDisposable
                         if (Volatile.Read(ref relocateHookDisposed) != 0 || Volatile.Read(ref movedByHook) != 0) return;
                         if (ShellSurfaceNativeMethods.ClassNameOf(e.Window) != PanelClass) return;
                         if (TaskbarFullHideWindows.PidOf(e.Window) != expectedPid) return;
-                        if (!DockNativeMethods.IsWindowVisible(e.Window) || NativeMethods.IsWindowCloaked(e.Window)) return;
+                        if (!NativeMethods.IsWindowVisible(e.Window) || NativeMethods.IsWindowCloaked(e.Window)) return;
                         if (!TryReadValidOuterRect(e.Window, out _)) return;
                         if (Interlocked.CompareExchange(ref movedByHook, 1, 0) != 0) return;
                         if (TryRelocateWindow(e.Window, targetAnchor, out var outerRect, out var expectedVis))
@@ -815,7 +816,7 @@ internal sealed class TrayOverflowController : IDisposable
 
     private void TrackExplorerInstance(nint tray)
     {
-        DockNativeMethods.GetWindowThreadProcessId(tray, out var processId);
+        NativeMethods.GetWindowThreadProcessId(tray, out var processId);
         var startTicks = processId != 0 ? TaskbarFullHideWindows.ReadExplorerStart(processId) : null;
         if (processId == _explorerProcessId && startTicks == _explorerStartTicks) return;
         _explorerProcessId = processId;
@@ -968,7 +969,7 @@ internal sealed class TrayOverflowController : IDisposable
         match = "";
         hasChevron = null;
         var tray = TaskbarNativeMethods.FindWindowW("Shell_TrayWnd", null);
-        if (tray == 0 || DockNativeMethods.GetWindowThreadProcessId(tray, out var processId) == 0
+        if (tray == 0 || NativeMethods.GetWindowThreadProcessId(tray, out var processId) == 0
             || processId != explorerProcessId) return null;
         var readCompleteTree = true;
         var sawPinnedIcon = false;
@@ -1360,7 +1361,7 @@ internal sealed class TrayOverflowController : IDisposable
     {
         var name = new System.Text.StringBuilder(256);
         DockNativeMethods.GetClassNameW(window, name, name.Capacity);
-        DockNativeMethods.GetWindowThreadProcessId(window, out var processId);
+        NativeMethods.GetWindowThreadProcessId(window, out var processId);
         DockNativeMethods.GetWindowRect(window, out var rect);
         _log($"OVERFLOW foreground class={name} pid={processId} rect={rect.Left},{rect.Top},{rect.Right},{rect.Bottom} root={DockNativeMethods.GetAncestor(window, GaRoot)}");
     }

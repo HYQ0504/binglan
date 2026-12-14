@@ -4,17 +4,21 @@
 
 # 冰蓝桌面
 
-**在一个轻量应用里管理 Windows 11 桌面信息、待办、文件收纳、Dock 与任务栏。**
+**乱桌面，一键变整洁好看。** Windows 11 桌面整理与美化，个人使用免费。
 
-[官方网站与演示](https://binglan.win) · [下载 v1.3.0](https://github.com/keros68/binglan/releases/tag/v1.3.0) · [使用说明](docs/USER-GUIDE.md) · [开发说明](docs/DEVELOPMENT.md) · [English](README_en.md)
+[官方网站与演示](https://binglan.win) · [下载 v1.5.1](https://github.com/keros68/binglan/releases/tag/v1.5.1) · [使用说明](docs/USER-GUIDE.md) · [开发说明](docs/DEVELOPMENT.md) · [English](README_en.md)
 
 </div>
 
 <p align="center">
-  <img src="docs/images/desktop.jpg" alt="冰蓝桌面 1.0 实拍：顶部信息条、折叠的收纳盒与待办、时钟、性能与天气卡片、外设电量条和冰蓝 Dock">
+  <img src="docs/images/before-after.webp" width="860" alt="同一个桌面整理前后：满屏图标归进收纳盒，时间、天气、性能、频谱和 Dock 排列整齐">
 </p>
 
-冰蓝桌面基于 .NET 10 与 WPF，在一个进程和一个设置中心里提供桌面卡片、文件收纳、Dock 和任务栏外观。核心功能无需管理员权限，退出后任务栏和桌面图标恢复原状。演示与国内直连下载见 **[binglan.win](https://binglan.win)**。
+- **一键换桌面**：在“桌面方案”应用“作者同款”，桌面文件和程序归进收纳盒，卡片、顶栏和 Dock 一次排好。
+- **不动原文件**：收纳盒只记录路径。应用前自动备份，可随时撤销。
+- **退出即恢复**：无需管理员权限，退出后任务栏和桌面图标恢复原状。
+
+国内直连下载与演示见 **[binglan.win](https://binglan.win)**。画面为软件实际界面，文件为示例。
 
 - **桌面信息**：时间日期、问候语、天气、CPU / RAM / 网络为独立卡片，字体、字号、颜色和位置可分别调整；时间日期提供经典、极简大数字、日期海报、纵向数字四种排版预设，可调整水平对齐、12/24 小时制与日期显示。问候语可关闭时段问候，仅显示称呼。卡片固定在桌面层，不会盖住其他程序窗口，Win+D 后仍保持可见。
 - **待办与便签**：待办卡片可在今日列表和多周日历（1–5 周，带农历）之间切换，两者共用同一批任务，并可折叠为带未完成数量摘要（全部完成时显示“已全部完成”）的标题栏。支持截止日期与时间、行程、倒数日、关联文件、单条右键「跨天常驻」与卡片级「未完成待办跨天保留」（未完成前不随日期刷走），临近截止的事项自动高亮。便签支持多行文字。
@@ -34,6 +38,10 @@
 - **设置中心**：左侧导航不分组命名：首页「桌面方案」在最上，接着按屏幕位置从上到下依次是桌面卡片、顶部信息、冰蓝 Dock、任务栏设置，再是冰蓝总览、外观样式和多屏设置，最后一条分隔线之后是通用设置三组共九页，记住上次打开的页面（旧配置自动迁移，不出现空白页）；首页提供「我想…」常用任务直达入口（换外观、开关 Dock/顶栏、设天气城市、改快捷键、隐藏桌面图标、整理桌面文件）；总览卡、Dock、顶部信息页仅留一行外观摘要与“去调整 ›”入口直达外观样式页；“桌面卡片”页提供清晰的左侧选中指示与列表溢出提示，详情顶部固定操作栏直接露出改名（文件收纳盒/待办/便签与桌面卡片双向同步，自动清理不可见控制字符并防同类型重名，右键列表条目可快速重命名）、显示/隐藏、锁定位置、恢复默认位置与删除/从桌面移除；每页低频项折叠在“更多选项”中，支持搜索（Ctrl+F，保留“桌面组件”“顶栏与底栏”“清爽桌面”“分组盒”“速览”“Dock 外观”“顶栏颜色”“总览卡透明”等旧词与同义词）并自动展开定位。
 
 <p align="center">
+  <img src="docs/images/desktop.jpg" alt="冰蓝桌面 1.0 实拍：顶部信息条、折叠的收纳盒与待办、时钟、性能与天气卡片、外设电量条和冰蓝 Dock">
+</p>
+
+<p align="center">
   <img src="docs/images/settings.png" width="760" alt="冰蓝桌面设置中心：桌面方案页">
 </p>
 
@@ -43,12 +51,12 @@
 
 在「冰蓝 Dock → 尺寸与高级」可开启「最近窗口按钮」，点击后预览并切换最多六个窗口。窗口顺序只在本次运行中保留。
 
-满宽顶栏智能隐藏时，会为重叠窗口的最小化、最大化和关闭按钮留出位置。游戏只铺满工作区时，若 Dock 仍会弹出，可在托盘右键菜单中开启「免打扰」。
+满宽顶栏智能隐藏时，会为重叠窗口的最小化、最大化和关闭按钮留出位置。全屏游戏或视频默认自动开启免打扰，退出全屏后恢复。可在「通用设置」关闭自动开启，或为窗口化游戏手动开启免打扰。
 
 ## 下载与快速开始
 
 - **推荐**：打开官网 **[binglan.win](https://binglan.win)** 获取加速直连下载（含安装版、免安装版与夸克网盘）。
-- **GitHub Releases**：[v1.3.0 发布页](https://github.com/keros68/binglan/releases/tag/v1.3.0) · [安装版](https://github.com/keros68/binglan/releases/download/v1.3.0/BingLan-Setup-1.3.0.exe) · [免安装版](https://github.com/keros68/binglan/releases/download/v1.3.0/BingLan-1.3.0-portable.zip) · [小安装包](https://github.com/keros68/binglan/releases/download/v1.3.0/BingLan-OnlineSetup-1.3.0.exe) · `SHA256SUMS.txt`
+- **GitHub Releases**：[v1.5.1 发布页](https://github.com/keros68/binglan/releases/tag/v1.5.1) · [安装版](https://github.com/keros68/binglan/releases/download/v1.5.1/BingLan-Setup-1.5.1.exe) · [免安装版](https://github.com/keros68/binglan/releases/download/v1.5.1/BingLan-1.5.1-portable.zip) · [小安装包](https://github.com/keros68/binglan/releases/download/v1.5.1/BingLan-OnlineSetup-1.5.1.exe) · `SHA256SUMS.txt`
 
 1. 打开[官网](https://binglan.win)或 [GitHub Releases](https://github.com/keros68/binglan/releases/latest)，下载 `BingLan-Setup-*.exe`（安装版）或 `BingLan-*-portable.zip`（免安装版）。
 2. 安装版运行安装包，按当前用户安装，不需要管理员权限；免安装版解压到任意文件夹后运行其中的 `BingLan.exe`。两者均自带 .NET 运行时，尚未加入代码签名，首次运行需按 Windows 提示手动放行。
@@ -56,13 +64,13 @@
 4. 首次启动后按引导选择布局和常用应用。之后可从托盘图标或卡片右键菜单打开设置中心。
 5. 卸载安装版：在设置“通用设置”页展开“更多选项”点“卸载…”，或在开始菜单搜索“卸载冰蓝桌面”；免安装版退出后删除文件夹即可。
 
-系统要求：Windows 11 x64；Windows 10 版本 2004 及以上可运行（任务栏样式尚未经 Windows 10 真机验证，设置窗不显示 Mica 材质）。
+系统要求：推荐 Windows 11 x64。Windows 10 版本 2004 及以上可以安装，但未经完整测试，部分功能可能异常，不再专门适配。
 
 ## 隐私与边界
 
 - **本地存储**：无遥测；待办、便签、计时记录、文件路径、应用列表与窗口标题只保存在 `%LOCALAPPDATA%\BingLanWidgets`。
 - **手动选城**：不使用 IP 或设备定位，天气城市由用户手动搜索选择（[城市数据来源与许可](docs/CITY-DATA.md#在线搜索数据)）。
-- **原文件**：收纳盒的添加、排序与移除只改映射；重命名原文件（F2）是单独的菜单操作；删除原文件默认关闭，每次都要确认。
+- **原文件**：收纳盒的添加、排序与移除只改映射。文件夹被替换时，请核对收纳盒中的原映射，必要时移除后重新添加。重命名原文件（F2）是单独的菜单操作；删除原文件默认关闭，每次都要确认。
 - **可选检查更新**：每天检查一次版本号（优先 `dl.binglan.win`，不可用时回退 GitHub），可在通用设置关闭。
 
 ## 从源码构建
@@ -72,7 +80,7 @@
 ```powershell
 dotnet build .\BingLan.slnx -c Release
 dotnet run --project .\tests\BingLan.SmokeTests\BingLan.SmokeTests.csproj -c Release
-pwsh -NoProfile -File .\installer\build.ps1 -Version 1.3.0
+pwsh -NoProfile -File .\installer\build.ps1 -Version 1.5.1
 ```
 
 架构说明与测试命令见 [开发说明](docs/DEVELOPMENT.md)，打包选项见 [安装包说明](docs/INSTALLER.md)。

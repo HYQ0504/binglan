@@ -15,12 +15,12 @@ internal enum TrayTipKind : uint
 
 internal sealed class TrayMenuItem
 {
-    private readonly Action? _click;
+    internal Action? Click { get; set; }
 
     internal TrayMenuItem(string text, Action? click, bool isSeparator = false)
     {
         Text = text;
-        _click = click;
+        Click = click;
         IsSeparator = isSeparator;
     }
 
@@ -28,7 +28,7 @@ internal sealed class TrayMenuItem
     public bool Visible { get; set; } = true;
     internal bool IsSeparator { get; }
 
-    public void PerformClick() => _click?.Invoke();
+    public void PerformClick() => Click?.Invoke();
 }
 
 /// <summary>
@@ -67,7 +67,7 @@ internal sealed class TrayIconHost : IDisposable
     private const int SmCySmIcon = 50;
     private const nint IdiApplication = 32512;
 
-    private static readonly uint TaskbarCreatedMessage = RegisterWindowMessageW("TaskbarCreated");
+    private static readonly uint TaskbarCreatedMessage = DockNativeMethods.RegisterWindowMessageW("TaskbarCreated");
     private static int _nextClassId;
 
     private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
@@ -119,6 +119,7 @@ internal sealed class TrayIconHost : IDisposable
     internal event EventHandler? BalloonTipClosed;
     /// <summary>Raised on WM_ENDSESSION: true when the session is ending, false when shutdown was cancelled.</summary>
     internal event Action<bool>? SessionEndingResolved;
+    internal event Action? DeviceNodesChanged;
 
     internal IReadOnlyList<TrayMenuItem> Items => _items;
 
@@ -267,6 +268,10 @@ internal sealed class TrayIconHost : IDisposable
     {
         try
         {
+            if (!_disposed && message == NativeMethods.WmDeviceChange && wParam == NativeMethods.DbtDevNodesChanged)
+            {
+                DeviceNodesChanged?.Invoke();
+            }
             if (message == WmQueryEndSession)
             {
                 return 1;
@@ -337,7 +342,7 @@ internal sealed class TrayIconHost : IDisposable
 
         try
         {
-            var commandMap = new Dictionary<int, TrayMenuItem>();
+            var commandMap = new Dictionary<int, Action>();
             var nextId = 1;
             var lastWasSeparator = true;
 
@@ -357,8 +362,10 @@ internal sealed class TrayIconHost : IDisposable
                     continue;
                 }
 
+                // TrackPopupMenuEx pumps messages. Bind the action to the label the user saw.
+                if (item.Click is not { } click) continue;
                 var id = nextId++;
-                commandMap[id] = item;
+                commandMap[id] = click;
                 AppendMenuW(menu, MfString, (nuint)id, item.Text);
                 lastWasSeparator = false;
             }
@@ -378,7 +385,7 @@ internal sealed class TrayIconHost : IDisposable
 
             if (selected != 0 && commandMap.TryGetValue(selected, out var chosen))
             {
-                chosen.PerformClick();
+                chosen();
             }
         }
         finally
@@ -430,8 +437,8 @@ internal sealed class TrayIconHost : IDisposable
             return 0;
         }
 
-        var targetWidth = Math.Max(16, GetSystemMetrics(SmCxSmIcon));
-        var targetHeight = Math.Max(16, GetSystemMetrics(SmCySmIcon));
+        var targetWidth = Math.Max(16, TaskbarNativeMethods.GetSystemMetrics(SmCxSmIcon));
+        var targetHeight = Math.Max(16, TaskbarNativeMethods.GetSystemMetrics(SmCySmIcon));
         var bestOffset = -1;
         var bestLength = 0;
         var bestScore = int.MaxValue;
@@ -491,7 +498,7 @@ internal sealed class TrayIconHost : IDisposable
         }
         if (_ownsIcon && _iconHandle != 0)
         {
-            DestroyIcon(_iconHandle);
+            DockNativeMethods.DestroyIcon(_iconHandle);
             _iconHandle = 0;
         }
         if (_classRegistered)
@@ -527,9 +534,6 @@ internal sealed class TrayIconHost : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool Shell_NotifyIconW(uint message, ref NotifyIconData data);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern uint RegisterWindowMessageW(string message);
-
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern nint CreatePopupMenu();
 
@@ -549,9 +553,6 @@ internal sealed class TrayIconHost : IDisposable
     private static extern bool PostMessageW(nint hwnd, uint msg, nint wParam, nint lParam);
 
     [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern int GetSystemMetrics(int index);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
     private static extern nint LoadIconW(nint instance, nint iconName);
 
     [DllImport("user32.dll", ExactSpelling = true)]
@@ -563,10 +564,6 @@ internal sealed class TrayIconHost : IDisposable
         int cxDesired,
         int cyDesired,
         uint flags);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool DestroyIcon(nint hIcon);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

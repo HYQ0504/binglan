@@ -99,7 +99,7 @@ internal sealed class TaskbarAdapter : IDisposable
             TaskbarXamlGuardStore.PathForDataDirectory(Path.GetDirectoryName(checkpointPath)!));
         _pump = pump ?? Services.BackgroundWinEventPump.Shared;
         _ops = ops ?? TaskbarPlatformOps.Live;
-        _taskbarCreatedMessage = TaskbarNativeMethods.RegisterWindowMessageW("TaskbarCreated");
+        _taskbarCreatedMessage = DockNativeMethods.RegisterWindowMessageW("TaskbarCreated");
         _reapplyTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = ReapplyDelay };
         _reapplyTimer.Tick += (_, _) =>
         {
@@ -2191,7 +2191,7 @@ internal sealed class TaskbarAdapter : IDisposable
     internal static (nint Window, uint ProcessId) ReadTaskbarIdentity()
     {
         var window = TaskbarNativeMethods.FindWindowW("Shell_TrayWnd", null);
-        return window != 0 && TaskbarNativeMethods.GetWindowThreadProcessId(window, out var processId) != 0
+        return window != 0 && NativeMethods.GetWindowThreadProcessId(window, out var processId) != 0
             ? (window, processId) : default;
     }
 
@@ -2518,13 +2518,34 @@ internal sealed class TaskbarAdapter : IDisposable
         return taskbars;
     }
 
+    private const long ExplorerProcessMs = 5_000;
+    private static (uint ProcessId, long ReadAt) _explorerProcess;
+    private static readonly Lock ExplorerProcessGate = new();
+
+    // The edge strips ask several times a second; a process name is looked up once per interval.
     private static bool IsExplorerWindow(nint window)
     {
-        TaskbarNativeMethods.GetWindowThreadProcessId(window, out var processId);
+        NativeMethods.GetWindowThreadProcessId(window, out var processId);
+        lock (ExplorerProcessGate)
+        {
+            if (processId != 0 && processId == _explorerProcess.ProcessId
+                && Environment.TickCount64 - _explorerProcess.ReadAt < ExplorerProcessMs)
+            {
+                return true;
+            }
+        }
         try
         {
             using var process = Process.GetProcessById((int)processId);
-            return process.ProcessName.Equals("explorer", StringComparison.OrdinalIgnoreCase);
+            var isExplorer = process.ProcessName.Equals("explorer", StringComparison.OrdinalIgnoreCase);
+            if (isExplorer)
+            {
+                lock (ExplorerProcessGate)
+                {
+                    _explorerProcess = (processId, Environment.TickCount64);
+                }
+            }
+            return isExplorer;
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
         {

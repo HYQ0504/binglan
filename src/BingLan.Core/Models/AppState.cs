@@ -5,7 +5,7 @@ namespace BingLan.Core.Models;
 
 public sealed class AppState
 {
-    public const int CurrentSchemaVersion = 81;
+    public const int CurrentSchemaVersion = 83;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
@@ -31,6 +31,8 @@ public sealed class AppState
     public TaskbarState Taskbar { get; set; } = new();
     public TopBarState TopBar { get; set; } = new();
     public GlobalHotkeysState Hotkeys { get; set; } = new();
+    /// <summary>Only the automatic preference persists. Active game mode belongs to the current session.</summary>
+    public bool AutomaticGameModeEnabled { get; set; } = true;
     public DesktopStyleState Style { get; set; } = new();
     public UpdateState Updates { get; set; } = new();
 
@@ -86,6 +88,12 @@ public sealed class AppState
     public bool FileBoxAutoCollectHintShown { get; set; }
 
     /// <summary>
+    /// Set once the user has closed the note that Windows 10 is not specifically supported.
+    /// Machine-local, never exported into themes.
+    /// </summary>
+    public bool Windows10NoticeAcknowledged { get; set; }
+
+    /// <summary>
     /// Whether file boxes offer moving an item's original to the Recycle Bin. Off by
     /// default; while off a box only ever removes its mappings and never touches files.
     /// </summary>
@@ -110,4 +118,8 @@ public sealed class AppState
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public MultiScreenState? MultiScreen { get; set; }
+
+    /// <summary>The desktop from before "作者同款" was applied; null while it is not in use. Never part of a theme.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DesktopLookBackup? BeforeAuthorLook { get; set; }
 }

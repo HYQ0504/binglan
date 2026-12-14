@@ -5,7 +5,6 @@ using BingLan.Core.Models;
 namespace BingLan.Core.Services;
 
 // Open-Meteo 公开预报接口客户端。只发送调用方传入的城市坐标，不做任何自动定位。
-// 城市到坐标的解析（地理编码）由上层在选择城市时完成，不在本模块范围内。
 public sealed class WeatherService
 {
     public const string ForecastEndpoint = "https://api.open-meteo.com/v1/forecast";
@@ -218,7 +217,7 @@ public sealed class WeatherService
     public static string BuildRequestUrl(double latitude, double longitude, int forecastDays = ForecastDays) =>
         string.Create(
             CultureInfo.InvariantCulture,
-$"{ForecastEndpoint}?latitude={latitude:0.#####}&longitude={longitude:0.#####}&current=temperature_2m,relative_humidity_2m,weather_code&hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days={forecastDays}&forecast_hours={HourlyCount + 1}&timezone=auto");
+            $"{ForecastEndpoint}?latitude={latitude:0.#####}&longitude={longitude:0.#####}&current=temperature_2m,relative_humidity_2m,weather_code,is_day&hourly=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days={forecastDays}&forecast_hours={HourlyCount + 1}&timezone=auto");
 
     public static string BuildAirQualityUrl(double latitude, double longitude) =>
         string.Create(
@@ -299,15 +298,20 @@ $"{ForecastEndpoint}?latitude={latitude:0.#####}&longitude={longitude:0.#####}&c
             daily = ReadDailyForecast(dailyElement);
         }
 
+        var isDay = current.TryGetProperty("is_day", out var daylight) ? ReadDaylight(daylight) : null;
         return new WeatherSnapshot(
             WeatherStatus.Fresh, city, temperature, high, low, humidity,
-condition, false, now, null, daily)
+            condition, false, now, null, daily)
         {
-            // 官方 1.3.0 的大天气瓦片用小时与近三天；自研卡用 Daily（可配置天数）。
-            Hours = ReadHours(root, current),
+            IsDay = isDay,
+            Hours = ReadHours(root, current, isDay),
             Days = ReadDays(root)
         };
     }
+
+    private static bool? ReadDaylight(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var flag) && flag is 0 or 1
+            ? flag == 1 : null;
 
     /// <summary>How many days, starting with today, the large weather tile shows.</summary>
     public const int DailyCount = 3;
@@ -353,7 +357,7 @@ condition, false, now, null, daily)
     /// The forecast hours from the current local hour on, at most <see cref="HourlyCount"/>;
     /// entries with a missing value are skipped and a reply without hourly data gives none.
     /// </summary>
-    private static IReadOnlyList<WeatherHour> ReadHours(JsonElement root, JsonElement current)
+    private static IReadOnlyList<WeatherHour> ReadHours(JsonElement root, JsonElement current, bool? currentIsDay)
     {
         if (!root.TryGetProperty("hourly", out var hourly)
             || !hourly.TryGetProperty("time", out var times) || times.ValueKind != JsonValueKind.Array
@@ -364,6 +368,8 @@ condition, false, now, null, daily)
         var codes = hourly.TryGetProperty("weather_code", out var codeArray) && codeArray.ValueKind == JsonValueKind.Array
             ? codeArray
             : default;
+        var dayCount = hourly.TryGetProperty("is_day", out var daylight) && daylight.ValueKind == JsonValueKind.Array
+            ? daylight.GetArrayLength() : 0;
         DateTime? from = current.TryGetProperty("time", out var nowElement)
             && DateTime.TryParse(nowElement.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var nowTime)
                 ? nowTime.Date.AddHours(nowTime.Hour)
@@ -380,7 +386,10 @@ condition, false, now, null, daily)
             var condition = codes.ValueKind == JsonValueKind.Array && index < codes.GetArrayLength() && codes[index].ValueKind == JsonValueKind.Number
                 ? DescribeWeatherCode(codes[index].GetInt32())
                 : "未知天气";
-            hours.Add(new WeatherHour(time, temperatures[index].GetDouble(), condition));
+            // Sunrise or sunset may have passed since the start of the current hour.
+            var isDay = index < dayCount ? ReadDaylight(daylight[index]) : null;
+            hours.Add(new WeatherHour(time, temperatures[index].GetDouble(), condition,
+                time == from ? currentIsDay ?? isDay : isDay));
         }
         return hours;
     }
