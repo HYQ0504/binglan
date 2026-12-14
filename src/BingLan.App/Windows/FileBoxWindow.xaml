@@ -952,7 +952,11 @@
                 <ScrollViewer x:Name="FileListScrollViewer"
                               Margin="14,6,6,2"
                               FocusVisualStyle="{x:Null}"
-                              HorizontalScrollBarVisibility="Disabled">
+                              HorizontalScrollBarVisibility="Disabled"
+                              PreviewMouseLeftButtonDown="FileBoxWindow_MarqueePointerDown"
+                              PreviewMouseMove="FileBoxWindow_MarqueePointerMove"
+                              PreviewMouseLeftButtonUp="FileBoxWindow_MarqueePointerUp"
+                              LostMouseCapture="FileBoxWindow_MarqueeLostCapture">
                     <ScrollViewer.Style>
                         <Style TargetType="ScrollViewer" BasedOn="{StaticResource CardScrollViewerStyle}">
                             <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>

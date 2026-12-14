@@ -312,6 +312,12 @@ public partial class FileBoxWindow
         var pendingProbe = new List<FileTile>();
         foreach (var item in State.Items.OrderBy(x => x.Order))
         {
+            // 切换分页时的缓存重绘同样遵守筛选条件。
+            if (!MatchesFilter(item))
+            {
+                continue;
+            }
+
             var entry = _tabIconCache.Get(item);
             var tile = CreateTile(item, entry?.Icon);
             if (entry is not null)

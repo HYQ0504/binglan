@@ -28,6 +28,12 @@ public partial class FileBoxWindow
         var pendingProbe = new List<FileTile>();
         foreach (var item in State.Items.OrderBy(x => x.Order))
         {
+            // 筛选只影响显示：不匹配的条目不进列表，State.Items 仍然是全量。
+            if (!MatchesFilter(item))
+            {
+                continue;
+            }
+
             var known = previous.TryGetValue(item.Id, out var prev);
             var tile = CreateTile(item, known ? prev.Icon : null);
             if (known)
