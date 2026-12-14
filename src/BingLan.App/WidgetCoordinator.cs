@@ -157,6 +157,18 @@ public sealed partial class WidgetCoordinator : IDisposable
         _hotkeys = new GlobalHotkeyHost();
         _hotkeys.HotkeyPressed += OnGlobalHotkeyPressed;
         _peek = new DesktopPeekController(ReturnPeekedFileBoxes, ReturnSingleFileBoxToDesktop);
+        // 悬停/拖文件时的临时守顶：请求先合并成同一拍，再统一 SetWindowPos。
+        _layerScheduler = new CardLayerScheduler(
+            Dispatcher.CurrentDispatcher,
+            RaiseBoxAboveForegroundNow,
+            RestoreBoxFromForegroundBoostNow);
+        _dragRaise = new FileBoxDragRaiseWatcher(
+            () => _windows.OfType<FileBoxWindow>()
+                .Where(box => !IsSecondaryWindow(box) && !box.IsUnclaimedDesktop)
+                .ToList(),
+            _layerScheduler.RequestRaise,
+            _layerScheduler.RequestRestore,
+            DragRaiseSuppressed);
         _edgeDock = new FileBoxEdgeDockController(_peek, _windows, ScheduleSave, GetFileBoxOwnerDeviceName);
         var isInstalled = _startup.CanModify && AppUninstaller.Find(Environment.ProcessPath) is not null;
         _updater = new AppUpdater(

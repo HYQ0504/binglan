@@ -164,6 +164,16 @@ public sealed partial class TopBarWindow
                     _state.PerformanceStyle = nextPerfStyle;
                     ApplyTopBarQuickEdit();
                 });
+                menu.AddSeparator();
+                menu.AddItem("性能：加宽一点", () => AdjustPerformanceWidth(24));
+                menu.AddItem("性能：收窄一点", () => AdjustPerformanceWidth(-24));
+                menu.AddItem("性能：恢复自适应宽度", () =>
+                {
+                    if (TopBarRules.SetPerformanceWidth(_state, null))
+                    {
+                        ApplyTopBarQuickEdit();
+                    }
+                });
                 break;
             case TopBarModuleKind.Clock:
                 var clockStyle = TopBarRules.EffectiveClockStyle(_state);

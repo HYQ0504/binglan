@@ -139,6 +139,7 @@ public sealed partial class WidgetCoordinator
         });
         RunTeardownStep("WidgetCoordinator.Dispose", "WallpaperFrost", () => Services.WallpaperFrostService.SetEnabled(false));
         RunTeardownStep("WidgetCoordinator.Dispose", "Peek", _peek.Dispose);
+        RunTeardownStep("WidgetCoordinator.Dispose", "FileBoxDragRaise", () => _dragRaise.Dispose());
         RunTeardownStep("WidgetCoordinator.Dispose", "FullScreenWatcher", _fullScreenWatcher.Dispose);
         RunTeardownStep("WidgetCoordinator.Dispose", "DesktopSurfaceWatcher", _desktopSurfaceWatcher.Dispose);
         RunTeardownStep("WidgetCoordinator.Dispose", "DesktopIconsWatcher", _desktopIconsWatcher.Dispose);

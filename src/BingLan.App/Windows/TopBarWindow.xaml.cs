@@ -1294,6 +1294,14 @@ public sealed partial class TopBarWindow : Window
             case TopBarModuleKind.Performance:
                 AddModule(TopBarModuleKind.Performance, panel, "性能",
                     _environment.OpenTaskManagerPerformance, GlyphDiagnostic);
+                // 性能模块可拖边缘调宽：网速从 9.9 变成 1024.9 时不再带着整个顶栏抖。
+                if (_modules.TryGetValue(TopBarModuleKind.Performance, out var performanceModule)
+                    && performanceModule is Button performanceButton)
+                {
+                    performanceButton.PreviewMouseMove += PerformanceModule_PreviewMouseMove;
+                    performanceButton.PreviewMouseLeftButtonDown += PerformanceModule_PreviewMouseLeftButtonDown;
+                    performanceButton.PreviewMouseLeftButtonUp += PerformanceModule_PreviewMouseLeftButtonUp;
+                }
                 break;
             case TopBarModuleKind.Battery:
                 AddModule(TopBarModuleKind.Battery, panel, "电量", () =>

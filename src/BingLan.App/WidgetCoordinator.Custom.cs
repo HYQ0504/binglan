@@ -37,7 +37,6 @@ public partial class WidgetCoordinator
     private bool _desktopIconsTaskbarRevealed;
     private readonly CardLayerScheduler _layerScheduler;
     private readonly FileBoxDragRaiseWatcher _dragRaise;
-    private bool _gameModeActive;
     private readonly Dictionary<string, long> _pendingAutoCollect = new(StringComparer.OrdinalIgnoreCase);
     private DispatcherTimer? _pendingAutoCollectTimer;
     private const int AutoCollectMinAgeMs = 180_000;
@@ -87,7 +86,7 @@ public partial class WidgetCoordinator
 
         if (iconsVisible && (_state.Taskbar.FullHide
                              || _taskbarFullHide.IsActive
-                             || _gameModeActive))
+                             || IsGameModeActive))
         {
             // 「完全隐藏」接管时这里不插手，免得两边打架。
             return;
@@ -203,7 +202,7 @@ public partial class WidgetCoordinator
     private bool DragRaiseSuppressed()
     {
         var peek = _peek.IsActive;
-        var gameMode = _gameModeActive;
+        var gameMode = IsGameModeActive;
         var exiting = _isExiting || _exitRequested;
         if (peek || gameMode || exiting)
         {

@@ -89,6 +89,10 @@ public sealed partial class WidgetCoordinator
             TaskContinuationOptions.OnlyOnFaulted,
             TaskScheduler.Default);
         _fullScreenWatcher.Start();
+        // 收纳盒悬停/拖拽守顶的轮询（40ms），盒子在其他窗口前面时不闪、不丢层。
+        _dragRaise.Start();
+        // 待归位队列的巡查（30 秒一次）：文件写完了才真的收进盒子。
+        EnsurePendingAutoCollectTimer();
         _edgeDock.ApplyAll();
         _desktopSurfaceWatcher.Changed += OnDesktopSurfaceChanged;
         _desktopSurfaceWatcher.Start();

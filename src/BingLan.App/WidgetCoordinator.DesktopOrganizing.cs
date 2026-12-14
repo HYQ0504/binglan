@@ -198,6 +198,9 @@ public sealed partial class WidgetCoordinator
         await FollowExternalRenamesAsync();
         var revision = _fileBoxAutomationRevision;
         var prepared = await Task.Run(() => FileMappingService.PrepareAutomaticDesktopEntries(paths));
+        // 刚出现、还在下载/解压/保存的条目先留在「等待收纳」里，等写完了再收，
+        // 免得把一个正在用的文件从桌面上收走。
+        prepared = DeferFreshEntries(prepared);
         if (_isExiting || !UnclaimedDesktopRules.IsAutomationEffective(_state) || revision != _fileBoxAutomationRevision)
         {
             return System.Collections.Frozen.FrozenSet<string>.Empty;
