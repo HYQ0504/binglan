@@ -635,6 +635,8 @@ public partial class IceBlueDockWindow : Window
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
         _handle = new WindowInteropHelper(this).Handle;
+        // 最小化动画由 Dock 自己画，先把 Windows 自带的那套关掉（退出时还原）。
+        MinimizeAnimationPolicy.TakeOver();
         var style = (long)NativeMethods.GetWindowLongPtr(_handle, NativeMethods.GwlExStyle);
         NativeMethods.SetWindowLongPtr(
             _handle,
@@ -770,6 +772,7 @@ public partial class IceBlueDockWindow : Window
     private void OnClosing(object? sender, CancelEventArgs e)
     {
         _closing = true;
+        MinimizeAnimationPolicy.Release();
         CancelQuickLinkWatch();
         ResetWidgets();
         _musicLingerTimer?.Stop();

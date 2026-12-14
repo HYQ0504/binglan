@@ -47,25 +47,35 @@ public partial class IceBlueDockWindow
     /// </summary>
     private void BeginMinimizeFlight(nint handle, DockButtonParts? parts)
     {
-        if (handle == 0 || parts is null || _closing)
+        if (parts is null)
         {
             return;
         }
 
-        if (Motion == MotionLevel.Off
-            || !SystemParameters.ClientAreaAnimation
-            || !SystemAnimationGate.IsAnimationEnabled()
-            || !DockNativeMethods.GetWindowRect(handle, out var rect)
-            || rect.Right <= rect.Left)
+        TryFlyToIcon(handle, parts, suppressSystemAnimation: true);
+    }
+
+    /// <summary>
+    /// 窗口从原位置等比缩小、平移进 Dock 图标，最后由图标「吞」下去。Dock 发起的收起和窗口
+    /// 自己点最小化都走这一套，观察上等同于 Windows 缩向任务栏按钮，只是终点在 Dock 上。
+    /// </summary>
+    private bool TryFlyToIcon(nint handle, DockButtonParts parts, bool suppressSystemAnimation)
+    {
+        if (handle == 0 || _closing || Motion == MotionLevel.Off)
         {
-            return;
+            return false;
+        }
+
+        if (!DockNativeMethods.GetWindowRect(handle, out var rect) || rect.Right <= rect.Left)
+        {
+            return false;
         }
 
         // The flight is drawn in the dock monitor's scale; a window on another monitor
         // only gets the icon's receive nudge.
         if (!IsOnDockMonitor(handle))
         {
-            return;
+            return false;
         }
 
         var source = new PixelRect(rect.Left, rect.Top, rect.Right, rect.Bottom);
@@ -79,10 +89,14 @@ public partial class IceBlueDockWindow
             (int)Math.Round(center.X + half),
             (int)Math.Round(center.Y + half));
 
-        // Windows' own minimize animation heads for the hidden taskbar button; the dock
-        // switches it off for this one minimize and draws the card itself.
         _flightHandle = handle;
-        SystemAnimationGate.Suppress();
+        if (suppressSystemAnimation)
+        {
+            // Windows 自带的最小化动画是全局关着的（MinimizeAnimationPolicy），这里再兜一层，
+            // 防止它因为别的原因被重新打开时和自绘动画叠影。
+            SystemAnimationGate.Suppress();
+        }
+
         // 起点用窗口自己的画面，整窗缩向 Dock 图标——和 Windows 缩向任务栏按钮同一个观感。
         // 抓不到（受保护内容、GPU 独占的窗口）才退回应用图标卡片。
         var shot = DockWindowCapture.TryCapture(handle);
@@ -100,6 +114,7 @@ public partial class IceBlueDockWindow
                 StartReceive(parts);
             },
             shot);
+        return true;
     }
 
     private static DockButtonParts? FindPartsForItem(IEnumerable<DockButtonParts> buttons, DockItem item)
@@ -115,22 +130,23 @@ public partial class IceBlueDockWindow
     }
 
     /// <summary>
-    /// A window minimizing on its own (its title bar button, Win+D) still lands in the dock
-    /// without a flight; the icon just takes it in.
+    /// A window minimizing on its own (its title bar button, Win+D) still flies into its icon:
+    /// Windows' own animation is off, so the dock draws the whole motion here.
     /// </summary>
     private void PlayMinimizeReceived(nint handle)
     {
-        if (handle == 0 || handle == _flightHandle || _closing)
+        if (handle == 0 || handle == _flightHandle || _closing || Motion == MotionLevel.Off)
         {
             return;
         }
 
-        if (Motion == MotionLevel.Off || !SystemParameters.ClientAreaAnimation)
+        if (FindPartsForWindow(handle) is not { } parts)
         {
             return;
         }
 
-        if (FindPartsForWindow(handle) is { } parts)
+        // 系统动画已经停了，这里自己飞；抓不到画面（受保护内容）时只让图标吞一下。
+        if (!TryFlyToIcon(handle, parts, suppressSystemAnimation: false))
         {
             StartReceive(parts);
         }
