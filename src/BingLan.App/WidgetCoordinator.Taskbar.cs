@@ -9,9 +9,18 @@ namespace BingLan.App;
 
 public sealed partial class WidgetCoordinator
 {
+    /// <summary>
+    /// 自研：图标现在看得见（清爽桌面关掉，或双击桌面临时看图标）。
+    /// 这种情况下任务栏不该自动隐藏，所以退回系统默认模式（把自动隐藏还给原来的状态）。
+    /// </summary>
+    private bool ShouldShowTaskbarForDesktopIcons =>
+        !_state.CleanDesktopEnabled || _temporaryNativeDesktopActive;
+
     // A temporary desktop-icon reveal must not re-enable the Apple preset's smart hide.
     private TaskbarMode RequestedTaskbarMode =>
-        DesktopIconsBarPlan.PauseFullHide ? TaskbarMode.SystemDefault : _state.Taskbar.Mode;
+        DesktopIconsBarPlan.PauseFullHide || ShouldShowTaskbarForDesktopIcons
+            ? TaskbarMode.SystemDefault
+            : _state.Taskbar.Mode;
 
     private void ApplyTaskbar()
     {

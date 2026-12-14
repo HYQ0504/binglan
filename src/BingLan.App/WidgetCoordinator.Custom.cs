@@ -87,10 +87,16 @@ public partial class WidgetCoordinator
 
         if (iconsVisible && (_state.Taskbar.FullHide
                              || _taskbarFullHide.IsActive
-                             || _gameModeActive
-                             || _taskbar.ActiveMode == TaskbarMode.SmartHide))
+                             || _gameModeActive))
         {
-            // 任务栏已经被“智能隐藏/彻底隐藏”接管，这里不插手，免得两边打架。
+            // 「完全隐藏」接管时这里不插手，免得两边打架。
+            return;
+        }
+
+        if (_state.Taskbar.Mode == TaskbarMode.SmartHide || _taskbar.ActiveMode == TaskbarMode.SmartHide)
+        {
+            // 智能隐藏的自动隐藏由任务栏适配器自己维护（它还会防外部接管、自动纠正）。
+            // 这一档不去直接改注册表：图标可见性由 RequestedTaskbarMode 退回系统默认来体现。
             return;
         }
 
