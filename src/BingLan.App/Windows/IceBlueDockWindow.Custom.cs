@@ -83,6 +83,9 @@ public partial class IceBlueDockWindow
         // switches it off for this one minimize and draws the card itself.
         _flightHandle = handle;
         SystemAnimationGate.Suppress();
+        // 起点用窗口自己的画面，整窗缩向 Dock 图标——和 Windows 缩向任务栏按钮同一个观感。
+        // 抓不到（受保护内容、GPU 独占的窗口）才退回应用图标卡片。
+        var shot = DockWindowCapture.TryCapture(handle);
         DockMinimizeFlight.Fly(
             parts.Icon.Source,
             source,
@@ -95,7 +98,8 @@ public partial class IceBlueDockWindow
                     _flightHandle = 0;
                 }
                 StartReceive(parts);
-            });
+            },
+            shot);
     }
 
     private static DockButtonParts? FindPartsForItem(IEnumerable<DockButtonParts> buttons, DockItem item)

@@ -324,6 +324,42 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool DeleteObject(nint handle);
 
+    // 抓窗口画面用（最小化飞行动画把窗口整体缩向 Dock 图标）：
+    // 离屏 DC + PrintWindow(PW_RENDERFULLCONTENT) 才能拿到 DWM 合成后的内容。
+    internal const uint PwRenderFullContent = 0x00000002;
+
+    [DllImport("user32.dll")]
+    internal static extern nint GetDC(nint window);
+
+    [DllImport("user32.dll")]
+    internal static extern int ReleaseDC(nint window, nint dc);
+
+    [DllImport("gdi32.dll")]
+    internal static extern nint CreateCompatibleDC(nint dc);
+
+    [DllImport("gdi32.dll")]
+    internal static extern nint CreateCompatibleBitmap(nint dc, int width, int height);
+
+    [DllImport("gdi32.dll")]
+    internal static extern nint SelectObject(nint dc, nint obj);
+
+    [DllImport("gdi32.dll")]
+    internal static extern bool DeleteDC(nint dc);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool PrintWindow(nint window, nint dc, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetWindowRect(nint window, out WindowRect rect);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct WindowRect
+    {
+        internal int Left, Top, Right, Bottom;
+    }
+
     /// <summary>
     /// Restricts a Win32 window's region to <paramref name="localRegion"/>, or clears the region
     /// when <paramref name="localRegion"/> is null. Safely frees the GDI region if Windows rejects it.

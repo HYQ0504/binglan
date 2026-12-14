@@ -11,10 +11,11 @@ using BingLan.Core.Dock;
 namespace BingLan.App.Windows;
 
 /// <summary>
-/// The app's icon as a small card that travels from where the window was to the dock icon
-/// that now owns it. Windows always aims its minimize animation at the taskbar button, and
-/// the dock hides the taskbar, so the dock switches that animation off for a moment and
-/// draws this instead. Reuses one window per flight and closes it when it lands.
+/// 最小化时的飞行动画。Windows 自己的最小化是「整个窗口缩向任务栏按钮」，Dock 顶掉了任务栏，
+/// 所以这里把这次系统动画关掉、自己画一遍，终点换成 Dock 上的图标。
+/// 起点优先用窗口本身的画面（<see cref="DockWindowCapture"/>），抓不到才退回应用图标卡片——
+/// 这样观感是「窗口收回去了」，而不是「一张图标飞过去」。
+/// 每次飞行复用同一个窗口，落地即关。
 /// </summary>
 internal sealed class DockMinimizeFlight : Window
 {
@@ -28,7 +29,7 @@ internal sealed class DockMinimizeFlight : Window
     private readonly ScaleTransform _scale = new(1, 1);
     private bool _arrived;
 
-    private DockMinimizeFlight(ImageSource? icon)
+    private DockMinimizeFlight(ImageSource? image, bool plain)
     {
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -43,21 +44,35 @@ internal sealed class DockMinimizeFlight : Window
 
         _chip = new Border
         {
-            CornerRadius = new CornerRadius(16),
-            BorderThickness = new Thickness(1),
-            Background = new SolidColorBrush(Color.FromArgb(235, 250, 253, 255)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(110, 186, 218, 236)),
+            // 窗口画面本身就是完整的一块，不需要再套一层卡片：圆角小一点、去掉边框和投影，
+            // 否则看起来像「一张带白边的图片在飞」，不像窗口在收。
+            CornerRadius = new CornerRadius(plain ? 6 : 16),
+            BorderThickness = new Thickness(plain ? 0 : 1),
+            Background = plain ? Brushes.Transparent : new SolidColorBrush(Color.FromArgb(235, 250, 253, 255)),
+            BorderBrush = plain
+                ? Brushes.Transparent
+                : new SolidColorBrush(Color.FromArgb(110, 186, 218, 236)),
             RenderTransform = _scale,
             RenderTransformOrigin = new Point(0.5, 0.5),
-            Effect = new DropShadowEffect
-            {
-                BlurRadius = 18,
-                ShadowDepth = 3,
-                Direction = 270,
-                Opacity = 0.22,
-                Color = Colors.Black
-            },
-            Child = new Image { Source = icon, Stretch = Stretch.Uniform }
+            Effect = plain
+                ? new DropShadowEffect
+                {
+                    BlurRadius = 22,
+                    ShadowDepth = 4,
+                    Direction = 270,
+                    Opacity = 0.28,
+                    Color = Colors.Black
+                }
+                : new DropShadowEffect
+                {
+                    BlurRadius = 18,
+                    ShadowDepth = 3,
+                    Direction = 270,
+                    Opacity = 0.22,
+                    Color = Colors.Black
+                },
+            Child = new Image { Source = image, Stretch = Stretch.Fill },
+            ClipToBounds = true
         };
         _canvas.Children.Add(_chip);
         Content = _canvas;
@@ -80,14 +95,16 @@ internal sealed class DockMinimizeFlight : Window
     /// <summary>
     /// Flies one card from <paramref name="source"/> to <paramref name="target"/> (both in
     /// physical pixels) and reports arrival once. <paramref name="dpi"/> is the scale of the
-    /// monitor both rectangles live on.
+    /// monitor both rectangles live on. When <paramref name="windowShot"/> is given, the card
+    /// starts as the whole window and shrinks into the icon.
     /// </summary>
     internal static void Fly(
         ImageSource? icon,
         PixelRect source,
         PixelRect target,
         double dpi,
-        Action? arrived)
+        Action? arrived,
+        ImageSource? windowShot = null)
     {
         var sourceWidth = source.Right - source.Left;
         var sourceHeight = source.Bottom - source.Top;
@@ -98,8 +115,15 @@ internal sealed class DockMinimizeFlight : Window
         }
 
         var scale = dpi > 48d ? dpi / 96d : 1d;
-        var startSide = Math.Clamp(Math.Min(sourceWidth, sourceHeight) * 0.55d, 72d, StartSidePixels);
         var endSide = Math.Max(24d, Math.Min(target.Right - target.Left, target.Bottom - target.Top));
+
+        // 有窗口画面就从整窗开始；没有就退回一张居中的图标卡片。
+        var fromShot = windowShot is not null;
+        var chipWidthPixels = fromShot
+            ? sourceWidth
+            : Math.Clamp(Math.Min(sourceWidth, sourceHeight) * 0.55d, 72d, StartSidePixels);
+        var chipHeightPixels = fromShot ? sourceHeight : chipWidthPixels;
+        var endScale = endSide / Math.Max(chipWidthPixels, chipHeightPixels);
 
         var left = Math.Min(source.Left, target.Left) - OuterMarginPixels;
         var top = Math.Min(source.Top, target.Top) - OuterMarginPixels;
@@ -111,17 +135,18 @@ internal sealed class DockMinimizeFlight : Window
         var targetCenterX = (target.Left + target.Right) / 2d;
         var targetCenterY = (target.Top + target.Bottom) / 2d;
 
-        var flight = new DockMinimizeFlight(icon);
-        var chipSide = startSide / scale;
-        flight._chip.Width = chipSide;
-        flight._chip.Height = chipSide;
+        var flight = new DockMinimizeFlight(windowShot ?? icon, fromShot);
+        var chipWidthDip = chipWidthPixels / scale;
+        var chipHeightDip = chipHeightPixels / scale;
+        flight._chip.Width = chipWidthDip;
+        flight._chip.Height = chipHeightDip;
 
         var originX = left / scale;
         var originY = top / scale;
-        var fromLeft = (sourceCenterX - startSide / 2d) / scale - originX;
-        var fromTop = (sourceCenterY - startSide / 2d) / scale - originY;
-        var toLeft = (targetCenterX - startSide / 2d) / scale - originX;
-        var toTop = (targetCenterY - startSide / 2d) / scale - originY;
+        var fromLeft = sourceCenterX / scale - chipWidthDip / 2d - originX;
+        var fromTop = sourceCenterY / scale - chipHeightDip / 2d - originY;
+        var toLeft = targetCenterX / scale - chipWidthDip / 2d - originX;
+        var toTop = targetCenterY / scale - chipHeightDip / 2d - originY;
 
         Canvas.SetLeft(flight._chip, fromLeft);
         Canvas.SetTop(flight._chip, fromTop);
@@ -146,13 +171,13 @@ internal sealed class DockMinimizeFlight : Window
             new DoubleAnimation(fromTop, toTop, duration) { EasingFunction = ease, FillBehavior = hold });
         flight._scale.BeginAnimation(
             ScaleTransform.ScaleXProperty,
-            new DoubleAnimation(1d, endSide / startSide, duration) { EasingFunction = ease, FillBehavior = hold });
+            new DoubleAnimation(1d, endScale, duration) { EasingFunction = ease, FillBehavior = hold });
         flight._scale.BeginAnimation(
             ScaleTransform.ScaleYProperty,
-            new DoubleAnimation(1d, endSide / startSide, duration) { EasingFunction = ease, FillBehavior = hold });
+            new DoubleAnimation(1d, endScale, duration) { EasingFunction = ease, FillBehavior = hold });
         flight._chip.BeginAnimation(
             OpacityProperty,
-            new DoubleAnimation(1d, 0.45d, duration) { EasingFunction = ease, FillBehavior = hold });
+            new DoubleAnimation(1d, fromShot ? 0.3d : 0.45d, duration) { EasingFunction = ease, FillBehavior = hold });
 
         var timer = new DispatcherTimer(Lifetime, DispatcherPriority.Normal, (_, _) =>
         {
