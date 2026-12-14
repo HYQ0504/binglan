@@ -19,10 +19,12 @@ namespace BingLan.App.Windows;
 /// </summary>
 internal sealed class DockMinimizeFlight : Window
 {
-    private const double TravelMilliseconds = 280;
+    // 参数照着 Windows 自己的最小化动画来：整段约 200ms，先加速后减速（ease-in-out），
+    // 画面基本不透明地一路缩到按钮里被「吞掉」，而不是半路淡成一张半透明图。
+    private const double TravelMilliseconds = 200;
     private const int OuterMarginPixels = 24;
     private const double StartSidePixels = 104;
-    private static readonly TimeSpan Lifetime = TimeSpan.FromMilliseconds(340);
+    private static readonly TimeSpan Lifetime = TimeSpan.FromMilliseconds(240);
 
     private readonly Canvas _canvas = new();
     private readonly Border _chip;
@@ -161,7 +163,7 @@ internal sealed class DockMinimizeFlight : Window
             NativeMethods.SwpNoActivate);
 
         var duration = TimeSpan.FromMilliseconds(TravelMilliseconds);
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
         var hold = FillBehavior.HoldEnd;
         flight._chip.BeginAnimation(
             Canvas.LeftProperty,
@@ -177,7 +179,7 @@ internal sealed class DockMinimizeFlight : Window
             new DoubleAnimation(1d, endScale, duration) { EasingFunction = ease, FillBehavior = hold });
         flight._chip.BeginAnimation(
             OpacityProperty,
-            new DoubleAnimation(1d, fromShot ? 0.3d : 0.45d, duration) { EasingFunction = ease, FillBehavior = hold });
+            new DoubleAnimation(1d, fromShot ? 0.92d : 0.45d, duration) { EasingFunction = ease, FillBehavior = hold });
 
         var timer = new DispatcherTimer(Lifetime, DispatcherPriority.Normal, (_, _) =>
         {
