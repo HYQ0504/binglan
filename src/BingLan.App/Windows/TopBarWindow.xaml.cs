@@ -425,6 +425,13 @@ public sealed partial class TopBarWindow : Window
             Dispatcher);
         _clockTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
         _clockTimer.Tick += (_, _) => OnClockTick();
+        // 自研接线：整分钟对齐的定时器，每次 tick 重算到下一分钟的毫秒数，
+        // 用来在采样器没跑的时候补一帧性能模块（否则数值会停在旧值上）。
+        _minuteTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
+        _minuteTimer.Tick += (_, _) => OnMinuteTick();
+        ArmMinuteTimer();
+        // 字体缓存要在第一帧之前建好，否则首帧的图标字形会落成小方框。
+        PrewarmStatusIconFont();
         _backdropTimer = new DispatcherTimer(
             BackdropSampleInterval,
             DispatcherPriority.Background,

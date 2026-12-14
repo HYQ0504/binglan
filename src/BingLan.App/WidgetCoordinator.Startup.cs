@@ -100,6 +100,9 @@ public sealed partial class WidgetCoordinator
         SystemEvents.SessionSwitch += OnSessionSwitch;
         WindowScreenRecovery.LayoutChanged += OnDisplayLayoutChanged;
         var saved = TrySaveNow();
+        // 自研接线：每日自动备份 + 官方新版提醒。两件都在后台跑，不挡启动。
+        EnsureDailyBackup();
+        StartOfficialUpdateCheck();
         if (!_interactiveQa)
         {
             _ = UpdateStartupConfirmation.ConfirmAsync(Environment.GetCommandLineArgs(), startupTask, () => _isExiting, saved);

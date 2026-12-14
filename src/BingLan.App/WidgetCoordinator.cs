@@ -141,7 +141,11 @@ public sealed partial class WidgetCoordinator : IDisposable
         _performanceSampler = new WindowsPerformanceSamplingService();
         _weatherService = new WeatherService();
         _citySearchService = new CityLookupService();
-        _mappingWatcher = new FileMappingWatchService(SweepGoneFileMappings, ImportNewDesktopEntries);
+        _mappingWatcher = new FileMappingWatchService(
+            SweepGoneFileMappings,
+            ImportNewDesktopEntries,
+            FollowRenamedFileMappings,
+            RefreshFileBoxIconsForPaths);
         _folderViewWatcher = new FolderViewWatchService(System.Windows.Threading.Dispatcher.CurrentDispatcher);
         _folderViewWatcher.FolderChanged += RefreshFolderBoxes;
         _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };

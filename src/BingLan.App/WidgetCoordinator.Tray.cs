@@ -159,6 +159,7 @@ public sealed partial class WidgetCoordinator
         _updateMenuItem.Visible = false;
         trayIcon.AddItem("冰蓝桌面设置…", () => OpenSettings());
         trayIcon.AddItem("立即备份", Backup);
+        trayIcon.AddItem("恢复上一次备份…", RestoreLatestBackup);
         trayIcon.AddItem("打开数据目录", OpenDataDirectory);
         trayIcon.AddSeparator();
         trayIcon.AddItem("退出", Exit);

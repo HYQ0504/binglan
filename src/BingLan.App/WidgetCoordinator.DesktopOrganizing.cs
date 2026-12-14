@@ -114,6 +114,9 @@ public sealed partial class WidgetCoordinator
 
                 if (gonePaths.Count > 0)
                 {
+                    // 自研接线：先按「可以撤销」的方式处理——盒子会提示「已移出 n 项 · 撤销」，
+                    // 25 秒内点一下就能放回去。没被窗口接走的部分（盒子没开）再由官方流程静默清掉。
+                    ClearGoneFileMappings(gonePaths);
                     foreach (var box in _windows.OfType<FileBoxWindow>())
                     {
                         var clearedHere = box.RemoveGoneMappings(gonePaths);
