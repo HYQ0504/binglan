@@ -1149,6 +1149,10 @@ public partial class FileBoxWindow : WidgetWindowBase
                 case "BatchTransfer":
                     PopulateTransferTargets(item, selected);
                     break;
+                case "BatchCompress":
+                    // 自研接线：正在打包时不要让人点第二次。
+                    item.IsEnabled = !_compressing && deletable.Count > 0;
+                    break;
             }
         }
         if (IsFolderView)

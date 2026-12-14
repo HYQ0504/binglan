@@ -28,6 +28,15 @@ public partial class FileBoxWindow
             return;
         }
 
+        // 自研接线：图片双击直接开自己的看图窗口——当页所有图片当相册，左右方向键接着翻。
+        if (TryOpenImageViewer(tile))
+        {
+            ClearSelection();
+            ClearTileFocus();
+            ItemOpened?.Invoke();
+            return;
+        }
+
         Open(tile);
         ClearSelection();
         ClearTileFocus();
@@ -186,6 +195,20 @@ public partial class FileBoxWindow
             else if (Equals(item.Header, "移到其他收纳盒"))
             {
                 PopulateTransferTargets(item, [tile]);
+            }
+            else if (Equals(item.Header, "压缩为 ZIP"))
+            {
+                // 自研接线：正在打包、或者是此电脑/回收站这种没有真实路径的入口时，压缩项点不动。
+                item.IsEnabled = IsCompressMenuItemEnabled(tile);
+            }
+            else if (Equals(item.Header, "打开方式…"))
+            {
+                // 自研接线：子菜单原来只有一个点了没反应的「选择其他应用…」，
+                // 这里按 Windows 给这个类型推荐的处理器重建整个列表。
+                if (!tile.IsShellEntry && !tile.IsMissing && File.Exists(tile.Path))
+                {
+                    PopulateOpenWithHandlers(item, tile);
+                }
             }
         }
         if (IsFolderView)

@@ -166,10 +166,13 @@ public partial class FileBoxWindow
     {
         PushUndo("调整顺序");
         CaptureState();
+        // 自研接线：记下重排前每一格的位置，重建列表后让新容器从原位滑到新格子（springy）。
+        var before = CaptureTileOrigins();
         if (FileMappingService.Reorder(State, mappingIds, targetId, after))
         {
             _pendingSorts.Remove(State.Id);
             ReloadItems();
+            AnimateReorderSettle(before);
             NotifyStateChanged();
         }
         else

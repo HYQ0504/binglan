@@ -584,5 +584,8 @@ public partial class FileBoxWindow
             FileBoxEmptyState.BeginAnimation(UIElement.OpacityProperty, null);
             FileBoxEmptyState.Opacity = 1d;
         }
+
+        // 自研接线：筛选生效时计数写成「命中 / 总数」，空态文案说清是筛没的，不是盒子空了。
+        UpdateFilterPresentation();
     }
 }
