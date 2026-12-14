@@ -20,7 +20,6 @@ public partial class IceBlueDockWindow
 {
     private bool _desktopWidgetsHidden;
     private nint _flightHandle;
-    private DockEdge _renderedEdge = DockEdge.Bottom;
 
     /// <summary>桌面组件整体被收起（用户收组件或双击临时看图标）时，Dock 不能自己再冒出来。</summary>
     internal void SetDesktopWidgetsHidden(bool hidden)

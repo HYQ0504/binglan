@@ -30,9 +30,6 @@ public partial class WidgetCoordinator
     private const string TopBarSuppressDesktopIcons = "desktopIcons";
     private readonly OfficialUpdateNotifier _officialUpdateNotifier = new();
     private DispatcherTimer? _officialUpdateTimer;
-    private TrayExplorerInstance? _hiddenTrayAttempt;
-    private TrayExplorerInstance? _syncedTrayExplorer;
-    private readonly HashSet<string> _syncedTrayRegisteredKeys = new(StringComparer.Ordinal);
     private int _cleanDesktopFullHideRetry;
     private bool _desktopIconsTaskbarRevealed;
     private readonly CardLayerScheduler _layerScheduler;
@@ -59,15 +56,6 @@ public partial class WidgetCoordinator
             StartupLog.WriteCrash($"WidgetCoordinator.FinalizeSessionEnd.{step}", exception);
         }
     }
-
-    private bool IsTaskbarFullHideBlockingDesktopIconsHide() =>
-        // 用户自己勾的「完全隐藏」维持原来的保护；由清爽桌面联动起的全隐藏，
-        // 在双击桌面临时看图标期间不算数，否则「显示图标时隐藏顶栏」会失效。
-        _state.Taskbar.FullHide
-        || (!_temporaryNativeDesktopActive
-            && (_taskbarFullHide.IsActive
-                || _taskbarFullHide.NeedsRestore
-                || (!_interactiveQa && _fullHideRecoveryPending)));
 
     private bool IsTopBarSuppressedOnlyByDesktopIcons() =>
         !_state.Taskbar.FullHide
@@ -244,42 +232,6 @@ public partial class WidgetCoordinator
     {
         box.SetForegroundBoost(false);
         _peek.ReturnSingleBox(box);
-    }
-
-    /// <summary>
-    /// 让顶栏跟随桌面图标：显示 Windows 桌面图标时顶栏让位，图标被清爽桌面隐藏时顶栏回来。
-    /// 每次都重新读一次系统里的真实图标状态，避免状态标记与实际不一致时卡住。
-    /// </summary>
-    private async Task SyncTopBarDesktopIconsAsync()
-    {
-        if (_isExiting || _exitRequested || _sessionEndedHandled)
-        {
-            return;
-        }
-
-        if (!_state.TopBar.HideWhenDesktopIconsVisible)
-        {
-            _topBar.SetSuppressed(TopBarSuppressDesktopIcons, false);
-            return;
-        }
-
-        bool iconsHidden;
-        try
-        {
-            iconsHidden = await _cleanDesktop.AreIconsHiddenNowAsync();
-        }
-        catch (Exception exception)
-        {
-            Debug.WriteLine($"读取桌面图标显示状态失败：{exception.Message}");
-            return;
-        }
-
-        if (_isExiting || _exitRequested || _sessionEndedHandled)
-        {
-            return;
-        }
-
-        _topBar.SetSuppressed(TopBarSuppressDesktopIcons, !iconsHidden);
     }
 
     /// <summary>

@@ -36,7 +36,6 @@ public partial class TopBarWindow
     private double _performanceResizeStartWidth;
     private bool _performanceGrowsLeft;
     private DateTime _performanceClickSuppressUntil;
-    private static PerformanceSnapshot? s_lastSnapshot;
     private DateTime _clockMonth;
     private static readonly SolidColorBrush TodayBrush = CreateTodayBrush();
 
