@@ -93,10 +93,10 @@ public partial class WidgetCoordinator
             return;
         }
 
-        if (_state.Taskbar.Mode == TaskbarMode.SmartHide || _taskbar.ActiveMode == TaskbarMode.SmartHide)
+        if (_taskbar.ActiveMode == TaskbarMode.SmartHide)
         {
-            // 智能隐藏的自动隐藏由任务栏适配器自己维护（它还会防外部接管、自动纠正）。
-            // 这一档不去直接改注册表：图标可见性由 RequestedTaskbarMode 退回系统默认来体现。
+            // 适配器还在智能隐藏档位时它会自己维护自动隐藏（还会把外部改动纠正回来）。
+            // 调用方必须先让适配器退回系统默认模式，再进来关自动隐藏。
             return;
         }
 

@@ -202,9 +202,11 @@ public sealed partial class WidgetCoordinator
                 }
                 _widgetsHiddenByNativeToggle = hidWidgets;
                 _nativeToggleVersion = _desktopToggleVersion;
-                // 自研：临时看图标时任务栏也要跟着回来（系统自动隐藏临时关掉，再重算模式）。
-                ApplyTaskbarAutoHideForIcons(true);
+                // 自研：临时看图标时任务栏要常显。先让适配器退出智能隐藏（它退出后才不会再
+                // 把自动隐藏纠正回来），再真正把系统自动隐藏关掉。
                 await ApplyTaskbarModeAsync();
+                ApplyTaskbarAutoHideForIcons(true);
+                StartupLog.Write("双击桌面看图标：任务栏退出智能隐藏，改为常显");
             }
             else
             {
@@ -215,8 +217,10 @@ public sealed partial class WidgetCoordinator
                 }
                 _temporaryNativeDesktopActive = false;
                 RestoreWidgetsHiddenByNativeToggle();
+                // 自研：先把自动隐藏还回去，再回到智能隐藏。
                 ApplyTaskbarAutoHideForIcons(false);
                 await ApplyTaskbarModeAsync();
+                StartupLog.Write("图标收回：任务栏回到智能隐藏");
             }
         }
         finally
@@ -446,9 +450,9 @@ public sealed partial class WidgetCoordinator
                 var iconsRestored = await _cleanDesktop.DisableAsync();
                 if (iconsRestored)
                 {
-                    // 自研：清爽桌面关掉，图标回来了，任务栏也回到用户自己选的模式。
-                    ApplyTaskbarAutoHideForIcons(true);
+                    // 自研：清爽桌面关掉，图标回来了，先让适配器退出智能隐藏再放开自动隐藏。
                     await ApplyTaskbarModeAsync();
+                    ApplyTaskbarAutoHideForIcons(true);
                 }
                 return iconsRestored
                     ? "桌面图标已恢复"
