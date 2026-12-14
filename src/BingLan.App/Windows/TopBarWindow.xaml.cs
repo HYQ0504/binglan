@@ -1470,6 +1470,15 @@ public sealed partial class TopBarWindow : Window
                 TopBarPerformanceStyle.Compact => Math.Min(200d, MeasureTextWidth("CPU 888%  ↓8888.8 MB/s")),
                 _ => Math.Min(360d, MeasureTextWidth("CPU 888%  内存 888%  ↑8888.8 MB/s ↓8888.8 MB/s"))
             };
+            // 拖拽钉住的宽度要在重建后继续生效：否则松手一重建就回落到自适应，
+            // 看起来像"拖了没反应"。
+            if (TopBarRules.EffectivePerformanceWidth(_state) is { } pinnedWidth)
+            {
+                text.MaxWidth = pinnedWidth;
+                text.Width = pinnedWidth;
+                text.TextAlignment = TextAlignment.Left;
+                _performanceReservedTextWidth = pinnedWidth;
+            }
         }
 
         FrameworkElement content = glyph is null ? text : CreateIconContent(glyph, text);
