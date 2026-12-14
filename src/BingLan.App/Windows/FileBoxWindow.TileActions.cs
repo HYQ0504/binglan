@@ -117,6 +117,9 @@ public partial class FileBoxWindow
 
     private void Undo_Click(object sender, RoutedEventArgs e) => UndoLast();
 
+    // 自研接线：在真实桌面建一个「新建文件夹 (n)」，只把它记进本盒，和资源管理器桌面右键新建一致。
+    private void NewDesktopFolder_Click(object sender, RoutedEventArgs e) => _ = CreateDesktopFolderAsync();
+
     private void FileTileContextMenu_Opened(object sender, RoutedEventArgs e)
     {
         if (sender is not System.Windows.Controls.ContextMenu { DataContext: FileTile tile } menu)

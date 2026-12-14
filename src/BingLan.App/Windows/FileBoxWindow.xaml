@@ -856,6 +856,7 @@
                                 </MenuItem>
                                 <Separator/>
                                 <MenuItem Header="新建文件收纳盒" Click="NewFileBox_Click"/>
+                <MenuItem Header="在桌面新建文件夹并加入本盒" Tag="AddContent" Click="NewDesktopFolder_Click"/>
                                 <MenuItem Header="框选新建文件收纳盒…" Click="MarqueeNewFileBox_Click"/>
                                 <MenuItem Header="新建文件夹收纳盒…" Click="NewFolderBox_Click"/>
                             </ContextMenu>
