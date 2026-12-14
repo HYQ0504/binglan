@@ -25,6 +25,7 @@ public sealed partial class WidgetCoordinator
     {
         private volatile bool _weatherInFlight;
         private bool _peripheralSourceStarted;
+        private PeripheralBatterySource? _peripheralActiveSource;
         private PeripheralBatteryService? _peripheralBattery;
         private Task? _peripheralRefresh;
         private CancellationTokenSource? _peripheralCancellation;
@@ -117,9 +118,10 @@ public sealed partial class WidgetCoordinator
 
             owner.StartPeripheralBatteryMonitoring();
 
-            // Peripheral battery reads only what Windows itself reports (Bluetooth and HID
-            // battery properties); vendor 2.4 GHz receivers are out of scope.
-            if (_peripheralSourceStarted && _peripheralBattery is not null)
+            // 数据源按设置选：BatteryHub（能读 2.4G 接收器，Windows 自己不报）、
+            // MyFinder 缓存，或 Windows 原生（蓝牙/HID）。
+            var source = settings.PeripheralBatterySource;
+            if (_peripheralSourceStarted && _peripheralBattery is not null && _peripheralActiveSource == source)
             {
                 return;
             }
@@ -127,8 +129,68 @@ public sealed partial class WidgetCoordinator
             StopPeripheralBatteryCore(stopMonitoring: false);
             _peripheralLastSnapshot = null;
             _peripheralSourceStarted = true;
+            _peripheralActiveSource = source;
+            _peripheralBattery = source switch
+            {
+                PeripheralBatterySource.BatteryHub =>
+                    CreateBatteryHubService(settings.BatteryHubExecutablePath)
+                    ?? CreateWindowsNativeService(),
+                PeripheralBatterySource.MyFinderCache => CreateMyFinderService(),
+                _ => CreateWindowsNativeService()
+            };
+        }
+
+        /// <summary>BatteryHub 命令行：能读到 2.4G 接收器上键盘/鼠标的电量。</summary>
+        private static PeripheralBatteryService? CreateBatteryHubService(string? executablePath)
+        {
+            if (BatteryHubCli.ResolveLocalExecutable(executablePath) is not { } localPath)
+            {
+                return null;
+            }
+
+            return PeripheralBatteryService.Create(async cancellationToken =>
+            {
+                string? json;
+                try
+                {
+                    json = await BatteryHubCli.ReadAsync(localPath, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+
+                if (string.IsNullOrWhiteSpace(json))
+                {
+                    return null;
+                }
+
+                try
+                {
+                    return PeripheralBatteryService.Parse(json, DateTimeOffset.Now);
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+            });
+        }
+
+        /// <summary>MyFinder 的无线设备电量缓存（没有 BatteryHub 时的替代源）。</summary>
+        private static PeripheralBatteryService CreateMyFinderService()
+        {
+            var reader = new MyFinderBatteryCacheReader();
+            return PeripheralBatteryService.Create(reader.ReadSnapshotAsync, isCachedSource: true);
+        }
+
+        private static PeripheralBatteryService CreateWindowsNativeService()
+        {
             var reader = new WindowsPeripheralBatteryReader();
-            _peripheralBattery = PeripheralBatteryService.Create(reader.ReadSnapshotAsync);
+            return PeripheralBatteryService.Create(reader.ReadSnapshotAsync);
         }
 
         public void StopPeripheralBattery()
