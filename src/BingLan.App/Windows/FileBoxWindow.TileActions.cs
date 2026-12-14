@@ -106,11 +106,22 @@ public partial class FileBoxWindow
         await ProbeTilesAsync([tile], loadMissingIcons: true, forceReloadIcon: true);
     }
 
+    private void Undo_Click(object sender, RoutedEventArgs e) => UndoLast();
+
     private void FileTileContextMenu_Opened(object sender, RoutedEventArgs e)
     {
         if (sender is not System.Windows.Controls.ContextMenu { DataContext: FileTile tile } menu)
         {
             return;
+        }
+
+        // 自研接线：撤销项要跟着撤销栈的深度变——没得撤就灰掉，有得撤就把下一步撤什么写在标题上。
+        if (menu.Items.OfType<FrameworkElement>().FirstOrDefault(element => Equals(element.Tag, "Undo"))
+            is System.Windows.Controls.MenuItem undoItem)
+        {
+            undoItem.IsEnabled = CanUndo;
+            undoItem.Header = NextUndoLabel is { Length: > 0 } undoLabel ? $"撤销：{undoLabel}" : "撤销";
+            undoItem.Visibility = IsUnclaimedDesktop ? Visibility.Collapsed : Visibility.Visible;
         }
 
         // Shell namespace entries never resolve to a real path, so relocating or revealing

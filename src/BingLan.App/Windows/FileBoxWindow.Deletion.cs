@@ -74,6 +74,7 @@ public partial class FileBoxWindow
         if (targetTab.Id == State.Id)
         {
             AnimateTileExit(tile);
+            PushUndoBarrier($"删除“{tile.Name}”");
             _items.Remove(tile);
             _selectedIds.Remove(tile.Mapping.Id);
         }
@@ -186,6 +187,7 @@ public partial class FileBoxWindow
 
         if (recycled > 0)
         {
+            PushUndoBarrier($"删除 {recycled} 项到回收站");
             if (targetTab.Id == State.Id)
             {
                 ClearSelection();

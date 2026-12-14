@@ -31,6 +31,13 @@ public partial class FileBoxWindow
                 .ToList()
             : new List<FileTile> { tile };
 
+        // 自研接线：先在盒内按「手机桌面整理图标」的方式跟手拖动，邻居让位、松手滑进格子；
+        // 拖出盒子（别的盒子 / 资源管理器 / Dock）时才由 InternalDrag 交回系统拖放。
+        if (TryBeginPointerDrag(button, tile, draggedTiles))
+        {
+            return;
+        }
+
         var externalPaths = draggedTiles
             .Where(item => !item.IsShellEntry && !item.IsMissing)
             .Select(item => item.Path)

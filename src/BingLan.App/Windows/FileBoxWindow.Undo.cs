@@ -61,6 +61,10 @@ public partial class FileBoxWindow
 
     internal bool CanUndo => _undoHistory.Count > 0;
 
+    /// <summary>下一步能撤销什么，给右键菜单的「撤销：xxx」用；栈顶是删除屏障时没有可撤项。</summary>
+    internal string? NextUndoLabel =>
+        _undoHistory.Count > 0 && !_undoHistory[^1].Barrier ? _undoHistory[^1].Label : null;
+
     internal void ClearUndoHistory() => _undoHistory.Clear();
 
     internal void UndoLast()

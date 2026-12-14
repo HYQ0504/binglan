@@ -199,6 +199,8 @@ public partial class FileBoxWindow
             other.CaptureState();
         }
         OriginalFileRenameRules.RewritePaths(AllBoxStates(), oldPath, newPath);
+        // 改名动的是磁盘上的文件，撤销栈只认映射快照，这里插屏障，免得 Ctrl+Z 把映射指回旧路径。
+        PushUndoBarrier($"重命名原文件“{Path.GetFileName(newPath)}”");
         foreach (var other in others)
         {
             other.ReloadAfterOriginalRename();
@@ -222,11 +224,16 @@ public partial class FileBoxWindow
 
     internal void RenameMapping(FileTile tile, string displayName)
     {
+        PushUndo($"修改显示名称为“{displayName}”");
         CaptureState();
         if (FileMappingService.Rename(State, tile.Mapping.Id, displayName))
         {
             tile.RefreshName();
             NotifyStateChanged();
+        }
+        else
+        {
+            DropLastUndo();
         }
     }
 
@@ -268,6 +275,8 @@ public partial class FileBoxWindow
 
     internal void TransferMapping(FileTile tile, FileBoxWindow target)
     {
+        // 跨盒转移会同时改两个盒子的映射，单盒撤销快照复原不了，插屏障。
+        PushUndoBarrier($"移到其他收纳盒“{tile.Name}”");
         CaptureState();
         target.CaptureState();
         if (!FileMappingService.Transfer(State, target.State, tile.Mapping.Id))

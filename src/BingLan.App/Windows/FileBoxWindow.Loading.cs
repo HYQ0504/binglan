@@ -436,6 +436,13 @@ public partial class FileBoxWindow
 
     private async Task ApplySort(FileMappingSortMode mode)
     {
+        PushUndo(mode switch
+        {
+            FileMappingSortMode.Manual => "手动排序",
+            FileMappingSortMode.Name => "按名称排序",
+            FileMappingSortMode.Type => "按类型排序",
+            _ => "按修改时间排序"
+        });
         CaptureState();
         var box = State;
         if (mode is not (FileMappingSortMode.Type or FileMappingSortMode.Modified))

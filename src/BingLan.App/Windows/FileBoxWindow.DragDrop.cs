@@ -164,12 +164,17 @@ public partial class FileBoxWindow
 
     private void ReorderMappings(Guid[] mappingIds, Guid targetId, bool after)
     {
+        PushUndo("调整顺序");
         CaptureState();
         if (FileMappingService.Reorder(State, mappingIds, targetId, after))
         {
             _pendingSorts.Remove(State.Id);
             ReloadItems();
             NotifyStateChanged();
+        }
+        else
+        {
+            DropLastUndo();
         }
     }
 }

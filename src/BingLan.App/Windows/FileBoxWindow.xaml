@@ -89,7 +89,9 @@
         <ContextMenu x:Key="FileTileContextMenu"
                      DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"
                      Opened="FileTileContextMenu_Opened">
-            <MenuItem Header="打开" Click="OpenFile_Click"/>
+            <MenuItem Header="撤销" Tag="Undo" InputGestureText="Ctrl+Z" Click="Undo_Click"/>
+        <Separator Tag="Undo"/>
+        <MenuItem Header="打开" Click="OpenFile_Click"/>
 <MenuItem Header="打开方式…" Tag="OpenWith">
                 <MenuItem Header="选择其他应用…" Tag="OpenWithMore"/>
             </MenuItem>

@@ -978,6 +978,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
         AnimateTileExit(tile);
+        PushUndo($"从收纳盒移除“{tile.Name}”");
         _items.Remove(tile);
         _selectedIds.Remove(tile.Mapping.Id);
         FileMappingService.Remove(State, tile.Mapping.Id);
@@ -1002,6 +1003,17 @@ public partial class FileBoxWindow : WidgetWindowBase
     {
         if (IsTitleEditing)
         {
+            return;
+        }
+
+        // 自研接线：Ctrl+Z 撤销盒内的映射级改动（移除、粘贴、排序、上下移动、改名、拖拽重排）。
+        // 焦点在筛选框等文本框里时把 Ctrl+Z 让给文本框自己。
+        if (e.Key == Key.Z
+            && Keyboard.Modifiers == ModifierKeys.Control
+            && Keyboard.FocusedElement is not System.Windows.Controls.TextBox)
+        {
+            e.Handled = true;
+            UndoLast();
             return;
         }
 
@@ -1069,6 +1081,7 @@ public partial class FileBoxWindow : WidgetWindowBase
             if (clipboardPaths is { Length: > 0 })
             {
                 e.Handled = true;
+                PushUndo("粘贴");
                 await AddMappingsWithStatusAsync(clipboardPaths);
                 return;
             }
@@ -1156,12 +1169,14 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
 
+        PushUndo($"从收纳盒移除 {selected.Count} 项");
         foreach (var tile in selected)
         {
             AnimateTileExit(tile);
             _items.Remove(tile);
             FileMappingService.Remove(State, tile.Mapping.Id);
         }
+
         ClearSelection();
         CaptureState();
         RefreshCount();
@@ -1276,9 +1291,12 @@ public partial class FileBoxWindow : WidgetWindowBase
             return;
         }
 
+        PushUndo(offset < 0 ? "上移" : "下移");
         CaptureState();
         if (!FileMappingService.Move(State, tile.Mapping.Id, offset))
         {
+            // 已经在顶/已经在底，什么都没动，这条撤销项要撤掉。
+            DropLastUndo();
             return;
         }
 
