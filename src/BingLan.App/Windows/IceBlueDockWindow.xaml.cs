@@ -260,6 +260,9 @@ public partial class IceBlueDockWindow : Window
             if (!_closing && handle != 0)
             {
                 RecordMinimizedWindow(handle);
+                // 自研接线：窗口自己最小化（标题栏按钮、Win+D）时，图标把窗口「接住」抖一下。
+                // 从 Dock 发起的那次最小化会先飞到图标上，走 _flightHandle 去重。
+                PlayMinimizeReceived(handle);
             }
         };
         // The poll cannot catch the maximize click itself; the accessibility event

@@ -129,7 +129,9 @@ public partial class IceBlueDockWindow
                 preferredMinimizedHandle: ResolvePreferredMinimizedHandle(item.Group),
                 cancellationToken: cancellationToken,
                 elevatedHelper: ElevatedHelper,
-                allowElevatedWindowControl: _state.AllowElevatedWindowControl);
+                allowElevatedWindowControl: _state.AllowElevatedWindowControl,
+                // 自研接线：点 Dock 图标把窗口收起来时，先画一张从窗口飞向图标的卡片。
+                onMinimizing: handle => BeginMinimizeFlight(handle, FindPartsForItem(_itemButtons, item)));
             if (!IsInvocationCurrent(generation))
             {
                 return;
@@ -158,7 +160,8 @@ public partial class IceBlueDockWindow
                     preferredMinimizedHandle: ResolvePreferredMinimizedHandle(refreshedGroup),
                     cancellationToken: cancellationToken,
                     elevatedHelper: ElevatedHelper,
-                    allowElevatedWindowControl: _state.AllowElevatedWindowControl);
+                    allowElevatedWindowControl: _state.AllowElevatedWindowControl,
+                    onMinimizing: handle => BeginMinimizeFlight(handle, FindPartsForItem(_itemButtons, item)));
                 RefreshWindows();
                 if (!IsInvocationCurrent(generation))
                 {
