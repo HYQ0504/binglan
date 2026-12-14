@@ -265,6 +265,9 @@ public sealed partial class WidgetCoordinator
             }
         }
         ScheduleSave();
+        // 自研：开机先把「任务栏是否需要临时常显」跟当前桌面图标状态对齐一次，
+        // 上次被强杀留下的标记也在这里被还回去。
+        RunShellStep("任务栏随桌面图标联动", () => ApplyTaskbarAutoHideForIcons(!_state.CleanDesktopEnabled));
         if (_isHostUnexpectedlyElevated && !_interactiveQa)
         {
             _balloonClicked = () => OpenSettings("General");

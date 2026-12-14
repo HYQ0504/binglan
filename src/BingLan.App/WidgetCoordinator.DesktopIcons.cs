@@ -202,6 +202,9 @@ public sealed partial class WidgetCoordinator
                 }
                 _widgetsHiddenByNativeToggle = hidWidgets;
                 _nativeToggleVersion = _desktopToggleVersion;
+                // 自研：临时看图标时任务栏也要跟着回来（系统自动隐藏临时关掉，再重算模式）。
+                ApplyTaskbarAutoHideForIcons(true);
+                await ApplyTaskbarModeAsync();
             }
             else
             {
@@ -212,6 +215,8 @@ public sealed partial class WidgetCoordinator
                 }
                 _temporaryNativeDesktopActive = false;
                 RestoreWidgetsHiddenByNativeToggle();
+                ApplyTaskbarAutoHideForIcons(false);
+                await ApplyTaskbarModeAsync();
             }
         }
         finally
@@ -229,6 +234,12 @@ public sealed partial class WidgetCoordinator
             ToggleDesktop();
         }
         _widgetsHiddenByNativeToggle = false;
+        // Dock 不在 _windows 里，组件回来了它得自己再走一遍显示流程。
+        if (!_desktopHidden)
+        {
+            _dock.SetDesktopWidgetsHidden(false);
+            _dock.Apply();
+        }
         SyncUnclaimedDesktopWindow();
     }
 
@@ -432,7 +443,14 @@ public sealed partial class WidgetCoordinator
                 SetCleanDesktopPreference(false);
                 SyncGlobalHotkeys();
                 ScheduleSave();
-                return await _cleanDesktop.DisableAsync()
+                var iconsRestored = await _cleanDesktop.DisableAsync();
+                if (iconsRestored)
+                {
+                    // 自研：清爽桌面关掉，图标回来了，任务栏也回到用户自己选的模式。
+                    ApplyTaskbarAutoHideForIcons(true);
+                    await ApplyTaskbarModeAsync();
+                }
+                return iconsRestored
                     ? "桌面图标已恢复"
                     : "桌面图标未能恢复，可点“重新恢复”再试";
             }
@@ -455,6 +473,12 @@ public sealed partial class WidgetCoordinator
             // A successful turn-on either recorded visible icons or found them hidden with
             // a known history, so the original state is known again from here on.
             _cleanDesktopRecovered |= problem.Length == 0;
+            if (problem.Length == 0)
+            {
+                // 自研：图标藏起来了，任务栏一并收掉（与「完全隐藏」同一套接管）。
+                ApplyTaskbarAutoHideForIcons(false);
+                await ApplyTaskbarModeAsync();
+            }
             _ = SyncDesktopDoubleClickWatcher();
             ScheduleSave();
             return problem.Length == 0

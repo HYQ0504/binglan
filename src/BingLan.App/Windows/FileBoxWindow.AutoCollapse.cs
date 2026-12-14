@@ -122,6 +122,8 @@ public partial class FileBoxWindow
             }
             menu.Opened += (_, _) =>
             {
+                // 自研：菜单挂在卡片窗口上，卡片在置顶带时普通弹出的菜单会被压在卡片下面。
+                KeepContextMenuAboveCard(menu);
                 RefreshAutoCollapseTimer();
                 RefreshHoverExpandTimer();
                 RefreshHoverRevealState();
@@ -129,6 +131,7 @@ public partial class FileBoxWindow
             };
             menu.Closed += (_, _) =>
             {
+                ReleaseContextMenuTopmost();
                 RefreshAutoCollapseTimer();
                 RefreshHoverExpandTimer();
                 RefreshHoverRevealState();
