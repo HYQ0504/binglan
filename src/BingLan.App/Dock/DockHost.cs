@@ -21,6 +21,7 @@ internal sealed class DockHost : IDisposable
     private readonly ElevatedWindowHelperClient _elevatedHelper = new();
     private bool _lastAllowElevatedWindowControl;
     private bool _suppressed;
+    private bool _desktopIconsSuppressed;
     private bool _sessionLocked;
 
     internal DockHost(
@@ -154,6 +155,21 @@ internal sealed class DockHost : IDisposable
         Apply();
     }
 
+    /// <summary>
+    /// Desktop icons are showing, so Windows owns the desktop: close every dock window
+    /// and restore the reserved strip. Kept separate from <see cref="SetSuppressed"/> so
+    /// game mode and this rule cannot cancel each other out.
+    /// </summary>
+    internal void SetDesktopIconsSuppressed(bool suppressed)
+    {
+        if (_desktopIconsSuppressed == suppressed)
+        {
+            return;
+        }
+        _desktopIconsSuppressed = suppressed;
+        Apply();
+    }
+
     /// <summary>桌面组件被收起/恢复时，让每个 Dock 窗口跟着藏起来或允许再出现。</summary>
     internal void SetDesktopWidgetsHidden(bool hidden)
     {
@@ -179,7 +195,7 @@ internal sealed class DockHost : IDisposable
     private void ApplyWindows()
     {
         SyncElevatedHelperPolicy();
-        if (_suppressed)
+        if (_suppressed || _desktopIconsSuppressed)
         {
             Close();
             return;

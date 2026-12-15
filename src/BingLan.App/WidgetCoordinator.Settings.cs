@@ -580,6 +580,8 @@ public sealed partial class WidgetCoordinator
     private void ApplyDock()
     {
         ApplyItemSurface();
+        SyncTopBarDesktopIconsWatcher();
+        SyncDockDesktopIconsSuppression();
         _dock.Apply();
         RefreshInformationCardVisibility();
         NotifyMultiScreenUiChanged();

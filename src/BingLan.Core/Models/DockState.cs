@@ -205,6 +205,15 @@ public sealed class DockState
 
     public double? HiddenHandleTopDip { get; set; }
 
+    /// <summary>
+    /// Whether the dock steps aside entirely while Windows desktop icons are showing
+    /// (the tidy-desktop mode is off, or the user double-clicked the desktop to bring
+    /// the icons back). On by default, mirroring the top bar's equivalent switch.
+    /// Windows owns the desktop again in that state, so the dock would otherwise sit
+    /// on top of the icon grid with nothing to explain why it is still there.
+    /// </summary>
+    public bool HideWhenDesktopIconsVisible { get; set; } = true;
+
     /// <summary>Whether the dock takes its colours from the card material.</summary>
     public bool FollowCardLook { get; set; } = true;
 

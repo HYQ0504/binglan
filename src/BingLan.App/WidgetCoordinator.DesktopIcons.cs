@@ -11,6 +11,14 @@ public sealed partial class WidgetCoordinator
     private bool HasEnabledTopBarTarget() =>
         _state.TopBar.IsEnabled || _topBar.HasConfiguredTargets();
 
+    /// <summary>顶栏自己的"图标显示时收起"开关（含是否真有顶栏目标）。</summary>
+    private bool TopBarHidesForDesktopIcons =>
+        HasEnabledTopBarTarget() && _state.TopBar.HideWhenDesktopIconsVisible;
+
+    /// <summary>Dock 独立的"图标显示时收起"开关，默认开启。</summary>
+    private bool DockHidesForDesktopIcons =>
+        _state.Dock.IsEnabled && _state.Dock.HideWhenDesktopIconsVisible;
+
     private bool _hideTopBarForDesktopIcons;
 
     private (bool SuppressTopBar, bool PauseFullHide) DesktopIconsBarPlan =>
@@ -21,8 +29,7 @@ public sealed partial class WidgetCoordinator
     {
         if (!_isExiting
             && !_exitRequested
-            && HasEnabledTopBarTarget()
-            && _state.TopBar.HideWhenDesktopIconsVisible)
+            && (TopBarHidesForDesktopIcons || DockHidesForDesktopIcons))
         {
             _desktopIconsWatcher.Start();
         }
@@ -37,12 +44,14 @@ public sealed partial class WidgetCoordinator
         _desktopIconsSyncVersion++;
         _desktopIconsConsecutiveUnknowns = 0;
         SetDesktopIconsHideRequest(false);
+        SyncDockDesktopIconsSuppression();
     }
 
     private void SetDesktopIconsHideRequest(bool requested)
     {
         if (_hideTopBarForDesktopIcons == requested) return;
         _hideTopBarForDesktopIcons = requested;
+        SyncDockDesktopIconsSuppression();
         if (DesktopIconsBarPlan.PauseFullHide)
         {
             // Restore through the same gate as a mode change. Keep the top bar until recovery succeeds.
@@ -57,8 +66,13 @@ public sealed partial class WidgetCoordinator
         SyncTaskbarWithTopBar();
     }
 
+    /// <summary>图标显示时把 Dock 整体收掉（连贴边把手一起），回到清爽桌面立刻恢复。</summary>
+    private void SyncDockDesktopIconsSuppression() =>
+        _dock.SetDesktopIconsSuppressed(DockHidesForDesktopIcons && _hideTopBarForDesktopIcons);
+
     private void ReconcileDesktopIconsSuppression()
     {
+        SyncDockDesktopIconsSuppression();
         var wasSuppressed = _topBar.IsSuppressed;
         _topBar.SetSuppressed(TopBarSuppressionReason.DesktopIconsVisible, DesktopIconsBarPlan.SuppressTopBar);
         if (_topBar.IsSuppressed != wasSuppressed)
@@ -78,7 +92,7 @@ public sealed partial class WidgetCoordinator
 
         SyncTopBarDesktopIconsWatcher();
 
-        if (!HasEnabledTopBarTarget() || !_state.TopBar.HideWhenDesktopIconsVisible)
+        if (!TopBarHidesForDesktopIcons && !DockHidesForDesktopIcons)
         {
             ClearTopBarDesktopIconsSuppression();
             return;
@@ -127,7 +141,7 @@ public sealed partial class WidgetCoordinator
             observed,
             _desktopIconsConsecutiveUnknowns);
         var requested = TopBarVisibilityRules.ShouldHideForDesktopIcons(
-            hideWhenDesktopIconsVisible: HasEnabledTopBarTarget() && _state.TopBar.HideWhenDesktopIconsVisible,
+            hideWhenDesktopIconsVisible: TopBarHidesForDesktopIcons || DockHidesForDesktopIcons,
             observedVisibility: observed,
             previouslyRequested: _hideTopBarForDesktopIcons,
             consecutiveUnknownCount: _desktopIconsConsecutiveUnknowns);
