@@ -70,6 +70,16 @@ public partial class IceBlueDockWindow
             return false;
         }
 
+        // 窗口已经最小化时，GetWindowRect 会返回 -32000 那套「挪到屏幕外」的坐标
+        // （标题栏最小化、Win+D 都是先最小化再发通知），这时源矩形是垃圾值，
+        // 硬飞会算出一个四五万像素大的飞行窗口，画面跑到屏幕中间乱缩。
+        // 这种情况不飞，交给调用方的图标接收动画。
+        if (rect.Left <= -20000 || rect.Top <= -20000
+            || rect.Right - rect.Left < 40 || rect.Bottom - rect.Top < 40)
+        {
+            return false;
+        }
+
         // The flight is drawn in the dock monitor's scale; a window on another monitor
         // only gets the icon's receive nudge.
         if (!IsOnDockMonitor(handle))
@@ -95,6 +105,16 @@ public partial class IceBlueDockWindow
             // 防止它因为别的原因被重新打开时和自绘动画叠影。
             SystemAnimationGate.Suppress();
         }
+
+        // 再加上窗口级的一道保险：系统那个全局开关在「让 Windows 选择视觉效果」的机器上
+        // 关不住，DWM 仍会把窗口缩向底部任务栏按钮，和这里的飞行叠成两个残影。
+        // DWMWA_TRANSITIONS_FORCEDISABLED 只作用于这一个窗口，比较安全。
+        var disableTransitions = 1;
+        _ = DockNativeMethods.DwmSetWindowAttribute(
+            handle,
+            DockNativeMethods.DwmwaTransitionsForceDisabled,
+            ref disableTransitions,
+            sizeof(int));
 
         // 起点用窗口自己的画面，整窗缩向 Dock 图标——和 Windows 缩向任务栏按钮同一个观感。
         // 抓不到（受保护内容、GPU 独占的窗口）才退回应用图标卡片。

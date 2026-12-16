@@ -573,4 +573,14 @@ internal static class DockNativeMethods
         uint param,
         nint value,
         uint winIni);
+
+    /// <summary>
+    /// "<c>DWMWA_TRANSITIONS_FORCEDISABLED</c>"＝3。窗口级的 DWM 过渡开关：置 1 之后这个窗口
+    /// 的最小化/最大化不再走 DWM 自己的动画。系统那个全局开关在部分 Win11 配置下关不掉
+    /// （<c>VisualFXSetting=1</c> 会覆盖 <c>SPI_SETANIMATION</c>），只能逐个窗口禁。
+    /// </summary>
+    internal const int DwmwaTransitionsForceDisabled = 3;
+
+    [DllImport("dwmapi.dll")]
+    internal static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
 }

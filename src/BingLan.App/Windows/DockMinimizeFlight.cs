@@ -144,6 +144,13 @@ internal sealed class DockMinimizeFlight : Window
         var right = Math.Max(source.Right, target.Right) + OuterMarginPixels;
         var bottom = Math.Max(source.Bottom, target.Bottom) + OuterMarginPixels;
 
+        // 防御：万一拿到的是「最小化后挪到屏幕外」的坐标，宁可不飞也不要开一个几万像素的窗口。
+        if (right - left > 12000 || bottom - top > 12000)
+        {
+            arrived?.Invoke();
+            return;
+        }
+
         var sourceCenterX = (source.Left + source.Right) / 2d;
         var sourceCenterY = (source.Top + source.Bottom) / 2d;
         var targetCenterX = (target.Left + target.Right) / 2d;
@@ -183,6 +190,11 @@ internal sealed class DockMinimizeFlight : Window
             MaxTravelMilliseconds));
 
         var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+        Services.StartupLog.Write(
+            $"最小化飞行 源=({source.Left},{source.Top})-({source.Right},{source.Bottom}) " +
+            $"目标=({target.Left},{target.Top})-({target.Right},{target.Bottom}) " +
+            $"位移=({moveX:F0},{moveY:F0})dip 时长={duration.TotalMilliseconds:F0}ms dpi={dpi:F0} scale={scale:F2} " +
+            $"飞行窗=({left},{top})-({right},{bottom})");
         var storyboard = new Storyboard();
         storyboard.Children.Add(AnimateTo(flight._translate, TranslateTransform.XProperty, 0d, moveX, duration, ease));
         storyboard.Children.Add(AnimateTo(flight._translate, TranslateTransform.YProperty, 0d, moveY, duration, ease));
