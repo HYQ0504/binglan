@@ -38,6 +38,15 @@ internal sealed class DockMinimizeFlight : Window
     // 中段最窄时收掉多少：1 就是完全收成一点。留一点余量，收尾才不会变成一条线。
     private const double MaxPinch = 0.9;
 
+    /// <summary>动画风格。Genie 是漏斗变形，ScaleFade 是等比缩放加淡出。</summary>
+    private enum FlightStyle
+    {
+        Genie,
+        ScaleFade
+    }
+
+    private const FlightStyle Style = FlightStyle.ScaleFade;
+
     private readonly Canvas _canvas = new();
     private readonly Path _shape = new();
     private readonly ImageBrush _brush = new() { Stretch = Stretch.Fill };
@@ -204,33 +213,51 @@ internal sealed class DockMinimizeFlight : Window
 
             frames++;
             var eased = StartupProgress + ((1d - StartupProgress) * ease.Ease(progress));
-            var fast = eased;
-            var slow = Math.Pow(eased, 1.25);
-            var pinch = Math.Sin(eased * Math.PI) * MaxPinch;
 
             Rect bounds;
             Geometry shape;
-            if (horizontal)
+            if (Style == FlightStyle.Genie)
             {
-                var left = Lerp(startLeft, target.Left, tipAtFarSide ? slow : fast);
-                var right = Lerp(startRight, target.Right, tipAtFarSide ? fast : slow);
+                var fast = eased;
+                var slow = Math.Pow(eased, 1.25);
+                var pinch = Math.Sin(eased * Math.PI) * MaxPinch;
+
+                if (horizontal)
+                {
+                    var left = Lerp(startLeft, target.Left, tipAtFarSide ? slow : fast);
+                    var right = Lerp(startRight, target.Right, tipAtFarSide ? fast : slow);
+                    var top = Lerp(startTop, target.Top, eased);
+                    var bottom = Lerp(startBottom, target.Bottom, eased);
+
+                    bounds = MakeBounds(left, right, top, bottom);
+                    var midY = Lerp((top + bottom) / 2d, targetCenterY, pinch);
+                    shape = BuildHorizontalFunnel(bounds, left, right, top, bottom, midY, pinch, tipAtFarSide);
+                }
+                else
+                {
+                    var top = Lerp(startTop, target.Top, tipAtFarSide ? fast : slow);
+                    var bottom = Lerp(startBottom, target.Bottom, tipAtFarSide ? slow : fast);
+                    var left = Lerp(startLeft, target.Left, eased);
+                    var right = Lerp(startRight, target.Right, eased);
+
+                    bounds = MakeBounds(left, right, top, bottom);
+                    var midX = Lerp((left + right) / 2d, targetCenterX, pinch);
+                    shape = BuildVerticalFunnel(bounds, left, right, top, bottom, midX, pinch, tipAtFarSide);
+                }
+            }
+            else
+            {
+                // 等比缩放加淡出：四条边同一个进度，形状始终是圆角矩形，只是越来越小、越来越淡。
+                // 没有任何几何变形，所以每一帧的绘制成本都一样低，也最容易做得干净。
+                var left = Lerp(startLeft, target.Left, eased);
+                var right = Lerp(startRight, target.Right, eased);
                 var top = Lerp(startTop, target.Top, eased);
                 var bottom = Lerp(startBottom, target.Bottom, eased);
 
                 bounds = MakeBounds(left, right, top, bottom);
-                var midY = Lerp((top + bottom) / 2d, targetCenterY, pinch);
-                shape = BuildHorizontalFunnel(bounds, left, right, top, bottom, midY, pinch, tipAtFarSide);
-            }
-            else
-            {
-                var top = Lerp(startTop, target.Top, tipAtFarSide ? fast : slow);
-                var bottom = Lerp(startBottom, target.Bottom, tipAtFarSide ? slow : fast);
-                var left = Lerp(startLeft, target.Left, eased);
-                var right = Lerp(startRight, target.Right, eased);
-
-                bounds = MakeBounds(left, right, top, bottom);
-                var midX = Lerp((left + right) / 2d, targetCenterX, pinch);
-                shape = BuildVerticalFunnel(bounds, left, right, top, bottom, midX, pinch, tipAtFarSide);
+                var radius = Math.Min(12d, Math.Min(bounds.Width, bounds.Height) / 4d);
+                shape = BuildRoundedRect(bounds, radius);
+                flight._shape.Opacity = 1d - (0.55d * eased);
             }
 
             NativeMethods.SetWindowPos(
@@ -270,6 +297,16 @@ internal sealed class DockMinimizeFlight : Window
         Math.Min(top, bottom),
         Math.Max(1d, Math.Abs(right - left)),
         Math.Max(1d, Math.Abs(bottom - top)));
+
+    private static Geometry BuildRoundedRect(Rect bounds, double radius)
+    {
+        var geometry = new RectangleGeometry(
+            new Rect(0, 0, Math.Max(1d, bounds.Width), Math.Max(1d, bounds.Height)),
+            radius,
+            radius);
+        geometry.Freeze();
+        return geometry;
+    }
 
     /// <summary>
     /// 横向飞行的漏斗：靠 Dock 的那条边收成一点，另一条边保持整高，上下两条边用贝塞尔连起来，
