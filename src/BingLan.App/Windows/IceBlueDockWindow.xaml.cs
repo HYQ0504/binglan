@@ -635,8 +635,16 @@ public partial class IceBlueDockWindow : Window
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
         _handle = new WindowInteropHelper(this).Handle;
-        // 最小化动画由 Dock 自己画，先把 Windows 自带的那套关掉（退出时还原）。
-        MinimizeAnimationPolicy.TakeOver();
+        // 只有自绘飞行开着的时候才需要关掉 Windows 自带的那套；关掉自绘就把它还回去，
+        // 最小化重新走系统的「缩向任务栏按钮」。
+        if (CustomMinimizeAnimationEnabled)
+        {
+            MinimizeAnimationPolicy.TakeOver();
+        }
+        else
+        {
+            MinimizeAnimationPolicy.Release();
+        }
         var style = (long)NativeMethods.GetWindowLongPtr(_handle, NativeMethods.GwlExStyle);
         NativeMethods.SetWindowLongPtr(
             _handle,

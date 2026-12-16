@@ -23,6 +23,10 @@ public partial class IceBlueDockWindow
     private nint _lastFlightHandle;
     private long _lastFlightTicks;
 
+    // 自研最小化飞行开关。关掉之后最小化完全交回 Windows：系统自己把窗口缩向任务栏按钮，
+// Dock 这边只保留「图标被接住时弹一下」的反馈，不做任何自绘动画。
+    private const bool CustomMinimizeAnimationEnabled = false;
+
     // 同一次最小化会走两条路径：Dock 自己先让窗口飞走，窗口随后真正最小化，窗口监视器再报一次
     // 「最小化」。两条路之间隔着一整个动画时长，_flightHandle 那时早就清掉了，于是同一个窗口
     // 会在 0.7 秒后再飞一遍——日志里能清楚看到同一个窗口连飞两三次。这里按 handle 记一个冷却窗，
@@ -54,7 +58,7 @@ public partial class IceBlueDockWindow
     /// </summary>
     private void BeginMinimizeFlight(nint handle, DockButtonParts? parts)
     {
-        if (parts is null)
+        if (!CustomMinimizeAnimationEnabled || parts is null)
         {
             return;
         }
@@ -68,6 +72,11 @@ public partial class IceBlueDockWindow
     /// </summary>
     private bool TryFlyToIcon(nint handle, DockButtonParts parts, bool suppressSystemAnimation)
     {
+        if (!CustomMinimizeAnimationEnabled)
+        {
+            return false;
+        }
+
         if (handle == 0 || _closing || Motion == MotionLevel.Off)
         {
             return false;
