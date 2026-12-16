@@ -71,7 +71,7 @@ internal static class DockWindowCapture
                     Int32Rect.Empty,
                     BitmapSizeOptions.FromEmptyOptions());
                 full.Freeze();
-                shot = Downscale(full, maxSide);
+                shot = Downscale(TrimBlackBorder(full), maxSide);
             }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -88,6 +88,100 @@ internal static class DockWindowCapture
         }
 
         return shot;
+    }
+
+    /// <summary>
+    /// 裁掉 PrintWindow 留下的纯黑边。Qt 系的无边框窗口（微信 4.x、QQ NT 一类）外面有一圈
+    /// 不可见的拉伸手柄，PrintWindow 只画客户区，这圈手柄就留成位图初始的黑色——整窗缩小的
+    /// 时候看着就是「外面套了个黑框」。四边连续全黑的几行几列直接切掉即可，判定阈值压得很低，
+    /// 正常的深色界面不会被误裁。
+    /// </summary>
+    private static BitmapSource TrimBlackBorder(BitmapSource source, int limit = 48)
+    {
+        var width = source.PixelWidth;
+        var height = source.PixelHeight;
+        if (width < 64 || height < 64)
+        {
+            return source;
+        }
+
+        var stride = width * 4;
+        var buffer = new byte[stride * height];
+        try
+        {
+            source.CopyPixels(buffer, stride, 0);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return source;
+        }
+
+        var top = 0;
+        while (top < limit && IsDarkRow(buffer, stride, width, top))
+        {
+            top++;
+        }
+
+        var bottom = 0;
+        while (bottom < limit && IsDarkRow(buffer, stride, width, height - 1 - bottom))
+        {
+            bottom++;
+        }
+
+        var left = 0;
+        while (left < limit && IsDarkColumn(buffer, stride, height, left))
+        {
+            left++;
+        }
+
+        var right = 0;
+        while (right < limit && IsDarkColumn(buffer, stride, height, width - 1 - right))
+        {
+            right++;
+        }
+
+        // 三个条件都满足才动手：确实有黑边、四边都还在上限内、裁完还剩得下一块像样的画面。
+        if ((top | bottom | left | right) == 0
+            || top >= limit || bottom >= limit || left >= limit || right >= limit)
+        {
+            return source;
+        }
+
+        var cropped = new CroppedBitmap(
+            source,
+            new Int32Rect(left, top, width - left - right, height - top - bottom));
+        cropped.Freeze();
+        return cropped;
+    }
+
+    private static bool IsDarkRow(byte[] buffer, int stride, int width, int y)
+    {
+        long sum = 0;
+        var samples = 0;
+        var offset = y * stride;
+        for (var x = 0; x < width; x += 4)
+        {
+            var i = offset + (x * 4);
+            sum += buffer[i] + buffer[i + 1] + buffer[i + 2];
+            samples += 3;
+        }
+
+        return samples > 0 && sum / (double)samples < 6d;
+    }
+
+    private static bool IsDarkColumn(byte[] buffer, int stride, int height, int x)
+    {
+        long sum = 0;
+        var samples = 0;
+        var columnOffset = x * 4;
+        for (var y = 0; y < height; y += 4)
+        {
+            var i = (y * stride) + columnOffset;
+            sum += buffer[i] + buffer[i + 1] + buffer[i + 2];
+            samples += 3;
+        }
+
+        return samples > 0 && sum / (double)samples < 6d;
     }
 
     private static BitmapSource Downscale(BitmapSource source, int maxSide)

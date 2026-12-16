@@ -153,6 +153,12 @@ internal sealed class DockMinimizeFlight : Window
         };
         flight._chip.Width = chipWidthDip;
         flight._chip.Height = chipHeightDip;
+        // Border 的 CornerRadius 只管自己的底和边，不会裁子元素（Image 还是贴成方角），
+        // 有些窗口圆角外抓出来是黑的，缩小看就是个黑角，所以这里用几何裁剪硬裁一遍。
+        flight._chip.Clip = new RectangleGeometry(
+            new Rect(0, 0, chipWidthDip, chipHeightDip),
+            fromShot ? 10d : 6d,
+            fromShot ? 10d : 6d);
         Canvas.SetLeft(flight._chip, 0);
         Canvas.SetTop(flight._chip, 0);
 
