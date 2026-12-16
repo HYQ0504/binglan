@@ -37,6 +37,10 @@ internal sealed class DockMinimizeFlight : Window
     private readonly ScaleTransform _scale = new(1, 1);
     private bool _arrived;
 
+    // 同一时刻只留一块飞行窗。快速连点几个图标时，前一块还没落地就再开一块，两个分层窗口
+    // 各自每帧上传，卡顿会翻倍；新的一次直接接管，旧的立刻收场。
+    private static DockMinimizeFlight? _current;
+
     private DockMinimizeFlight(ImageSource? image, bool plain)
     {
         WindowStyle = WindowStyle.None;
@@ -151,6 +155,8 @@ internal sealed class DockMinimizeFlight : Window
             Width = chipWidthDip,
             Height = chipHeightDip
         };
+        _current?.Abort();
+        _current = flight;
         flight._chip.Width = chipWidthDip;
         flight._chip.Height = chipHeightDip;
         // Border 的 CornerRadius 只管自己的底和边，不会裁子元素（Image 还是贴成方角），
@@ -250,6 +256,14 @@ internal sealed class DockMinimizeFlight : Window
         };
     }
 
+    private void Abort()
+    {
+        if (!_arrived)
+        {
+            Close();
+        }
+    }
+
     private void Arrive(Action? arrived)
     {
         if (_arrived)
@@ -258,6 +272,11 @@ internal sealed class DockMinimizeFlight : Window
         }
 
         _arrived = true;
+        if (ReferenceEquals(_current, this))
+        {
+            _current = null;
+        }
+
         arrived?.Invoke();
         Close();
     }

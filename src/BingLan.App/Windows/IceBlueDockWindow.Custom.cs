@@ -20,6 +20,14 @@ public partial class IceBlueDockWindow
 {
     private bool _desktopWidgetsHidden;
     private nint _flightHandle;
+    private nint _lastFlightHandle;
+    private long _lastFlightTicks;
+
+    // 同一次最小化会走两条路径：Dock 自己先让窗口飞走，窗口随后真正最小化，窗口监视器再报一次
+    // 「最小化」。两条路之间隔着一整个动画时长，_flightHandle 那时早就清掉了，于是同一个窗口
+    // 会在 0.7 秒后再飞一遍——日志里能清楚看到同一个窗口连飞两三次。这里按 handle 记一个冷却窗，
+    // 冷却期内的重复触发只让图标弹一下。
+    private const long FlightCooldownMilliseconds = 1500;
 
     /// <summary>桌面组件整体被收起（用户收组件或双击临时看图标）时，Dock 不能自己再冒出来。</summary>
     internal void SetDesktopWidgetsHidden(bool hidden)
@@ -98,7 +106,15 @@ public partial class IceBlueDockWindow
             (int)Math.Round(center.X + half),
             (int)Math.Round(center.Y + half));
 
+        var now = Environment.TickCount64;
+        if (handle == _lastFlightHandle && now - _lastFlightTicks < FlightCooldownMilliseconds)
+        {
+            return false;
+        }
+
         _flightHandle = handle;
+        _lastFlightHandle = handle;
+        _lastFlightTicks = now;
         if (suppressSystemAnimation)
         {
             // Windows 自带的最小化动画是全局关着的（MinimizeAnimationPolicy），这里再兜一层，
