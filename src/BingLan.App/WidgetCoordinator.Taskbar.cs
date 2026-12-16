@@ -272,6 +272,7 @@ public sealed partial class WidgetCoordinator
         {
             _topBar.ShellRecovered -= RetryInitialTaskbarRecovery;
             _topBar.AvailabilityChanged -= SyncTaskbarWithTopBar;
+            _taskbarFullHide.EdgeBlockingChanged -= _cornerReveal.SetFullHideBlocking;
             ShellSurfaceService.PrepareTaskbar = null;
             ShellSurfaceService.PrepareQuickLinkMenu = null;
             ShellSurfaceService.PrepareStartMenu = null;

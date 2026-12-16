@@ -1,6 +1,6 @@
 # Builds the self-contained installer and portable archive, or the framework-dependent archive.
 param(
-    [string]$Version = "1.6.1",
+    [string]$Version = "1.6.2",
     [switch]$FrameworkDependentPortable,
     [switch]$Online
 )
