@@ -254,6 +254,16 @@ public sealed partial class WidgetCoordinator
         var started = Stopwatch.GetTimestamp();
         try
         {
+            if (iconsVisible)
+            {
+                // 图标和组件先落定，再动任务栏。否则任务栏会抢在图标前面冒出来，
+                // 看上去像「任务栏先到、图标迟到」。
+                await Task.Delay(120);
+                if (!_temporaryNativeDesktopActive)
+                {
+                    return;
+                }
+            }
             await ApplyTaskbarModeAsync();
             // 这期间用户可能又双击把图标收回去了，那就别再往「常显」改。
             if (iconsVisible && !_temporaryNativeDesktopActive)
