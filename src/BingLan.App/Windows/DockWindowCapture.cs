@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using BingLan.App.Interop;
 
@@ -15,7 +16,11 @@ namespace BingLan.App.Windows;
 internal static class DockWindowCapture
 {
     /// <summary>抓窗口（物理像素）。必须在窗口仍然可见、没最小化之前调用。</summary>
-    internal static BitmapSource? TryCapture(nint window)
+    /// <param name="maxSide">
+    /// 抓下来的画面最长边最多这么多像素。整段飞行只有两百来毫秒、终点是 60 多像素的图标，
+    /// 原分辨率留着没用，反而让分层窗口每帧合成几百万像素，掉帧非常明显。
+    /// </param>
+    internal static BitmapSource? TryCapture(nint window, int maxSide = 900)
     {
         if (window == 0
             || !NativeMethods.IsWindowVisible(window)
@@ -60,12 +65,13 @@ internal static class DockWindowCapture
         {
             if (NativeMethods.PrintWindow(window, memory, NativeMethods.PwRenderFullContent))
             {
-                shot = Imaging.CreateBitmapSourceFromHBitmap(
+                var full = Imaging.CreateBitmapSourceFromHBitmap(
                     bitmap,
                     nint.Zero,
                     Int32Rect.Empty,
                     BitmapSizeOptions.FromEmptyOptions());
-                shot.Freeze();
+                full.Freeze();
+                shot = Downscale(full, maxSide);
             }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -82,5 +88,19 @@ internal static class DockWindowCapture
         }
 
         return shot;
+    }
+
+    private static BitmapSource Downscale(BitmapSource source, int maxSide)
+    {
+        var longest = Math.Max(source.PixelWidth, source.PixelHeight);
+        if (maxSide <= 0 || longest <= maxSide)
+        {
+            return source;
+        }
+
+        var ratio = maxSide / (double)longest;
+        var scaled = new TransformedBitmap(source, new ScaleTransform(ratio, ratio));
+        scaled.Freeze();
+        return scaled;
     }
 }

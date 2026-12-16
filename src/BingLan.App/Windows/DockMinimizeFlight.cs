@@ -65,26 +65,10 @@ internal sealed class DockMinimizeFlight : Window
                 : new SolidColorBrush(Color.FromArgb(110, 186, 218, 236)),
             RenderTransform = transform,
             RenderTransformOrigin = new Point(0.5, 0.5),
-            // 把画面缓存成一张位图，缩放时只变纹理矩阵；否则每帧都要重新做插值和阴影模糊，
-            // 大窗口（尤其 1440p/4K 全屏）会明显掉帧、看着不跟手。
-            CacheMode = new BitmapCache(),
-            Effect = plain
-                ? new DropShadowEffect
-                {
-                    BlurRadius = 16,
-                    ShadowDepth = 3,
-                    Direction = 270,
-                    Opacity = 0.24,
-                    Color = Colors.Black
-                }
-                : new DropShadowEffect
-                {
-                    BlurRadius = 14,
-                    ShadowDepth = 2,
-                    Direction = 270,
-                    Opacity = 0.18,
-                    Color = Colors.Black
-                },
+            // 这里刻意不加 CacheMode，也不加 DropShadowEffect：
+            // 飞行窗口是 AllowsTransparency 的分层窗口，走的是 UpdateLayeredWindow 那条软件合成路径，
+            // 每帧要重新合成整张画面。加位图缓存反而每帧重建缓存，加阴影更是每帧重算一次
+            // 窗口大小的模糊图——两样都是掉帧大户。飞行只两百毫秒，圆角收住边缘就够了。
             Child = new Image { Source = image, Stretch = Stretch.Fill },
             ClipToBounds = true
         };

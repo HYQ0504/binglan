@@ -118,7 +118,10 @@ public partial class IceBlueDockWindow
 
         // 起点用窗口自己的画面，整窗缩向 Dock 图标——和 Windows 缩向任务栏按钮同一个观感。
         // 抓不到（受保护内容、GPU 独占的窗口）才退回应用图标卡片。
+        var captureWatch = System.Diagnostics.Stopwatch.StartNew();
         var shot = DockWindowCapture.TryCapture(handle);
+        var captureMilliseconds = captureWatch.ElapsedMilliseconds;
+        captureWatch.Restart();
         DockMinimizeFlight.Fly(
             parts.Icon.Source,
             source,
@@ -133,6 +136,9 @@ public partial class IceBlueDockWindow
                 StartReceive(parts);
             },
             shot);
+        StartupLog.Write(
+            $"飞行启动 抓图={captureMilliseconds}ms 起飞={captureWatch.ElapsedMilliseconds}ms "
+            + $"画面={(shot is null ? "无（图标卡片）" : $"{shot.PixelWidth}x{shot.PixelHeight}")}");
         return true;
     }
 
