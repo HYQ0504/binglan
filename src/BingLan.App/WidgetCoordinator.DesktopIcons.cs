@@ -205,6 +205,7 @@ public sealed partial class WidgetCoordinator
                     ToggleDesktop();
                 }
                 _temporaryNativeDesktopActive = true;
+                var shellStarted = Stopwatch.GetTimestamp();
                 if (!await _cleanDesktop.DisableAsync())
                 {
                     _temporaryNativeDesktopActive = false;
@@ -217,10 +218,12 @@ public sealed partial class WidgetCoordinator
                 _widgetsHiddenByNativeToggle = hidWidgets;
                 _nativeToggleVersion = _desktopToggleVersion;
                 // 自研：临时看图标时任务栏要常显。先让适配器退出智能隐藏（它退出后才不会再
-                // 把自动隐藏纠正回来），再真正把系统自动隐藏关掉。
-                await ApplyTaskbarModeAsync();
-                ApplyTaskbarAutoHideForIcons(true);
-                StartupLog.Write("双击桌面看图标：任务栏退出智能隐藏，改为常显");
+                // 把自动隐藏纠正回来），再真正把系统自动隐藏关掉。这两步必须按顺序来，但不必
+                // 挡在用户看到图标之前——图标这时已经出来了，任务栏档位换到后台继续做。
+                _ = ApplyTaskbarForIconsAsync(
+                    true,
+                    Stopwatch.GetElapsedTime(shellStarted).TotalMilliseconds,
+                    "双击桌面看图标");
             }
             else
             {
@@ -241,6 +244,31 @@ public sealed partial class WidgetCoordinator
         {
             _cleanDesktopGate.Release();
             _ = SyncTopBarDesktopIconsSuppressionAsync();
+        }
+    }
+
+    /// <summary>
+    /// 图标显隐之后的「任务栏配合」：先让适配器退出智能隐藏（退出后才不会再纠正自动隐藏），
+    /// 再把系统自动隐藏关掉。两步有严格先后，但不影响用户看到图标，所以放到后台跑。
+    /// </summary>
+    private async Task ApplyTaskbarForIconsAsync(bool iconsVisible, double iconsMs, string tag)
+    {
+        var started = Stopwatch.GetTimestamp();
+        try
+        {
+            await ApplyTaskbarModeAsync();
+            // 这期间用户可能又双击把图标收回去了，那就别再往「常显」改。
+            if (iconsVisible && !_temporaryNativeDesktopActive)
+            {
+                return;
+            }
+            ApplyTaskbarAutoHideForIcons(iconsVisible);
+            StartupLog.Write(
+                $"{tag}：图标 {iconsMs:F0}ms，任务栏(后台) {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}ms");
+        }
+        catch (Exception exception)
+        {
+            Debug.WriteLine($"{tag}：任务栏切换失败：{exception.Message}");
         }
     }
 
