@@ -28,12 +28,13 @@ public partial class TopBarWindow
     private TrayPanelWindow? _trayPanel;
     private nint _trayPreviousForeground;
     private bool HasOpenTrayPanel => _trayPanel is { IsVisible: true };
-    private bool LeftClickOpensTrayPanel =>
-        TrayButtonRules.LeftClickSurface(CanShowTrayPanel) == TrayButtonSurface.TrayPanel;
+    private static bool NativeTrayVisible => TrayOverflowController.IsVisible || ClassicTrayOverflow.IsVisible;
+    internal static bool LeftClickOpensTrayPanel =>
+        TrayButtonRules.LeftClickSurface(CanShowTrayPanel, ClassicTrayOverflow.IsSupported) == TrayButtonSurface.TrayPanel;
 
     internal static void EnableTrayPanelWarmup()
     {
-        if (!CanShowTrayPanel)
+        if (!LeftClickOpensTrayPanel)
         {
             return;
         }
@@ -64,7 +65,7 @@ public partial class TopBarWindow
 
     internal bool TryOpenTrayForApplication(IReadOnlySet<uint>? focusedAttentionProcessIds = null)
     {
-        if (!CanShowTrayPanel || _closing || !IsVisible
+        if (!LeftClickOpensTrayPanel || _closing || !IsVisible
             || !_modules.TryGetValue(TopBarModuleKind.TrayOverflow, out var element)
             || element is not Button { IsLoaded: true, IsVisible: true } anchor)
         {
@@ -107,7 +108,7 @@ public partial class TopBarWindow
             }
 
             var opensTrayPanel = LeftClickOpensTrayPanel;
-            if (TrayOverflowController.IsVisible && !opensTrayPanel)
+            if (NativeTrayVisible)
             {
                 _ = _environment.CloseNativeTrayOverflowIfOpenAsync();
                 return;
@@ -135,7 +136,7 @@ public partial class TopBarWindow
             trayButton.PreviewMouseLeftButtonDown += (_, _) =>
             {
                 wasOpenOnPress = HasOpenTrayPanel;
-                wasNativeOpenOnPress = TrayOverflowController.IsVisible;
+                wasNativeOpenOnPress = NativeTrayVisible;
             };
             trayButton.MouseLeave += (_, _) =>
             {
@@ -173,6 +174,13 @@ public partial class TopBarWindow
         if (LeftClickOpensTrayPanel)
         {
             OpenTrayPanel(anchor, loadHiddenIcons: true);
+            return;
+        }
+
+        if (ClassicTrayOverflow.IsSupported)
+        {
+            CloseFlyoutsBeforeOpening();
+            OpenNativeTrayOverflow();
             return;
         }
 
@@ -272,7 +280,7 @@ public partial class TopBarWindow
             OpenWindowsTray = () =>
             {
                 CloseTrayPanel();
-                if (!TrayOverflowController.IsVisible) _environment.OpenTrayOverflow();
+                if (!NativeTrayVisible) _environment.OpenTrayOverflow();
             },
             WindowStartupLocation = WindowStartupLocation.Manual
         };

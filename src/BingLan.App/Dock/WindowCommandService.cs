@@ -150,6 +150,7 @@ internal static class WindowCommandService
                 live.First(entry => entry.Window.Handle == selected.Handle).Window,
                 selected.IsMinimized,
                 displayName,
+                flashOnFailure: false,
                 cancellationToken: cancellationToken,
                 elevatedHelper: elevatedHelper,
                 allowElevatedWindowControl: allowElevatedWindowControl);
@@ -180,6 +181,7 @@ internal static class WindowCommandService
         if (needsRestore)
         {
             restoreAccepted = NativeMethods.ShowWindowAsync(handle, DockNativeMethods.SwRestore);
+            RuntimeDiagnostics.RecordDetail("Dock.Focus", $"action=restore accepted={restoreAccepted}");
             if (!restoreAccepted)
             {
                 var targetElevation = ShellSurfaceNativeMethods.GetWindowElevationStatus(handle);
@@ -212,6 +214,7 @@ internal static class WindowCommandService
             var minimized = NativeMethods.IsIconic(handle);
             if (!minimized && WindowActivationRules.IsWindowOrOwnedPopup(handle, foreground, ReadWindowOwner))
             {
+                if (needsRestore) RuntimeDiagnostics.RecordDetail("Dock.Focus", "action=restore result=foreground");
                 return new WindowCommandResult(true, $"已切换到 {name}");
             }
 
@@ -220,6 +223,7 @@ internal static class WindowCommandService
                 && foregroundRoot != targetRoot;
             if (pass > 0 && userSwitchedElsewhere && !minimized)
             {
+                if (needsRestore) RuntimeDiagnostics.RecordDetail("Dock.Focus", "action=restore result=foreground-changed");
                 return new WindowCommandResult(false, string.Empty);
             }
 
@@ -398,6 +402,7 @@ internal static class WindowCommandService
         CancellationToken cancellationToken)
     {
         var fallback = BuildFocusFailureResult(handle, name, flashOnFailure, stillMinimized);
+        RuntimeDiagnostics.Record("Dock.Focus", $"result=blocked minimized={stillMinimized} elevation={fallback.BlockedByElevation}");
         NativeMethods.GetWindowThreadProcessId(handle, out var targetPid);
         var targetElevation = ShellSurfaceNativeMethods.GetWindowElevationStatus(ResolvePopupOrSelf(handle));
         var decision = ElevatedWindowControlRules.DecideWhenBlocked(
@@ -725,10 +730,10 @@ internal static class WindowCommandService
         var executablePath = TrayAppRevealRules.ResolvePinnedExecutable(app, runningTrayPath);
         var result = await RevealOrLaunchCoreAsync(app, executablePath, preferredProcessId, launchCooldown,
             cancellationToken, recentApps);
-        if (result.OpenTrayRecommended && result.TrayChoices is null && Tray.Windows10TrayOverflow.IsSupported)
+        if (result.OpenTrayRecommended && result.TrayChoices is null && Tray.ClassicTrayOverflow.IsSupported)
         {
-            var opened = await Tray.Windows10TrayOverflow.TryOpenAsync(cancellationToken);
-            RuntimeDiagnostics.Record("Dock.Wake", $"path=Windows10Tray result={(opened ? "opened" : "unavailable")}");
+            var opened = await Tray.ClassicTrayOverflow.TryOpenAsync(cancellationToken);
+            RuntimeDiagnostics.Record("Dock.Wake", $"path=ClassicTray result={(opened ? "opened" : "unavailable")}");
             if (opened)
                 return result with { OpenTrayRecommended = false, Message = string.Empty };
         }
@@ -802,10 +807,11 @@ internal static class WindowCommandService
         if (windowPids.Count > 0)
         {
             var shown = FindShownWindow(windowPids);
-            if (shown != 0)
+            if (shown != 0 && NativeMethods.GetWindowThreadProcessId(shown, out var shownPid) != 0
+                && windowPids.Contains(shownPid))
             {
-                NativeMethods.GetWindowThreadProcessId(shown, out var shownPid);
-                return await FocusRevealedHandleAsync(shown, shownPid, app);
+                return await FocusRevealedHandleAsync(shown, shownPid, app,
+                    flashOnFailure: !preferredProcessId.HasValue, cancellationToken);
             }
         }
 
@@ -858,6 +864,8 @@ internal static class WindowCommandService
         var request = new Tray.TrayAppRequest(profile, executablePath!, hierarchy, targetPid);
         await request.FindButtonsAsync(directTrayProcessIds, cancellationToken);
         if (cancellationToken.IsCancellationRequested) return new WindowCommandResult(false, string.Empty);
+        RuntimeDiagnostics.RecordDetail("Dock.Wake",
+            $"path=TraySearch classic={request.UsesClassicTray} instances={rootCount} buttons={request.Buttons.Length} direct={directTrayProcessIds is not null}");
         if (directTrayProcessIds is not null && request.UniqueButton(directTrayProcessIds) is { } button)
         {
             var woke = await Tray.TrayReader.TryInvokeAppAsync(request, button, directTrayProcessIds, cancellationToken);
@@ -873,20 +881,18 @@ internal static class WindowCommandService
         };
     }
 
-    internal static Task EnsureRevealedWindowFocusedAsync(
+    internal static async Task<bool> EnsureRevealedWindowFocusedAsync(
         nint handle,
+        IReadOnlySet<uint> targetProcessIds,
         CancellationToken cancellationToken = default)
     {
-        if (handle == 0 || !DockNativeMethods.IsWindow(handle))
+        if (cancellationToken.IsCancellationRequested || handle == 0
+            || NativeMethods.GetWindowThreadProcessId(handle, out var processId) == 0
+            || processId == 0 || !targetProcessIds.Contains(processId))
         {
-            return Task.CompletedTask;
+            return false;
         }
         var minimized = NativeMethods.IsIconic(handle);
-        if (!minimized && DockNativeMethods.GetForegroundWindow() == handle)
-        {
-            return Task.CompletedTask;
-        }
-        NativeMethods.GetWindowThreadProcessId(handle, out var processId);
         var tracked = new TrackedWindow(
             handle,
             processId,
@@ -895,13 +901,20 @@ internal static class WindowCommandService
             null,
             false,
             minimized);
-        return FocusAsync(tracked, minimized, displayName: null, flashOnFailure: false, cancellationToken: cancellationToken);
+        if (!minimized && DockNativeMethods.GetForegroundWindow() == handle)
+        {
+            return IsLiveFocusWindow(tracked);
+        }
+        var result = await FocusAsync(tracked, minimized, flashOnFailure: false, cancellationToken: cancellationToken);
+        return result.Succeeded;
     }
 
     private static Task<WindowCommandResult> FocusRevealedHandleAsync(
         nint handle,
         uint processId,
-        DockPinnedApp app)
+        DockPinnedApp app,
+        bool flashOnFailure,
+        CancellationToken cancellationToken)
     {
         var tracked = new TrackedWindow(
             handle,
@@ -911,7 +924,7 @@ internal static class WindowCommandService
             app.ExecutablePath,
             false,
             NativeMethods.IsIconic(handle));
-        return FocusAsync(tracked, tracked.IsMinimized, app.DisplayName);
+        return FocusAsync(tracked, tracked.IsMinimized, app.DisplayName, flashOnFailure, cancellationToken);
     }
 
     internal static WindowCommandResult CloseSingle(TrackedWindow window)
@@ -1270,6 +1283,7 @@ internal static class WindowCommandService
             : WindowElevationStatus.Normal;
         if (flashOnFailure && targetElevation == WindowElevationStatus.Normal)
         {
+            RuntimeDiagnostics.RecordDetail("Dock.Focus", "action=flash-taskbar");
             var info = new DockNativeMethods.FlashWindowInfo
             {
                 Size = (uint)Marshal.SizeOf<DockNativeMethods.FlashWindowInfo>(),

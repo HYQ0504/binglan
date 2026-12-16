@@ -1716,6 +1716,8 @@ private string WriteBackup(string prefix, byte[] bytes, DateTime? stampNow = nul
                 extensionData.Remove(key);
             }
         }
+        // v85 uses property initializers for missing preferences. Preserve explicit
+        // values that an older build has round-tripped through JSON extension data.
         state.SchemaVersion = AppState.CurrentSchemaVersion;
     }
 
