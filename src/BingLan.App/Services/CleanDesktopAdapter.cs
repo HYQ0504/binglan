@@ -69,7 +69,7 @@ internal sealed class CleanDesktopAdapter : IDisposable
             IsActive = true;
             return string.Empty;
         }
-        var problem = await RunShellAsync(
+        var problem = await RunShellStaAsync(
             () => WithMachineLock(() => Hide(_checkpointPath), "桌面图标正由另一个冰蓝桌面进程处理，请稍后再试"));
         IsActive = problem.Length == 0 && !_disposed;
         if (IsActive)
@@ -93,7 +93,7 @@ internal sealed class CleanDesktopAdapter : IDisposable
             IsActive = true;
             return (true, true, true, string.Empty);
         }
-        var outcome = await RunShellAsync(
+        var outcome = await RunShellStaAsync(
             () => WithMachineLock<(bool Succeeded, bool RestoredWhenFailed, bool OriginalStateKnown, string Problem)>(
                 () => ResumeOrHide(_checkpointPath),
                 (false, !File.Exists(_checkpointPath), IsOriginalStateKnown(_checkpointPath), "桌面图标正由另一个冰蓝桌面进程处理，请稍后再试")));
@@ -123,7 +123,9 @@ internal sealed class CleanDesktopAdapter : IDisposable
         {
             return true;
         }
-        return await RunShellAsync(() => WithMachineLock(() => ShowIconsForTurnOff(_checkpointPath), false));
+        // 走 STA：ShellWindows / IFolderView2 是单元线程 COM 对象，在线程池的 MTA 线程上调
+        // 每次都要跨单元 marshal，实测一次双击里这一步要 55～164ms；本地 STA 直接调用省掉这层。
+        return await RunShellStaAsync(() => WithMachineLock(() => ShowIconsForTurnOff(_checkpointPath), false));
     }
 
     /// <summary>
