@@ -71,7 +71,11 @@ internal static class DockWindowCapture
                     Int32Rect.Empty,
                     BitmapSizeOptions.FromEmptyOptions());
                 full.Freeze();
-                shot = Downscale(TrimBlackBorder(full), maxSide);
+                // 先降采样再裁边：4K 全屏窗口的原图有三十多兆，逐行扫描加裁剪都在这个尺寸上做
+                // 会明显顿一下（点下去要等一下才开始飞）。降到 900 再处理，像素量少一个数量级。
+                shot = TrimBlackBorder(Downscale(full, maxSide), out var hasContent) is { } trimmed && hasContent
+                    ? trimmed
+                    : null;
             }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -96,8 +100,14 @@ internal static class DockWindowCapture
     /// 时候看着就是「外面套了个黑框」。四边连续全黑的几行几列直接切掉即可，判定阈值压得很低，
     /// 正常的深色界面不会被误裁。
     /// </summary>
-    private static BitmapSource TrimBlackBorder(BitmapSource source, int limit = 48)
+    /// <param name="hasContent">
+    /// 抓到的画面是不是真的有内容。播放器、游戏、受保护内容这些走硬件叠加的窗口，
+    /// PrintWindow 会老老实实返回成功，但给回来的是一整张黑图——这时候飞一块黑卡片
+    /// 比不飞还难看，直接退回应用图标。
+    /// </param>
+    private static BitmapSource TrimBlackBorder(BitmapSource source, out bool hasContent, int limit = 48)
     {
+        hasContent = true;
         var width = source.PixelWidth;
         var height = source.PixelHeight;
         if (width < 64 || height < 64)
@@ -113,6 +123,26 @@ internal static class DockWindowCapture
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
+            return source;
+        }
+
+        // 整幅图暗到几乎全黑，说明根本没抓到内容。
+        long total = 0;
+        var totalSamples = 0;
+        for (var y = 0; y < height; y += 8)
+        {
+            var offset = y * stride;
+            for (var x = 0; x < width; x += 8)
+            {
+                var i = offset + (x * 4);
+                total += buffer[i] + buffer[i + 1] + buffer[i + 2];
+                totalSamples += 3;
+            }
+        }
+
+        if (totalSamples == 0 || total / (double)totalSamples < 10d)
+        {
+            hasContent = false;
             return source;
         }
 

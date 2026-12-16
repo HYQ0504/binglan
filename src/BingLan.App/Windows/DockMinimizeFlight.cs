@@ -190,12 +190,24 @@ internal sealed class DockMinimizeFlight : Window
         // 自己按帧推进：只做一次 SetWindowPos 移动（窗口尺寸不变，Z 序也不动）加一次矩阵缩放。
         // 不用 Storyboard，是因为对 Window.Left/Top 做动画每帧还要走一遍属性系统与布局，
         // 这两百毫秒里省下来的时间正好够把帧率顶住。
-        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+        // 缓动用 EasyOut：起手就走，尾巴慢慢收进图标。用 EaseInOut 的话前几帧几乎不动，
+        // 点下去会有「愣一下才飞」的感觉——这跟手不跟手，比曲线好不好看更重要。
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         var clock = Stopwatch.StartNew();
+        var lastFrame = -100d;
         EventHandler? tick = null;
         tick = (_, _) =>
         {
-            var progress = duration <= 0 ? 1d : Math.Min(1d, clock.Elapsed.TotalMilliseconds / duration);
+            var elapsed = clock.Elapsed.TotalMilliseconds;
+            // 高刷屏（144/165Hz）会把渲染回调打到每秒一百多次，而这里的成本主要是每帧
+            // 重新光栅化并上传那块画面；按 8ms 节流，动作不会变糊，但帧成本砍掉一半以上。
+            if (elapsed - lastFrame < 8d && elapsed < duration)
+            {
+                return;
+            }
+
+            lastFrame = elapsed;
+            var progress = duration <= 0 ? 1d : Math.Min(1d, elapsed / duration);
             var eased = ease.Ease(progress);
             if (progress >= 1d)
             {
