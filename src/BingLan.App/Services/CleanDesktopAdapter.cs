@@ -28,6 +28,9 @@ internal sealed class CleanDesktopAdapter : IDisposable
     private static readonly TimeSpan VisibilityQueryTimeout = TimeSpan.FromSeconds(2);
     private static readonly SemaphoreSlim ShellGate = new(1, 1);
 
+    // 临时诊断：只记前若干次，用来拆「打开桌面视图」和「改 flag」各占多少。
+    private static int s_iconToggleProbe;
+
     // Shared with the --restore-taskbar process, so an uninstall or update restore never
     // writes the desktop view or the checkpoint at the same time as a running instance.
     private const string MachineLockName = @"Local\BingLan.DesktopIcons";
@@ -316,8 +319,16 @@ internal sealed class CleanDesktopAdapter : IDisposable
         {
             checkpoint.Phase = CleanDesktopPhase.Restoring;
             WriteCheckpoint(checkpointPath, checkpoint);
+            var probe = Stopwatch.StartNew();
             using var view = DesktopShellView.Open();
-            if (CleanDesktopRules.NeedsRestore(checkpoint, view.ReadFolderFlags())
+            var openMs = probe.ElapsedMilliseconds;
+            var flags = view.ReadFolderFlags();
+            var readMs = probe.ElapsedMilliseconds;
+            if (Interlocked.Increment(ref s_iconToggleProbe) <= 10)
+            {
+                StartupLog.Write($"[诊断] 检查点恢复 open={openMs}ms read={readMs - openMs}ms");
+            }
+            if (CleanDesktopRules.NeedsRestore(checkpoint, flags)
                 && !view.SetIconsHidden(checkpoint.OriginalIconsHidden))
             {
                 StartupLog.Write("桌面图标未能按检查点恢复，下次启动会再次尝试");
