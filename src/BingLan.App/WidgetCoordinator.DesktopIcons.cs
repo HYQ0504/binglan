@@ -200,20 +200,18 @@ public sealed partial class WidgetCoordinator
                 }
                 // Only undo what this toggle did: widgets the user hid from the tray stay hidden.
                 var hidWidgets = !_desktopHidden;
-                if (hidWidgets)
-                {
-                    ToggleDesktop();
-                }
                 _temporaryNativeDesktopActive = true;
                 var shellStarted = Stopwatch.GetTimestamp();
                 if (!await _cleanDesktop.DisableAsync())
                 {
                     _temporaryNativeDesktopActive = false;
-                    if (hidWidgets && _desktopHidden)
-                    {
-                        ToggleDesktop();
-                    }
                     return;
+                }
+                // 图标这时已经画出来了，再让组件让开：视觉上是「图标先到、组件后走」，
+                // 不会出现桌面先空一下、图标过一会儿才补上的闪动。
+                if (hidWidgets)
+                {
+                    ToggleDesktop();
                 }
                 _widgetsHiddenByNativeToggle = hidWidgets;
                 _nativeToggleVersion = _desktopToggleVersion;
@@ -380,12 +378,14 @@ public sealed partial class WidgetCoordinator
         }
 
         _isHandlingDesktopDoubleClick = true;
+        var trace = Stopwatch.StartNew();
         try
         {
             if (!await _desktopBlankHitTester.IsDesktopBlankAtAsync(evidence.X, evidence.Y))
             {
                 return;
             }
+            var blankMs = trace.ElapsedMilliseconds;
             if (_isExiting
                 || _exitRequested
                 || IsManualGameMode
@@ -399,6 +399,7 @@ public sealed partial class WidgetCoordinator
             {
                 // Showing the native desktop also tucks the widgets away so they do not cover the icons.
                 await ToggleTemporaryNativeDesktopAsync(cancelInGameMode: true);
+                StartupLog.Write($"双击看图标：空点判定 {blankMs}ms，切换 {trace.ElapsedMilliseconds - blankMs}ms");
                 return;
             }
 
