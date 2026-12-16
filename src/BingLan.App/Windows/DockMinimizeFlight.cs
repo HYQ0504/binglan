@@ -23,8 +23,8 @@ internal sealed class DockMinimizeFlight : Window
     // 一路缩到按钮里被「吞掉」，而不是半路淡成一张半透明图。时长按实际飞行距离插值，
     // 近距离不拖沓、跨半屏也不会忽快忽慢。
     private const double MinTravelMilliseconds = 140;
-    private const double MaxTravelMilliseconds = 240;
-    private const double MillisecondsPerPixel = 0.05;
+    private const double MaxTravelMilliseconds = 220;
+    private const double MillisecondsPerPixel = 0.045;
     private const double StartSidePixels = 104;
 
     // 飞行窗口最长边的像素上限。分层窗口（AllowsTransparency）每帧都要把整张窗口画面重新
@@ -35,6 +35,7 @@ internal sealed class DockMinimizeFlight : Window
     private readonly Canvas _canvas = new();
     private readonly Border _chip;
     private readonly ScaleTransform _scale = new(1, 1);
+    private readonly TranslateTransform _nudge = new();
     private bool _arrived;
 
     // 同一时刻只留一块飞行窗。快速连点几个图标时，前一块还没落地就再开一块，两个分层窗口
@@ -54,6 +55,12 @@ internal sealed class DockMinimizeFlight : Window
         IsHitTestVisible = false;
         WindowStartupLocation = WindowStartupLocation.Manual;
 
+        // 先缩放、再补亚像素位移：窗口位置只能落在整数像素上，慢速段一帧不到一个像素，
+        // 只按整数走会一顿一顿的；把小数部分交给这一点平移补回去，整段才是连续移动。
+        var transform = new TransformGroup();
+        transform.Children.Add(_scale);
+        transform.Children.Add(_nudge);
+
         _chip = new Border
         {
             // 窗口画面本身就是完整的一块，不需要再套一层卡片：圆角小一点、去掉边框和投影，
@@ -64,7 +71,7 @@ internal sealed class DockMinimizeFlight : Window
             BorderBrush = plain
                 ? Brushes.Transparent
                 : new SolidColorBrush(Color.FromArgb(110, 186, 218, 236)),
-            RenderTransform = _scale,
+            RenderTransform = transform,
             RenderTransformOrigin = new Point(0.5, 0.5),
             // 这里刻意不加 CacheMode，也不加 DropShadowEffect：
             // 飞行窗口是 AllowsTransparency 的分层窗口，走的是 UpdateLayeredWindow 那条软件合成路径，
@@ -75,6 +82,10 @@ internal sealed class DockMinimizeFlight : Window
         };
         _canvas.Children.Add(_chip);
         Content = _canvas;
+
+        // 整段飞行画面都在快速缩小，没必要每帧做高质量重采样；LowQuality 让每帧的插值成本
+        // 降一个档次，缩到图标那么大时肉眼也分不出差别。
+        RenderOptions.SetBitmapScalingMode(_chip, BitmapScalingMode.LowQuality);
 
         SourceInitialized += (_, _) =>
         {
@@ -196,11 +207,12 @@ internal sealed class DockMinimizeFlight : Window
         // 自己按帧推进：只做一次 SetWindowPos 移动（窗口尺寸不变，Z 序也不动）加一次矩阵缩放。
         // 不用 Storyboard，是因为对 Window.Left/Top 做动画每帧还要走一遍属性系统与布局，
         // 这两百毫秒里省下来的时间正好够把帧率顶住。
-        // 缓动用 EasyOut：起手就走，尾巴慢慢收进图标。用 EaseInOut 的话前几帧几乎不动，
-        // 点下去会有「愣一下才飞」的感觉——这跟手不跟手，比曲线好不好看更重要。
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        // 缓动改成「起手就走、全程递减」：QuarticEase 的尾巴收得比 Cubic 干脆，
+        // 不会在最后十几毫秒里还慢悠悠挪几个像素，观感上更像被图标一口吞掉。
+        var ease = new QuarticEase { EasingMode = EasingMode.EaseOut };
         var clock = Stopwatch.StartNew();
         var lastFrame = -100d;
+        var frames = 0;
         EventHandler? tick = null;
         tick = (_, _) =>
         {
@@ -218,18 +230,29 @@ internal sealed class DockMinimizeFlight : Window
             if (progress >= 1d)
             {
                 CompositionTarget.Rendering -= tick;
+                Services.StartupLog.Write(
+                    $"飞行结束 帧数={frames} 实际={elapsed:F0}ms 目标={duration:F0}ms");
                 flight.Arrive(arrived);
                 return;
             }
 
+            frames++;
+            var x = startLeft + (moveX * eased);
+            var y = startTop + (moveY * eased);
+            var roundedX = Math.Round(x);
+            var roundedY = Math.Round(y);
             NativeMethods.SetWindowPos(
                 handle,
                 0,
-                (int)Math.Round(startLeft + (moveX * eased)),
-                (int)Math.Round(startTop + (moveY * eased)),
+                (int)roundedX,
+                (int)roundedY,
                 0,
                 0,
                 NativeMethods.SwpNoActivate | NativeMethods.SwpNoZOrder | NativeMethods.SwpNoSize);
+
+            // 窗口落不到半像素上，剩下的零头交给 chip 自己平移，慢速段才不会一格一格跳。
+            flight._nudge.X = (x - roundedX) / scale;
+            flight._nudge.Y = (y - roundedY) / scale;
 
             var scaled = 1d + ((endScale - 1d) * eased);
             flight._scale.ScaleX = scaled;
