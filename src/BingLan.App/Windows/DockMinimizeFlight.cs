@@ -19,10 +19,11 @@ namespace BingLan.App.Windows;
 /// </summary>
 internal sealed class DockMinimizeFlight : Window
 {
-    // 参数照着 Windows 自己的最小化动画来：这一段总共两百毫秒，太短显得生硬，太长像在拖。
-    private const double MinTravelMilliseconds = 140;
-    private const double MaxTravelMilliseconds = 200;
-    private const double MillisecondsPerPixel = 0.04;
+    // 时长照着 BitSkin / BitDock 那套来：人家默认就是 500ms，并明确写了「设得太短必然丢帧，
+// 因为时间被压缩了」。之前压到 200ms，两百毫秒里只挤得下十二帧，再好的曲线也显得急。
+private const double MinTravelMilliseconds = 320;
+    private const double MaxTravelMilliseconds = 480;
+    private const double MillisecondsPerPixel = 0.09;
     private const double StartSidePixels = 104;
 
     // 起始那一帧的窗口尺寸上限。窗口有多大，这一帧要光栅化并上传的画面就有多大：
@@ -192,7 +193,9 @@ internal sealed class DockMinimizeFlight : Window
         // 之后一路缩到图标大小。这和 Windows 自己的最小化是同一个做法——中间不存在
         // 「先跳一下变成小图再飞」的突变，观感才连得上。内容用 Image 的 Stretch.Fill 跟着窗口走，
         // 不需要额外的缩放变换。
-        var ease = new PowerEase { Power = 1.5, EasingMode = EasingMode.EaseOut };
+        // 时长拉长之后曲线也要换：短动画靠「起手就冲」显得跟手，长动画这样冲会先窜出去再磨蹭。
+        // 这里用缓入缓出，起手柔和、中间匀速、末尾收进图标，是 Windows 自己最小化动画的节奏。
+        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
         var clock = Stopwatch.StartNew();
         var lastFrame = -100d;
         var frames = 0;
