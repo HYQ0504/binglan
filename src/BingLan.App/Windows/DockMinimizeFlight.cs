@@ -19,16 +19,19 @@ namespace BingLan.App.Windows;
 /// </summary>
 internal sealed class DockMinimizeFlight : Window
 {
-    // 参数照着 Windows 自己的最小化动画来：整段约 200ms，先加速后减速（ease-in-out），
-    // 画面基本不透明地一路缩到按钮里被「吞掉」，而不是半路淡成一张半透明图。
-    private const double TravelMilliseconds = 200;
+    // 参数照着 Windows 自己的最小化动画来：先加速后减速（ease-in-out），画面基本不透明地
+    // 一路缩到按钮里被「吞掉」，而不是半路淡成一张半透明图。时长按实际飞行距离插值，
+    // 近距离不拖沓、跨半屏也不会忽快忽慢。
+    private const double MinTravelMilliseconds = 150;
+    private const double MaxTravelMilliseconds = 270;
+    private const double MillisecondsPerPixel = 0.055;
     private const int OuterMarginPixels = 24;
     private const double StartSidePixels = 104;
-    private static readonly TimeSpan Lifetime = TimeSpan.FromMilliseconds(240);
 
     private readonly Canvas _canvas = new();
     private readonly Border _chip;
     private readonly ScaleTransform _scale = new(1, 1);
+    private readonly TranslateTransform _translate = new();
     private bool _arrived;
 
     private DockMinimizeFlight(ImageSource? image, bool plain)
@@ -44,6 +47,12 @@ internal sealed class DockMinimizeFlight : Window
         IsHitTestVisible = false;
         WindowStartupLocation = WindowStartupLocation.Manual;
 
+        // 位移和缩放都走 RenderTransform：动画期间元素尺寸和位置在布局里完全不变，
+        // 不会每帧触发 measure/arrange，整段飞行只是合成层上的一个矩阵变化。
+        var transform = new TransformGroup();
+        transform.Children.Add(_scale);
+        transform.Children.Add(_translate);
+
         _chip = new Border
         {
             // 窗口画面本身就是完整的一块，不需要再套一层卡片：圆角小一点、去掉边框和投影，
@@ -54,23 +63,26 @@ internal sealed class DockMinimizeFlight : Window
             BorderBrush = plain
                 ? Brushes.Transparent
                 : new SolidColorBrush(Color.FromArgb(110, 186, 218, 236)),
-            RenderTransform = _scale,
+            RenderTransform = transform,
             RenderTransformOrigin = new Point(0.5, 0.5),
+            // 把画面缓存成一张位图，缩放时只变纹理矩阵；否则每帧都要重新做插值和阴影模糊，
+            // 大窗口（尤其 1440p/4K 全屏）会明显掉帧、看着不跟手。
+            CacheMode = new BitmapCache(),
             Effect = plain
                 ? new DropShadowEffect
                 {
-                    BlurRadius = 22,
-                    ShadowDepth = 4,
+                    BlurRadius = 16,
+                    ShadowDepth = 3,
                     Direction = 270,
-                    Opacity = 0.28,
+                    Opacity = 0.24,
                     Color = Colors.Black
                 }
                 : new DropShadowEffect
                 {
-                    BlurRadius = 18,
-                    ShadowDepth = 3,
+                    BlurRadius = 14,
+                    ShadowDepth = 2,
                     Direction = 270,
-                    Opacity = 0.22,
+                    Opacity = 0.18,
                     Color = Colors.Black
                 },
             Child = new Image { Source = image, Stretch = Stretch.Fill },
@@ -162,35 +174,64 @@ internal sealed class DockMinimizeFlight : Window
             bottom - top,
             NativeMethods.SwpNoActivate);
 
-        var duration = TimeSpan.FromMilliseconds(TravelMilliseconds);
-        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
-        var hold = FillBehavior.HoldEnd;
-        flight._chip.BeginAnimation(
-            Canvas.LeftProperty,
-            new DoubleAnimation(fromLeft, toLeft, duration) { EasingFunction = ease, FillBehavior = hold });
-        flight._chip.BeginAnimation(
-            Canvas.TopProperty,
-            new DoubleAnimation(fromTop, toTop, duration) { EasingFunction = ease, FillBehavior = hold });
-        flight._scale.BeginAnimation(
-            ScaleTransform.ScaleXProperty,
-            new DoubleAnimation(1d, endScale, duration) { EasingFunction = ease, FillBehavior = hold });
-        flight._scale.BeginAnimation(
-            ScaleTransform.ScaleYProperty,
-            new DoubleAnimation(1d, endScale, duration) { EasingFunction = ease, FillBehavior = hold });
-        flight._chip.BeginAnimation(
-            OpacityProperty,
-            new DoubleAnimation(1d, fromShot ? 0.92d : 0.45d, duration) { EasingFunction = ease, FillBehavior = hold });
+        var moveX = toLeft - fromLeft;
+        var moveY = toTop - fromTop;
+        var travelPixels = Math.Sqrt((moveX * moveX) + (moveY * moveY)) * scale;
+        var duration = TimeSpan.FromMilliseconds(Math.Clamp(
+            MinTravelMilliseconds + (travelPixels * MillisecondsPerPixel),
+            MinTravelMilliseconds,
+            MaxTravelMilliseconds));
 
-        var timer = new DispatcherTimer(Lifetime, DispatcherPriority.Normal, (_, _) =>
-        {
-            flight.Arrive(arrived);
-        }, flight.Dispatcher);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(AnimateTo(flight._translate, TranslateTransform.XProperty, 0d, moveX, duration, ease));
+        storyboard.Children.Add(AnimateTo(flight._translate, TranslateTransform.YProperty, 0d, moveY, duration, ease));
+        storyboard.Children.Add(AnimateTo(flight._scale, ScaleTransform.ScaleXProperty, 1d, endScale, duration, ease));
+        storyboard.Children.Add(AnimateTo(flight._scale, ScaleTransform.ScaleYProperty, 1d, endScale, duration, ease));
+        storyboard.Children.Add(AnimateTo(
+            flight._chip,
+            UIElement.OpacityProperty,
+            1d,
+            fromShot ? 0.9d : 0.45d,
+            duration,
+            ease));
+
+        // 落地由动画自己的 Completed 触发，不再靠一个固定时长的定时器，图标「吞」的时机更贴画面。
+        storyboard.Completed += (_, _) => flight.Arrive(arrived);
+        storyboard.Begin(flight._chip, true);
+
+        // 兜底：窗口被提前关掉或动画被打断时，也保证只回调一次。
+        var watchdog = new DispatcherTimer(
+            duration + TimeSpan.FromMilliseconds(80),
+            DispatcherPriority.Normal,
+            (_, _) => flight.Arrive(arrived),
+            flight.Dispatcher);
+        watchdog.Start();
+
         flight.Closed += (_, _) =>
         {
-            timer.Stop();
+            watchdog.Stop();
+            storyboard.Stop(flight._chip);
             flight.Arrive(arrived);
         };
-        timer.Start();
+    }
+
+    private static DoubleAnimation AnimateTo(
+        DependencyObject target,
+        DependencyProperty property,
+        double from,
+        double to,
+        TimeSpan duration,
+        IEasingFunction ease)
+    {
+        var animation = new DoubleAnimation(from, to, duration)
+        {
+            EasingFunction = ease,
+            FillBehavior = FillBehavior.HoldEnd
+        };
+        Storyboard.SetTarget(animation, target);
+        Storyboard.SetTargetProperty(animation, new PropertyPath(property));
+        return animation;
     }
 
     private void Arrive(Action? arrived)
